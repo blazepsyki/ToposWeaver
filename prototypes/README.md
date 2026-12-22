@@ -8,6 +8,7 @@
 | [gpui-shell/ui](gpui-shell/ui) | GPUI 화면, 배치, 테마, 원격 키 입력입니다. |
 | [gpui-shell/testserver](gpui-shell/testserver) | 127.0.0.1에서만 접속을 받는 RDP·VNC 시험 서버입니다. |
 | [gpui-shell/skins](gpui-shell/skins) | 테마와 배치 예시입니다. |
+| [wsl-server](wsl-server) | 시험 전용 WSL 배포판에 xrdp와 TigerVNC를 구성합니다. |
 | [iced-bench](iced-bench) | 제품의 현재 원격 화면 렌더러를 측정합니다. |
 
 ## 빌드
@@ -31,6 +32,19 @@ pwsh -File manual-check.ps1 -Bin target\release
 1. RDP와 VNC 화면을 각각 클릭하고 한/영, 한자, 일반 키를 누릅니다. 화면 왼쪽 아래의 누름과 뗌 횟수가 같아야 합니다. 키를 길게 누르면 누름이 더 많이 표시됩니다.
 2. terminal에서 한글을 입력합니다. 조합 중인 글자가 캐럿 위치에 보이고, 확정한 글자가 빠지거나 중복되지 않아야 합니다.
 3. 탭과 분할선을 끌어 배치를 바꿉니다. 원격 화면이 끊기지 않아야 합니다.
+
+### xrdp와 TigerVNC
+
+`wsl-server`에서 실행합니다. 시험 전용 배포판 `topos-rdp-test`가 없으면 새로 만들고, 시제품으로 두 서버에 연결합니다. 다른 배포판은 변경하지 않습니다. 서버는 127.0.0.1에만 열리며 시제품을 닫으면 배포판도 종료됩니다.
+
+```powershell
+pwsh -File check.ps1 -Bin ..\gpui-shell\target\release
+wsl --unregister topos-rdp-test   # 시험이 끝난 뒤 배포판 삭제
+```
+
+원격 입력 창에서 한/영 전환과 한자 변환을 확인합니다.
+
+### 다른 서버
 
 실제 서버에는 다음과 같이 연결합니다. 비밀번호는 환경 변수로만 받습니다.
 

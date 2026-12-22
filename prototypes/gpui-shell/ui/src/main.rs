@@ -103,7 +103,7 @@ fn main() -> anyhow::Result<()> {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some("ToposWeaver GPUI 시제품".into()), ..Default::default() }),
             // 자동 시험 중에는 사용자가 쓰던 창의 포커스를 빼앗지 않습니다.
-            focus: auto.is_none(),
+            focus: auto.is_none() && !std::env::args().any(|a| a == "--no-focus"),
             // 기본값은 비활성 창을 약 30fps로 제한합니다. 옆에 띄워 둔 원격 화면이 끊기므로 끕니다.
             inactive_frame_interval: None,
             ..Default::default()

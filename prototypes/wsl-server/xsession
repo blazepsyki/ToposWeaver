@@ -1,0 +1,14 @@
+#!/bin/sh
+# 인자: rdp 또는 vnc
+P=${1:-rdp}
+export LANG=ko_KR.UTF-8 LC_ALL=ko_KR.UTF-8 GTK_IM_MODULE=ibus QT_IM_MODULE=ibus XMODIFIERS=@im=ibus GDK_BACKEND=x11
+unset WAYLAND_DISPLAY PULSE_SERVER
+[ "$IN_BUS" ] || exec env IN_BUS=1 dbus-run-session -- sh "$HOME/.xsession" "$P"
+setxkbmap -query > ~/xkb-$P.log 2>&1
+gsettings set org.freedesktop.ibus.general preload-engines "['hangul']"
+gsettings set org.freedesktop.ibus.general use-system-keyboard-layout true
+gsettings set org.freedesktop.ibus.engine.hangul initial-input-mode latin
+ibus-daemon -drx; sleep 2; ibus engine hangul; ibus engine > ~/ibus-$P.log 2>&1
+xsetroot -solid '#335577' 2>/dev/null
+python3 ~/entry.py $P &
+exec openbox

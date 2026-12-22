@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 
 #[allow(deprecated)]
 fn config(user: String, password: String, w: u16, h: u16) -> anyhow::Result<connector::Config> {
+    let autologon = !password.is_empty();
     // 시험 서버 crate가 켜는 QOI 계열은 디코더를 넣지 않았으므로 RemoteFX만 알립니다.
     let mut codecs = capability_sets::client_codecs_capabilities(&[]).map_err(|e| anyhow!(e))?;
     codecs.0.retain(|c| matches!(c.property, capability_sets::CodecProperty::RemoteFx(_)));
@@ -58,7 +59,8 @@ fn config(user: String, password: String, w: u16, h: u16) -> anyhow::Result<conn
         platform: MajorPlatformType::WINDOWS,
         hardware_id: None,
         request_data: None,
-        autologon: false,
+        // 표시하지 않으면 xrdp는 비밀번호를 받고도 로그인 창을 다시 띄웁니다.
+        autologon,
         enable_audio_playback: false,
         enable_audio_capture: false,
         redirect_multiple_audio_devices: false,
@@ -202,6 +204,10 @@ fn operation(i: Input) -> Option<Operation> {
 /// A형은 오른쪽 Alt가 한/영, 오른쪽 Ctrl이 한자이므로 서버에 PC의 실제 값을 알려야 합니다.
 /// 원격 데스크톱 안에서 실행하면 0이 나올 수 있어, 알 수 없으면 가장 흔한 A형으로 봅니다.
 fn korean_subtype() -> u32 {
+    // 서버별 호환성을 비교할 때 값을 직접 지정합니다.
+    if let Some(v) = std::env::var("TOPOS_RDP_KBD_SUBTYPE").ok().and_then(|v| v.parse().ok()) {
+        return v;
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardType;
