@@ -220,6 +220,8 @@ K18은 다른 P1 기능의 완료를 기다리지 않고 P1 초반부터 조사�
 
 전체 GUI·네트워크 스택을 교체하기보다 현재 모듈과 코딩 스타일을 유지하시는 방향을 권장합니다.
 
+UI 라이브러리 전환은 별도로 검토 중입니다. 2026-12-22 GPUI 시제품의 자동 시험에서는 전환을 막는 문제가 없었습니다. 실서버의 한/영 전환과 한자 변환을 확인한 뒤 결정하며, 측정값과 남은 항목은 [시제품 결과](ui-and-oss-review.md#시제품-결과)에 있습니다.
+
 | 영역 | 제안 | 완료 기준 |
 |---|---|---|
 | 저장 profile | 실행 중 Session과 ConnectionProfile을 분리합니다. profile은 ID·폴더·프로토콜 설정·credential 참조를, 실행 상태는 connection state·cancel handle·capability를 보관합니다. | restart 후 폴더·profile 복원, 중복·손상 schema 처리, 비밀값 제외 export가 가능합니다. |

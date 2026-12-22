@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "center": {
+    "panel_name": "StackPanel",
+    "children": [
+      {
+        "panel_name": "TabPanel",
+        "children": [
+          {
+            "panel_name": "session",
+            "children": [],
+            "info": {
+              "panel": {
+                "session": "터미널"
+              }
+            }
+          }
+        ],
+        "info": {
+          "tabs": {
+            "active_index": 0
+          }
+        }
+      },
+      {
+        "panel_name": "StackPanel",
+        "children": [
+          {
+            "panel_name": "TabPanel",
+            "children": [
+              {
+                "panel_name": "session",
+                "children": [],
+                "info": {
+                  "panel": {
+                    "session": "rdp"
+                  }
+                }
+              }
+            ],
+            "info": {
+              "tabs": {
+                "active_index": 0
+              }
+            }
+          },
+          {
+            "panel_name": "TabPanel",
+            "children": [
+              {
+                "panel_name": "session",
+                "children": [],
+                "info": {
+                  "panel": {
+                    "session": "vnc"
+                  }
+                }
+              }
+            ],
+            "info": {
+              "tabs": {
+                "active_index": 0
+              }
+            }
+          }
+        ],
+        "info": {
+          "stack": {
+            "sizes": [
+              420.0,
+              420.0
+            ],
+            "axis": 1
+          }
+        }
+      }
+    ],
+    "info": {
+      "stack": {
+        "sizes": [
+          560.0,
+          840.0
+        ],
+        "axis": 0
+      }
+    }
+  },
+  "left_dock": {
+    "panel": {
+      "panel_name": "TabPanel",
+      "children": [
+        {
+          "panel_name": "sessions",
+          "children": [],
+          "info": {
+            "panel": null
+          }
+        }
+      ],
+      "info": {
+        "tabs": {
+          "active_index": 0
+        }
+      }
+    },
+    "placement": "left",
+    "size": 200.0,
+    "open": true
+  }
+}

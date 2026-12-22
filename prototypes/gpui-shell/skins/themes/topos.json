@@ -1,0 +1,47 @@
+{
+  "name": "Topos",
+  "themes": [
+    {
+      "name": "Topos 어둡게",
+      "mode": "dark",
+      "font.size": 14,
+      "mono_font.family": "Consolas",
+      "mono_font.size": 14,
+      "radius": 4,
+      "colors": {
+        "background": "#1b1f24",
+        "foreground": "#d5dae0",
+        "border": "#343b44",
+        "ring": "#4d9de0",
+        "primary.background": "#4d9de0",
+        "primary.foreground": "#10151a",
+        "secondary.background": "#2a3038",
+        "secondary.foreground": "#d5dae0",
+        "muted.foreground": "#8b949e",
+        "title_bar.background": "#15181c",
+        "title_bar.border": "#343b44"
+      }
+    },
+    {
+      "name": "Topos 밝게",
+      "mode": "light",
+      "font.size": 14,
+      "mono_font.family": "Consolas",
+      "mono_font.size": 14,
+      "radius": 0,
+      "colors": {
+        "background": "#fbfbf8",
+        "foreground": "#23272b",
+        "border": "#c9ccc6",
+        "ring": "#a0522d",
+        "primary.background": "#a0522d",
+        "primary.foreground": "#ffffff",
+        "secondary.background": "#e9e9e2",
+        "secondary.foreground": "#23272b",
+        "muted.foreground": "#6b7076",
+        "title_bar.background": "#e9e9e2",
+        "title_bar.border": "#c9ccc6"
+      }
+    }
+  ]
+}

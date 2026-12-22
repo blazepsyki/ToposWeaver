@@ -1,0 +1,25 @@
+[package]
+name = "topos-proto-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# UI 라이브러리에 의존하지 않습니다.
+[dependencies]
+tokio.workspace = true
+anyhow.workspace = true
+log.workspace = true
+alacritty_terminal = "0.26.0"
+portable-pty = "0.9.0"
+russh = "0.66.2"
+vnc-rs = "0.6.1"
+ironrdp = { version = "0.19.0", features = ["connector", "session", "graphics", "pdu", "input"] }
+ironrdp-tokio = { version = "0.14.0", features = ["reqwest"] }
+ironrdp-tls = { version = "0.3.2", features = ["rustls"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+
+[dev-dependencies]
+env_logger.workspace = true

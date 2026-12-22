@@ -1,0 +1,45 @@
+# UI 시제품
+
+[오픈소스 재사용과 UI 구조 검토](../docs/ui-and-oss-review.md#시제품-결과)의 측정에 사용한 코드입니다. 제품이 아니며 제품 빌드에 포함되지 않습니다. 서버 인증서를 확인하지 않으므로 신뢰하는 서버에만 연결합니다.
+
+| 폴더 | 내용 |
+|---|---|
+| [gpui-shell/core](gpui-shell/core) | RDP·VNC·terminal 세션입니다. UI에 의존하지 않습니다. |
+| [gpui-shell/ui](gpui-shell/ui) | GPUI 화면, 배치, 테마, 원격 키 입력입니다. |
+| [gpui-shell/testserver](gpui-shell/testserver) | 127.0.0.1에서만 접속을 받는 RDP·VNC 시험 서버입니다. |
+| [gpui-shell/skins](gpui-shell/skins) | 테마와 배치 예시입니다. |
+| [iced-bench](iced-bench) | 제품의 현재 원격 화면 렌더러를 측정합니다. |
+
+## 빌드
+
+`gpui-shell`에서 실행합니다.
+
+```powershell
+cargo build --release
+```
+
+`CARGO_TARGET_DIR`를 지정하지 않으면 실행 파일은 `target\release`에 생깁니다.
+
+## 직접 확인하기
+
+아래 스크립트는 시험 서버와 시제품을 실행하고, 서버가 받은 키를 원격 화면 왼쪽 아래와 콘솔에 표시합니다. 시제품 창을 닫으면 시험 서버도 종료됩니다.
+
+```powershell
+pwsh -File manual-check.ps1 -Bin target\release
+```
+
+1. RDP와 VNC 화면을 각각 클릭하고 한/영, 한자, 일반 키를 누릅니다. 화면 왼쪽 아래의 누름과 뗌 횟수가 같아야 합니다. 키를 길게 누르면 누름이 더 많이 표시됩니다.
+2. terminal에서 한글을 입력합니다. 조합 중인 글자가 캐럿 위치에 보이고, 확정한 글자가 빠지거나 중복되지 않아야 합니다.
+3. 탭과 분할선을 끌어 배치를 바꿉니다. 원격 화면이 끊기지 않아야 합니다.
+
+실제 서버에는 다음과 같이 연결합니다. 비밀번호는 환경 변수로만 받습니다.
+
+```powershell
+$env:TOPOS_RDP_PASSWORD = Read-Host -MaskInput
+target\release\topos-proto-ui.exe --rdp 주소:3389:사용자
+
+$env:TOPOS_VNC_PASSWORD = Read-Host -MaskInput
+target\release\topos-proto-ui.exe --vnc 주소:5900
+```
+
+원격 Windows의 메모장에서 한/영 전환과 한자 변환을 확인합니다. `--layout`으로 지정한 파일에는 바뀐 배치가 저장되므로 예시 파일은 복사해서 사용합니다.
