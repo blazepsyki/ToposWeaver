@@ -7,6 +7,8 @@ pub mod serial;
 pub mod rdp;
 pub mod vnc;
 pub mod remote_input_policy;
+#[cfg(test)]
+mod live_tests;
 
 use crate::remote_display::FrameUpdate;
 use tokio::sync::mpsc;

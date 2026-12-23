@@ -8,7 +8,7 @@
 | [gpui-shell/ui](gpui-shell/ui) | GPUI 화면, 배치, 테마, 원격 키 입력입니다. |
 | [gpui-shell/testserver](gpui-shell/testserver) | 127.0.0.1에서만 접속을 받는 RDP·VNC 시험 서버입니다. |
 | [gpui-shell/skins](gpui-shell/skins) | 테마와 배치 예시입니다. |
-| [wsl-server](wsl-server) | 시험 전용 WSL 배포판에 xrdp와 TigerVNC를 구성합니다. |
+| [wsl-server](wsl-server) | 시험 전용 WSL 배포판에 SSH, xrdp, TigerVNC를 구성합니다. |
 | [iced-bench](iced-bench) | 제품의 현재 원격 화면 렌더러를 측정합니다. |
 
 ## 빌드
@@ -43,6 +43,16 @@ wsl --unregister topos-rdp-test   # 시험이 끝난 뒤 배포판 삭제
 ```
 
 원격 입력 창에서 한/영 전환과 한자 변환을 확인합니다.
+
+### 제품 연결 코드 시험
+
+위 배포판과 시험 서버에 제품의 연결 코드로 접속하는 자동 시험입니다. 창을 띄우지 않습니다. `wsl-server`에서 실행합니다.
+
+```powershell
+pwsh -File live-tests.ps1 -Bin ..\gpui-shell\target\release
+```
+
+SSH 대량 출력·붙여넣기·로그인 실패, RDP·VNC의 화면과 입력, RDP 반복 접속, NLA 로그인과 실패를 확인합니다. 소리, 클립보드, Windows RDP 서버는 확인하지 않습니다. 시험 코드는 [live_tests.rs](../src/connection/live_tests.rs)에 있습니다.
 
 ### 다른 서버
 

@@ -3,6 +3,7 @@
 //!
 //! 사용법: topos-proto-testserver [--size 1920x1080] [--mode full|partial] [--fps 60]
 //!                                [--rdp-port 33890] [--vnc-port 35900] [--log 파일]
+//!                                [--nla 사용자:비밀번호]  RDP에서 NLA 인증을 요구합니다.
 
 use anyhow::Context as _;
 use ironrdp_server::*;
@@ -99,15 +100,16 @@ impl RdpServerDisplayUpdates for Updates {
     }
 }
 
-fn acceptor() -> anyhow::Result<tokio_rustls::TlsAcceptor> {
+fn acceptor() -> anyhow::Result<(tokio_rustls::TlsAcceptor, Vec<u8>)> {
     let c = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
     let cert = vec![c.cert.der().clone()];
+    let public_key = c.signing_key.public_key_raw().to_vec();
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(c.signing_key.serialize_der().into());
     let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(cert, key)?;
-    Ok(tokio_rustls::TlsAcceptor::from(Arc::new(cfg)))
+    Ok((tokio_rustls::TlsAcceptor::from(Arc::new(cfg)), public_key))
 }
 
 async fn vnc_client(stream: TcpStream, o: Opts, log: Log) -> anyhow::Result<()> {
@@ -236,7 +238,9 @@ async fn main() -> anyhow::Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", rdp_port)).await?;
     println!("준비됨: {}x{} {:?} rdp={rdp_port}", o.w, o.h, o.mode);
     // 서버 future가 Send가 아니므로 LocalSet에서 연결마다 서버를 하나씩 돌립니다.
-    let acc = acceptor()?;
+    let (acc, public_key) = acceptor()?;
+    let nla = get("--nla", "");
+    let nla = nla.split_once(':').map(|(u, p)| (u.to_string(), p.to_string()));
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async move {
@@ -244,14 +248,16 @@ async fn main() -> anyhow::Result<()> {
                 let (s, _) = listener.accept().await?;
                 s.set_nodelay(true)?;
                 let (acc, o, log) = (acc.clone(), o.clone(), log.clone());
+                let (public_key, nla) = (public_key.clone(), nla.clone());
                 tokio::task::spawn_local(async move {
                     log.write(format!(r#"{{"t":{},"proto":"rdp","ev":"connect"}}"#, now_ms()));
-                    let mut server = RdpServer::builder()
-                        .with_addr(([127, 0, 0, 1], 0))
-                        .with_tls(acc)
+                    let server = RdpServer::builder().with_addr(([127, 0, 0, 1], 0));
+                    let server = if nla.is_some() { server.with_hybrid(acc, public_key) } else { server.with_tls(acc) };
+                    let mut server = server
                         .with_input_handler(Input(log.clone()))
                         .with_display_handler(Display(o))
                         .build();
+                    server.set_credentials(nla.map(|(username, password)| Credentials { username, password: password.into(), domain: None }));
                     let r = server.run_connection(s).await.map_err(|e| format!("{e}"));
                     log.write(format!(r#"{{"t":{},"proto":"rdp","ev":"disconnect","detail":"{r:?}"}}"#, now_ms()));
                 });

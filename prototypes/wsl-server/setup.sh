@@ -1,5 +1,5 @@
 #!/bin/bash
-# 시험 전용 WSL 배포판 안에서 root로 실행합니다. xrdp(33890)와 TigerVNC(35920)를 127.0.0.1에만 엽니다.
+# 시험 전용 WSL 배포판 안에서 root로 실행합니다. SSH(33822), xrdp(33890), TigerVNC(35920)를 127.0.0.1에만 엽니다.
 set -e
 [ "$WSL_DISTRO_NAME" = topos-rdp-test ] || { echo "topos-rdp-test 배포판에서만 실행합니다."; exit 1; }
 cd "$(dirname "$0")"
@@ -7,7 +7,7 @@ export DEBIAN_FRONTEND=noninteractive
 # 설치 중 서비스가 기본 포트로 시작되지 않게 합니다.
 printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d; chmod +x /usr/sbin/policy-rc.d
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends xrdp xorgxrdp tigervnc-standalone-server tigervnc-tools openbox \
+apt-get install -y -qq --no-install-recommends openssh-server xrdp xorgxrdp tigervnc-standalone-server tigervnc-tools openbox \
   ibus ibus-hangul ibus-gtk3 fonts-nanum dbus-x11 x11-utils x11-xkb-utils x11-xserver-utils xauth \
   python3-gi gir1.2-gtk-3.0 locales >/tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; exit 1; }
 locale-gen ko_KR.UTF-8 >/dev/null
@@ -22,6 +22,10 @@ chmod 600 /home/tester/.config/tigervnc/passwd
 install -m 755 xsession /home/tester/.xsession
 install -m 644 entry.py /home/tester/entry.py
 chown -R tester: /home/tester
+
+install -d /etc/ssh/sshd_config.d
+printf 'Port 33822\nListenAddress 127.0.0.1\nPermitRootLogin no\nPasswordAuthentication yes\n' > /etc/ssh/sshd_config.d/topos.conf
+systemctl disable -q --now ssh.socket 2>/dev/null || true   # 켜져 있으면 위 포트 설정 대신 22번을 엽니다.
 
 usermod -aG ssl-cert xrdp   # 없으면 인증서를 읽지 못해 TLS를 쓰지 않습니다.
 sed -i 's/^port=3389/port=tcp:\/\/127.0.0.1:33890/' /etc/xrdp/xrdp.ini
@@ -60,6 +64,6 @@ WantedBy=multi-user.target
 U
 rm -f /usr/sbin/policy-rc.d
 systemctl daemon-reload
-systemctl enable -q topos-x11 topos-vnc xrdp xrdp-sesman
-systemctl restart topos-x11 xrdp-sesman xrdp topos-vnc
+systemctl enable -q ssh topos-x11 topos-vnc xrdp xrdp-sesman
+systemctl restart ssh topos-x11 xrdp-sesman xrdp topos-vnc
 echo 준비됐습니다.

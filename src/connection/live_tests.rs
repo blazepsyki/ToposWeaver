@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! 실제 서버에 접속하는 시험입니다. 서버가 필요하므로 기본으로는 실행하지 않습니다.
+//! 준비와 실행 방법은 prototypes/README.md의 "제품 연결 코드 시험"에 있습니다.
+
+use std::time::Duration;
+
+use iced::futures::{stream::BoxStream, StreamExt};
+use tokio::sync::mpsc::UnboundedSender;
+
+use super::{ConnectionEvent, ConnectionInput, RemoteInput, RemoteMouseButton};
+use crate::remote_display::FrameUpdate;
+
+fn env(name: &str, default: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| default.to_owned())
+}
+
+fn port(name: &str, default: &str) -> u16 {
+    env(name, default).parse().unwrap()
+}
+
+struct Client {
+    events: BoxStream<'static, ConnectionEvent>,
+    input: Option<UnboundedSender<ConnectionInput>>,
+    text: String,
+    frames: usize,
+    screen: (usize, usize, Vec<u8>),
+    ended: Option<String>,
+}
+
+impl Client {
+    fn new(events: BoxStream<'static, ConnectionEvent>, w: usize, h: usize) -> Self {
+        Self { events, input: None, text: String::new(), frames: 0, screen: (w, h, vec![0; w * h * 4]), ended: None }
+    }
+
+    /// `done`이 참이 되거나 연결이 끝나거나 제한 시간이 지날 때까지 이벤트를 처리합니다.
+    async fn run_until(&mut self, limit: Duration, done: impl Fn(&Self) -> bool) -> bool {
+        let deadline = tokio::time::Instant::now() + limit;
+        while !done(self) && self.ended.is_none() {
+            let Ok(event) = tokio::time::timeout_at(deadline, self.events.next()).await else { break };
+            match event {
+                Some(ConnectionEvent::Connected(tx)) => self.input = Some(tx),
+                Some(ConnectionEvent::Data(d)) => self.text.push_str(&String::from_utf8_lossy(&d)),
+                Some(ConnectionEvent::Frames(f)) => f.into_iter().for_each(|f| self.draw(f)),
+                Some(ConnectionEvent::Error(e)) => self.ended = Some(e),
+                Some(ConnectionEvent::Disconnected) | None => self.ended = Some("disconnected".to_owned()),
+            }
+        }
+        done(self)
+    }
+
+    /// 받은 글의 끝부분만 찾습니다. 전체를 매번 찾으면 대량 출력에서 시험이 느려집니다.
+    fn tail_has(&self, s: &str) -> bool {
+        let t = self.text.as_bytes();
+        t[t.len().saturating_sub(300)..].windows(s.len()).any(|w| w == s.as_bytes())
+    }
+
+    fn draw(&mut self, update: FrameUpdate) {
+        self.frames += 1;
+        let (x, y, w, h, rgba) = match update {
+            FrameUpdate::Full { width, height, rgba } => {
+                self.screen = (width.into(), height.into(), rgba);
+                return;
+            }
+            FrameUpdate::Rect { x, y, width, height, rgba } => {
+                (usize::from(x), usize::from(y), usize::from(width), usize::from(height), rgba)
+            }
+        };
+        let (sw, sh, data) = &mut self.screen;
+        assert!(x + w <= *sw && y + h <= *sh, "화면 밖 갱신: {x},{y} {w}x{h}");
+        for row in 0..h {
+            let at = ((y + row) * *sw + x) * 4;
+            data[at..at + w * 4].copy_from_slice(&rgba[row * w * 4..(row + 1) * w * 4]);
+        }
+    }
+
+    /// 화면에 나타난 색의 수입니다. 빈 화면과 실제 화면을 구분합니다.
+    fn colors(&self) -> usize {
+        self.screen.2.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()
+    }
+
+    /// `TOPOS_TEST_SHOTS` 폴더가 지정되면 화면을 저장합니다.
+    fn shot(&self, name: &str) {
+        let Ok(dir) = std::env::var("TOPOS_TEST_SHOTS") else { return };
+        let (w, h, data) = &self.screen;
+        let mut out = format!("P6 {w} {h} 255\n").into_bytes();
+        out.extend(data.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+        std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), out).unwrap();
+    }
+
+    fn send(&self, input: ConnectionInput) {
+        self.input.as_ref().expect("연결되지 않음").send(input).unwrap();
+    }
+
+    fn key(&self, code: u8, extended: bool) {
+        for down in [true, false] {
+            self.send(ConnectionInput::RemoteInput(RemoteInput::KeyboardScancode { code, extended, down }));
+        }
+    }
+
+    fn click(&self, x: u16, y: u16) {
+        self.send(ConnectionInput::RemoteInput(RemoteInput::MouseMove { x, y }));
+        for down in [true, false] {
+            self.send(ConnectionInput::RemoteInput(RemoteInput::MouseButton { button: RemoteMouseButton::Left, down }));
+        }
+    }
+}
+
+fn ssh(user: &str, password: &str) -> Client {
+    let events = super::ssh::connect_and_subscribe(
+        env("TOPOS_TEST_HOST", "127.0.0.1"),
+        port("TOPOS_TEST_SSH_PORT", "33822"),
+        user.to_owned(),
+        password.to_owned(),
+        30,
+        "xterm-256color".to_owned(),
+    );
+    Client::new(events, 0, 0)
+}
+
+const WAIT: Duration = Duration::from_secs(15);
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn ssh_shell_resize_and_bulk_output() {
+    let mut c = ssh(&env("TOPOS_TEST_USER", "tester"), &std::env::var("TOPOS_TEST_PASSWORD").unwrap());
+    assert!(c.run_until(WAIT, |c| c.input.is_some()).await, "연결 실패: {:?}", c.ended);
+
+    c.send(ConnectionInput::Resize { cols: 101, rows: 37 });
+    c.send(ConnectionInput::Data(b"stty size; echo HAN-$((40+2))-\xed\x95\x9c\n".to_vec()));
+    assert!(c.run_until(WAIT, |c| c.text.contains("37 101") && c.text.contains("HAN-42-한")).await, "{:?}", c.text);
+
+    // 수신 창(2MiB)보다 많이 받아 흐름 제어를 확인합니다.
+    c.text.clear();
+    c.send(ConnectionInput::Data(b"head -c 6000000 /dev/zero | tr '\\0' x; echo; echo END-$((1+1))\n".to_vec()));
+    assert!(c.run_until(Duration::from_secs(25), |c| c.tail_has("END-2")).await, "대량 출력이 {}바이트에서 멈춤", c.text.len());
+    assert!(c.text.matches('x').count() >= 6_000_000);
+
+    // 보내는 양도 수신 창보다 크게 하고, 되돌아오는 글자를 함께 받습니다.
+    c.text.clear();
+    c.send(ConnectionInput::Data(b"cat | wc -c\n".to_vec()));
+    let mut paste = [&[b'p'; 99][..], b"\n"].concat().repeat(30_000);
+    paste.push(4); // Ctrl+D
+    c.send(ConnectionInput::Data(paste));
+    c.send(ConnectionInput::Data(b"echo END-$((1+2))\n".to_vec()));
+    assert!(c.run_until(Duration::from_secs(25), |c| c.tail_has("END-3")).await, "붙여넣기가 멈춤: {}바이트 수신", c.text.len());
+    assert!(c.text.contains("\n3000000\r"), "서버가 받은 크기가 다름: {:?}", &c.text[c.text.len() - 200..]);
+
+    c.send(ConnectionInput::Data(b"exit\n".to_vec()));
+    assert!(c.run_until(WAIT, |c| c.ended.is_some()).await, "종료되지 않음");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn ssh_wrong_password_is_rejected() {
+    let mut c = ssh(&env("TOPOS_TEST_USER", "tester"), "wrong-password");
+    c.run_until(WAIT, |_| false).await;
+    assert!(c.input.is_none());
+    assert_eq!(c.ended.as_deref(), Some("Auth failed"));
+}
+
+fn rdp(port: u16, w: u16, h: u16) -> Client {
+    let events = super::rdp::connect_and_subscribe(
+        env("TOPOS_TEST_HOST", "127.0.0.1"),
+        port,
+        env("TOPOS_TEST_USER", "tester"),
+        std::env::var("TOPOS_TEST_PASSWORD").unwrap_or_default(),
+        w,
+        h,
+        None,
+        None,
+        true,
+        true,
+        32,
+        true,
+        false,
+    );
+    Client::new(events, w.into(), h.into())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 RDP 서버가 필요합니다"]
+async fn rdp_draws_and_accepts_input() {
+    let mut c = rdp(port("TOPOS_TEST_RDP_PORT", "33890"), 1280, 720);
+    assert!(c.run_until(WAIT, |c| c.input.is_some()).await, "연결 실패: {:?}", c.ended);
+    c.run_until(Duration::from_secs(4), |_| false).await;
+    c.shot("rdp-1");
+    assert!(c.colors() > 4, "화면이 비어 있음: 색 {}개, 갱신 {}회, {:?}", c.colors(), c.frames, c.ended);
+
+    let before = c.screen.2.clone();
+    c.click(640, 360);
+    for code in [0x1E, 0x30, 0x2E] {
+        c.key(code, false); // a b c
+    }
+    c.key(0x38, true); // 한/영
+    c.key(0x1D, true); // 한자
+    c.run_until(Duration::from_secs(2), |_| false).await;
+    c.shot("rdp-2");
+    assert_eq!(c.ended, None);
+    assert!(c.screen.2 != before, "입력 후 화면이 바뀌지 않음");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 RDP 서버가 필요합니다"]
+async fn rdp_repeated_sessions() {
+    for i in 0..5 {
+        let mut c = rdp(port("TOPOS_TEST_RDP_PORT", "33890"), 1024, 768);
+        assert!(c.run_until(WAIT, |c| c.frames > 0).await, "{i}번째 연결 실패: {:?}", c.ended);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 VNC 서버가 필요합니다"]
+async fn vnc_draws_and_accepts_input() {
+    let password = std::env::var("TOPOS_TEST_PASSWORD").ok().filter(|p| !p.is_empty());
+    let events = super::vnc::connect_and_subscribe(
+        env("TOPOS_TEST_HOST", "127.0.0.1"),
+        port("TOPOS_TEST_VNC_PORT", "35920"),
+        password,
+        false,
+        true,
+        true,
+        false,
+        10,
+        Default::default(),
+        false,
+    );
+    let mut c = Client::new(events, 1280, 720);
+    assert!(c.run_until(WAIT, |c| c.input.is_some() && c.frames > 0).await, "연결 실패: {:?}", c.ended);
+    c.run_until(Duration::from_secs(2), |_| false).await;
+    c.shot("vnc-1");
+    assert!(c.colors() > 4, "화면이 비어 있음: 색 {}개", c.colors());
+
+    c.click(300, 250); // 입력 창에 포커스를 줍니다.
+    c.run_until(Duration::from_secs(1), |_| false).await;
+    let before = c.screen.2.clone();
+    for code in [0x1E, 0x30, 0x2E] {
+        c.key(code, false);
+    }
+    c.run_until(Duration::from_secs(2), |_| false).await;
+    c.shot("vnc-2");
+    assert_eq!(c.ended, None);
+    assert!(c.screen.2 != before, "입력 후 화면이 바뀌지 않음");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "NLA를 요구하는 RDP 서버가 필요합니다"]
+async fn nla_login_and_wrong_password() {
+    let user = env("TOPOS_TEST_USER", "tester");
+    let connect = |password: String| {
+        let host = env("TOPOS_TEST_HOST", "127.0.0.1");
+        let port = port("TOPOS_TEST_NLA_PORT", "33990");
+        let events = super::rdp::connect_and_subscribe(
+            host, port, user.clone(), password, 1280, 720, None, None, true, false, 32, true, false,
+        );
+        Client::new(events, 1280, 720)
+    };
+    let mut c = connect(std::env::var("TOPOS_TEST_PASSWORD").unwrap());
+    assert!(c.run_until(WAIT, |c| c.frames > 30).await, "연결 실패: {:?}", c.ended);
+    assert!(c.colors() > 4);
+    c.key(0x38, true); // 한/영
+    c.key(0x1D, true); // 한자
+    c.run_until(Duration::from_millis(500), |_| false).await;
+
+    let mut c = connect("wrong-password".to_owned());
+    c.run_until(WAIT, |_| false).await;
+    assert!(c.input.is_none(), "틀린 비밀번호로 연결됨");
+    assert!(c.ended.is_some_and(|e| e != "disconnected"), "실패 이유가 표시되지 않음");
+}

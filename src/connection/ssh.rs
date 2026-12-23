@@ -2,15 +2,14 @@
 
 use std::sync::Arc;
 use std::time::Duration;
-use russh::client;
+use russh::{client, ChannelMsg};
 use russh::keys::PublicKeyOrCertificate;
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use crate::connection::{ConnectionEvent, ConnectionInput};
 use iced::futures::{self, StreamExt};
 
-pub struct ClientHandler {
-    pub sender: mpsc::UnboundedSender<Vec<u8>>,
-}
+pub struct ClientHandler;
 
 impl client::Handler for ClientHandler {
     type Error = russh::Error;
@@ -21,44 +20,15 @@ impl client::Handler for ClientHandler {
     ) -> Result<bool, Self::Error> {
         Ok(true)
     }
-
-    async fn data(
-        &mut self,
-        _channel: russh::ChannelId,
-        data: &[u8],
-        _session: &mut client::Session,
-    ) -> Result<(), Self::Error> {
-        let _ = self.sender.send(data.to_vec());
-        Ok(())
-    }
-
-    async fn channel_eof(
-        &mut self,
-        _channel: russh::ChannelId,
-        _session: &mut client::Session,
-    ) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
-    async fn channel_close(
-        &mut self,
-        _channel: russh::ChannelId,
-        _session: &mut client::Session,
-    ) -> Result<(), Self::Error> {
-        let _ = self.sender.send(b"\r\nConnection closed by foreign host.\r\n".to_vec());
-        Ok(())
-    }
 }
-
 
 enum SshState {
     Init { host: String, port: u16, user: String, pass: String, keepalive: u64, terminal_type: String },
-    Connecting(client::Handle<ClientHandler>, mpsc::UnboundedReceiver<Vec<u8>>, String),
+    Connecting(client::Handle<ClientHandler>, String),
     Connected {
         session: client::Handle<ClientHandler>,
-        channel: russh::Channel<client::Msg>,
-        ssh_to_iced_rx: mpsc::UnboundedReceiver<Vec<u8>>,
-        iced_to_ssh_rx: mpsc::UnboundedReceiver<ConnectionInput>,
+        output: russh::ChannelReadHalf,
+        writer: JoinHandle<Result<(), String>>,
     },
     Finished,
 }
@@ -76,28 +46,26 @@ pub fn connect_and_subscribe(
     futures::stream::unfold(initial_state, |state| async move {
         match state {
             SshState::Init { host, port, user, pass, keepalive, terminal_type } => {
-                let (ssh_to_iced_tx, ssh_to_iced_rx) = mpsc::unbounded_channel::<Vec<u8>>();
                 let mut config = client::Config::default();
                 if keepalive > 0 {
                     config.keepalive_interval = Some(Duration::from_secs(keepalive));
                 }
                 let config = Arc::new(config);
-                let handler = ClientHandler { sender: ssh_to_iced_tx };
 
-                let mut session = match client::connect(config, (host.as_str(), port), handler).await {
+                let mut session = match client::connect(config, (host.as_str(), port), ClientHandler).await {
                     Ok(s) => s,
                     Err(e) => return Some((ConnectionEvent::Error(e.to_string()), SshState::Finished)),
                 };
 
                 match session.authenticate_password(user, pass).await {
                     Ok(russh::client::AuthResult::Success) => {
-                        Some((ConnectionEvent::Data(b"Authenticated...\n".to_vec()), SshState::Connecting(session, ssh_to_iced_rx, terminal_type)))
+                        Some((ConnectionEvent::Data(b"Authenticated...\n".to_vec()), SshState::Connecting(session, terminal_type)))
                     },
                     Ok(_) => Some((ConnectionEvent::Error("Auth failed".into()), SshState::Finished)),
                     Err(e) => Some((ConnectionEvent::Error(e.to_string()), SshState::Finished)),
                 }
             }
-            SshState::Connecting(session, ssh_to_iced_rx, terminal_type) => {
+            SshState::Connecting(session, terminal_type) => {
                 let channel = match session.channel_open_session().await {
                     Ok(c) => c,
                     Err(e) => return Some((ConnectionEvent::Error(e.to_string()), SshState::Finished)),
@@ -112,51 +80,30 @@ pub fn connect_and_subscribe(
                 }
 
                 let (iced_to_ssh_tx, iced_to_ssh_rx) = mpsc::unbounded_channel::<ConnectionInput>();
-                Some((ConnectionEvent::Connected(iced_to_ssh_tx), SshState::Connected {
-                    session,
-                    channel,
-                    ssh_to_iced_rx,
-                    iced_to_ssh_rx,
-                }))
+                let (output, input) = channel.split();
+                let writer = tokio::spawn(write_input(input, iced_to_ssh_rx));
+                Some((ConnectionEvent::Connected(iced_to_ssh_tx), SshState::Connected { session, output, writer }))
             }
-            SshState::Connected { session, channel, mut ssh_to_iced_rx, mut iced_to_ssh_rx } => {
+            SshState::Connected { session, mut output, mut writer } => {
                 tokio::select! {
-                    res = ssh_to_iced_rx.recv() => {
-                        match res {
-                            Some(data) => Some((ConnectionEvent::Data(data), SshState::Connected { session, channel, ssh_to_iced_rx, iced_to_ssh_rx })),
-                            None => Some((ConnectionEvent::Disconnected, SshState::Finished)),
-                        }
+                    // Output must be read from the channel: russh stops the whole session
+                    // once the channel's bounded buffer fills up.
+                    msg = output.wait() => {
+                        let data = match msg {
+                            Some(ChannelMsg::Data { data }) => data.to_vec(),
+                            Some(ChannelMsg::Close) => b"\r\nConnection closed by foreign host.\r\n".to_vec(),
+                            Some(_) => vec![],
+                            None => return Some((ConnectionEvent::Disconnected, SshState::Finished)),
+                        };
+                        Some((ConnectionEvent::Data(data), SshState::Connected { session, output, writer }))
                     }
-                    res = iced_to_ssh_rx.recv() => {
-                        match res {
-                            Some(ConnectionInput::Data(input)) => {
-                                if let Err(e) = channel.data(&input[..]).await {
-                                    Some((ConnectionEvent::Error(format!("Send Error: {}", e)), SshState::Finished))
-                                } else {
-                                    Some((ConnectionEvent::Data(vec![]), SshState::Connected { session, channel, ssh_to_iced_rx, iced_to_ssh_rx }))
-                                }
-                            }
-                            Some(ConnectionInput::Resize { cols, rows }) => {
-                                if let Err(e) = channel.window_change(cols as u32, rows as u32, 0, 0).await {
-                                    Some((ConnectionEvent::Error(format!("Resize Error: {}", e)), SshState::Finished))
-                                } else {
-                                    Some((ConnectionEvent::Data(vec![]), SshState::Connected { session, channel, ssh_to_iced_rx, iced_to_ssh_rx }))
-                                }
-                            }
-                            Some(ConnectionInput::RemoteInput(_)) => {
-                                Some((ConnectionEvent::Data(vec![]), SshState::Connected { session, channel, ssh_to_iced_rx, iced_to_ssh_rx }))
-                            }
-                            Some(ConnectionInput::SyncKeyboardIndicators(_)) => {
-                                Some((ConnectionEvent::Data(vec![]), SshState::Connected { session, channel, ssh_to_iced_rx, iced_to_ssh_rx }))
-                            }
-                            Some(ConnectionInput::ReleaseAllModifiers) => {
-                                Some((ConnectionEvent::Data(vec![]), SshState::Connected { session, channel, ssh_to_iced_rx, iced_to_ssh_rx }))
-                            }
-                            Some(ConnectionInput::Shutdown) => {
-                                Some((ConnectionEvent::Disconnected, SshState::Finished))
-                            }
-                            None => Some((ConnectionEvent::Disconnected, SshState::Finished)),
-                        }
+                    res = &mut writer => {
+                        let event = match res {
+                            Ok(Ok(())) => ConnectionEvent::Disconnected,
+                            Ok(Err(e)) => ConnectionEvent::Error(e),
+                            Err(e) => ConnectionEvent::Error(e.to_string()),
+                        };
+                        Some((event, SshState::Finished))
                     }
                 }
             }
@@ -165,3 +112,28 @@ pub fn connect_and_subscribe(
     }).boxed()
 }
 
+/// Sends input until the session is shut down. It runs as a separate task because a large paste
+/// waits for the server's window, which only opens while output keeps being read.
+async fn write_input(
+    channel: russh::ChannelWriteHalf<client::Msg>,
+    mut input: mpsc::UnboundedReceiver<ConnectionInput>,
+) -> Result<(), String> {
+    while let Some(input) = input.recv().await {
+        match input {
+            ConnectionInput::Data(data) => {
+                channel.data(&data[..]).await.map_err(|e| format!("Send Error: {}", e))?;
+            }
+            ConnectionInput::Resize { cols, rows } => {
+                channel
+                    .window_change(cols as u32, rows as u32, 0, 0)
+                    .await
+                    .map_err(|e| format!("Resize Error: {}", e))?;
+            }
+            ConnectionInput::Shutdown => break,
+            ConnectionInput::RemoteInput(_)
+            | ConnectionInput::SyncKeyboardIndicators(_)
+            | ConnectionInput::ReleaseAllModifiers => {}
+        }
+    }
+    Ok(())
+}
