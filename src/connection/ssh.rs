@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 use russh::client;
-use russh::keys::PublicKey;
+use russh::keys::PublicKeyOrCertificate;
 use tokio::sync::mpsc;
 use crate::connection::{ConnectionEvent, ConnectionInput};
 use iced::futures::{self, StreamExt};
@@ -17,7 +17,7 @@ impl client::Handler for ClientHandler {
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &PublicKey,
+        _server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         Ok(true)
     }

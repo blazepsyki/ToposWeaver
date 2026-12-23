@@ -10,16 +10,16 @@ use log::{info, warn};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
 
-use ironrdp::connector::{self, BitmapConfig, ConnectionResult, Credentials};
+use ironrdp::connector::{self, AudioPlaybackMode, BitmapConfig, ConnectionResult, Credentials};
 use ironrdp::connector::connection_activation::ConnectionActivationState;
 use ironrdp::graphics::image_processing::PixelFormat;
 use ironrdp::graphics::zgfx::Decompressor;
 use ironrdp::pdu::Action;
 use ironrdp::pdu::bitmap::{BitmapUpdateData, Compression};
-use ironrdp::pdu::gcc::KeyboardType;
+use ironrdp::pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
 use ironrdp::pdu::geometry::{InclusiveRectangle, Rectangle};
 use ironrdp::pdu::rdp::capability_sets::{
-    BitmapCodecs, CaptureFlags, Codec, CodecProperty, EntropyBits, MajorPlatformType,
+    BitmapCodecs, CaptureFlags, Codec, CodecProperty, EntropyBits, MajorPlatformType, RailSupportLevel,
     RemoteFxContainer, RfxCaps, RfxCapset, RfxClientCapsContainer, RfxICap, RfxICapFlags,
 };
 use ironrdp::pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
@@ -72,9 +72,20 @@ pub fn connect_and_subscribe(
     let (tx_to_rdp, rx_from_iced) = mpsc::unbounded_channel::<ConnectionInput>();
     let (tx_from_worker, rx_from_worker) = mpsc::unbounded_channel::<ConnectionEvent>();
 
-    tokio::spawn(async move {
-        run_rdp_worker(host, port, username, password, width, height, rx_from_iced, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition).await;
+    // `connect_finalize` is not provably `Send`, so `tokio::spawn` rejects the worker.
+    // Each session runs on its own thread with a single-threaded runtime instead.
+    let tx_err = tx_from_worker.clone();
+    let spawned = std::thread::Builder::new().name("rdp-worker".to_owned()).spawn(move || {
+        match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(runtime) => runtime.block_on(run_rdp_worker(host, port, username, password, width, height, rx_from_iced, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition)),
+            Err(e) => {
+                let _ = tx_from_worker.send(ConnectionEvent::Error(format!("RDP runtime failed: {}", e)));
+            }
+        }
     });
+    if let Err(e) = spawned {
+        let _ = tx_err.send(ConnectionEvent::Error(format!("RDP thread failed: {}", e)));
+    }
 
     // Batch consecutive Frames events to reduce Handle rebuilds on the UI side.
     struct RdpStream {
@@ -437,11 +448,11 @@ async fn run_rdp_worker_inner(
                     }
                 }
 
-                let outputs = match active_stage.process(&mut image, action, &payload) {
+                let outputs = match active_stage.process(&mut image, action, &payload, framed.last_read_at()) {
                     Ok(outputs) => outputs,
                     Err(e) => {
-                        // IronRDP does not handle slow-path Update PDUs natively.
-                        // Try to decode as slow-path bitmap update and send directly.
+                        // IronRDP handles slow-path updates itself; if it rejects one,
+                        // try to decode it as a bitmap update and send it directly.
                         if action == Action::X224 {
                             let frame_updates = try_handle_slowpath_bitmap(&payload);
                             if !frame_updates.is_empty() {
@@ -494,19 +505,21 @@ async fn run_rdp_worker_inner(
                                     share_id,
                                     enable_server_pointer,
                                     pointer_software_rendering,
+                                    static_channel_chunk_size,
+                                    ..
                                 } = cas.connection_activation_state() {
-                                    active_stage.set_share_id(share_id);
-                                    active_stage.set_enable_server_pointer(enable_server_pointer);
-                                    active_stage.set_fastpath_processor(
-                                        ironrdp::session::fast_path::ProcessorBuilder {
-                                            io_channel_id: activation_factory.io_channel_id(),
-                                            user_channel_id: activation_factory.user_channel_id(),
-                                            share_id,
-                                            enable_server_pointer,
-                                            pointer_software_rendering,
-                                            bulk_decompressor: None,
-                                        }.build(),
-                                    );
+                                    if !active_stage.reactivate(
+                                        activation_factory.io_channel_id(),
+                                        activation_factory.user_channel_id(),
+                                        share_id,
+                                        enable_server_pointer,
+                                        pointer_software_rendering,
+                                        static_channel_chunk_size,
+                                    ) {
+                                        return Err(format!(
+                                            "reactivation failed: invalid channel chunk size {static_channel_chunk_size}"
+                                        ));
+                                    }
                                     image = DecodedImage::new(
                                         PixelFormat::RgbA32, desktop_size.width, desktop_size.height,
                                     );
@@ -535,6 +548,9 @@ async fn run_rdp_worker_inner(
                                     &mut pending_rect, ind, "reactivation",
                                 ).await;
                             }
+                        }
+                        ActiveStageOutput::ServerRedirection(_) => {
+                            return Err("server requested a redirection, which is not supported".to_owned());
                         }
                         _ => {}
                     }
@@ -793,6 +809,9 @@ fn log_x224_pdu(log: &mut std::fs::File, pdu_n: usize, frame: &[u8]) {
         }
         IoChannelPdu::MultitransportRequest(_) => {
             let _ = writeln!(log, "[{ts}] #{pdu_n} X224 ch={channel_id} MultitransportRequest");
+        }
+        IoChannelPdu::ServerRedirection(_) => {
+            let _ = writeln!(log, "[{ts}] #{pdu_n} X224 ch={channel_id} ServerRedirection");
         }
     }
 }
@@ -1322,11 +1341,15 @@ async fn connect(
         None,
     )
     .await
-    .map_err(|e| format!("connect_finalize failed: {:?}", e))?;
+    .map_err(|e| format!("connect_finalize failed: {:?}", e))?
+    .into_connected()
+    .map_err(|e| format!("connect_finalize failed: {}", e))?;
 
     Ok((connection_result, upgraded_framed))
 }
 
+// `enable_audio_playback` is deprecated but still has to be initialized.
+#[allow(deprecated)]
 fn build_config(username: String, password: String, domain: Option<String>, width: u16, height: u16, enable_credssp: bool, enable_audio: bool, color_depth: u32, font_smoothing: bool, desktop_composition: bool) -> connector::Config {
     let mut perf_flags = PerformanceFlags::empty();
     if font_smoothing {
@@ -1337,14 +1360,16 @@ fn build_config(username: String, password: String, domain: Option<String>, widt
     }
 
     connector::Config {
-        credentials: Credentials::UsernamePassword { username, password },
+        credentials: Credentials::UsernamePassword { username, password: password.into() },
         domain,
         enable_tls: true,
         enable_credssp,
-        keyboard_type: KeyboardType::IbmEnhanced,
+        enable_standard_rdp_security: false,
+        keyboard_type: KeyboardType::IBM_ENHANCED,
         keyboard_subtype: 0,
         keyboard_layout: 0,
         keyboard_functional_keys_count: 12,
+        connection_type: ConnectionType::Lan,
         ime_file_name: String::new(),
         dig_product_id: String::new(),
         desktop_size: connector::DesktopSize {
@@ -1368,12 +1393,15 @@ fn build_config(username: String, password: String, domain: Option<String>, widt
                     )),
                 },
             ]),
+            drawing_orders: false,
         }),
         client_build: 0,
         client_name: "ToposWeaver".to_owned(),
         client_dir: "C:\\Windows\\System32\\mstscax.dll".to_owned(),
         alternate_shell: String::new(),
         work_dir: String::new(),
+        remote_application_mode: false,
+        rail_support_level: RailSupportLevel::empty(),
         #[cfg(windows)]
         platform: MajorPlatformType::WINDOWS,
         #[cfg(target_os = "macos")]
@@ -1396,14 +1424,31 @@ fn build_config(username: String, password: String, domain: Option<String>, widt
         request_data: None,
         autologon: false,
         enable_audio_playback: enable_audio,
+        audio_playback_mode: Some(if enable_audio {
+            AudioPlaybackMode::Client
+        } else {
+            AudioPlaybackMode::Disabled
+        }),
+        enable_audio_capture: false,
+        redirect_multiple_audio_devices: false,
         pointer_software_rendering: true,
         performance_flags: perf_flags,
         desktop_scale_factor: 0,
+        desktop_physical_size: None,
+        desktop_orientation: None,
+        device_scale_factor: None,
+        monitor_layout: None,
+        monitor_extended_layout: None,
+        relative_mouse_input: false,
         hardware_id: None,
         license_cache: None,
         timezone_info: TimezoneInfo::default(),
+        dynamic_time_zone: None,
         compression_type: None,
         multitransport_flags: None,
+        // GfxProcessor handles only uncompressed surfaces, so do not invite servers to use EGFX.
+        support_dyn_vc_gfx_protocol: false,
+        rdp_version: RdpVersion::V5_PLUS,
     }
 }
 
