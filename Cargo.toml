@@ -1,39 +1,30 @@
-[package]
-name = "topos-weaver"
+[workspace]
+members = ["crates/*"]
+default-members = [".", "crates/topos-core", "crates/topos-protocols"]
+
+[workspace.package]
 version = "0.1.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
-[dependencies]
-bytes = "1.12.1"
-chrono = { version = "0.4.45", features = ["clock"] }
-env_logger = "0.11.11"
-iced = { version = "0.14.0", features = ["canvas", "image", "tokio", "advanced", "wgpu"] }
+[workspace.dependencies]
+topos-core = { path = "crates/topos-core" }
+topos-protocols = { path = "crates/topos-protocols" }
 log = "0.4.34"
-nectar = "0.4.0"
-russh = "0.66.2"
-tokio-util = { version = "0.7.19", features = ["codec"] }
-tokio-serial = "5.5.0"
 tokio = { version = "1.53.2", features = ["full"] }
+
+[package]
+name = "topos-weaver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+topos-core.workspace = true
+topos-protocols.workspace = true
+log.workspace = true
+tokio.workspace = true
+bytemuck = { version = "1.25.2", features = ["derive"] }
+iced = { version = "0.14.0", features = ["canvas", "image", "tokio", "advanced", "wgpu"] }
 unicode-width = "0.2.2"
 vte = "0.15.0"
-futures = "0.3.34"
-portable-pty = "0.9.0"
-ironrdp = { version = "0.19.0", features = ["connector", "session", "graphics", "pdu", "cliprdr"] }
-ironrdp-input = "0.10.0"
-ironrdp-tokio = { version = "0.14.0", features = ["reqwest"] }
-ironrdp-core = "0.3.1"
-ironrdp-tls = { version = "0.3.2", features = ["rustls"] }
-bytemuck = { version = "1.25.2", features = ["derive"] }
-ironrdp-rdpsnd = "0.12.0"
-ironrdp-rdpsnd-native = "0.10.0"
-ironrdp-dvc = "0.11.0"
-ironrdp-egfx = "0.6.0"
-ironrdp-cliprdr = "0.10.0"
-ironrdp-cliprdr-native = "0.10.0"
-vnc-rs = "0.6.1"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.157"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }

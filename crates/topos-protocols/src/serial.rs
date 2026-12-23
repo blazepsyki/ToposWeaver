@@ -1,9 +1,9 @@
-use iced::futures::{self, StreamExt};
+use futures::StreamExt;
 use tokio::sync::mpsc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_serial::SerialPortBuilderExt;
 
-use crate::connection::{ConnectionEvent, ConnectionInput};
+use topos_core::connection::{ConnectionEvent, ConnectionInput};
 
 fn parse_data_bits(s: &str) -> tokio_serial::DataBits {
     match s.trim() {

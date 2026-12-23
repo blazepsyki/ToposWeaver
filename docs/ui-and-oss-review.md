@@ -12,7 +12,7 @@
 |---|---|---|
 | 재사용 방식 | 앱 하나를 포크하지 않고 필요한 crate와 코드를 골라 이식합니다. | 제안 |
 | UI 라이브러리 | GPUI + GPUI Kit으로 전환합니다. | 결정(2026-12-23). 화면 이식 전에 Windows RDP 서버를 확인합니다. |
-| 구조 | 세션·프로토콜·테마를 UI 의존이 없는 crate로 분리합니다. | 제안, UI 선택과 무관하게 선행 |
+| 구조 | 세션·프로토콜·테마를 UI 의존이 없는 crate로 분리합니다. | 연결·설정은 적용(2026-12-23). 세션·terminal·테마가 남아 있습니다. |
 | 스킨 | 색상 테마와 화면 배치를 별도 JSON으로 나누고 묶음으로 배포합니다. | 제안 |
 | `russh` 버전 고정 | 최신 IronRDP와 함께 사용할 수 있어 해제했습니다. | 제품에 적용(2026-12-23) |
 
@@ -127,7 +127,7 @@
 ### GPUI의 확인 필요 사항
 
 - **한글 입력:** Zed의 Windows 한/영 키 이슈([#39971](https://github.com/zed-industries/zed/issues/39971), [#40335](https://github.com/zed-industries/zed/issues/40335))는 닫혔고, 한자 키 이슈([#46319](https://github.com/zed-industries/zed/issues/46319))는 열려 있습니다. 시제품에서는 실제 키보드의 한/영·한자 키가 RDP·VNC 시험 서버에 전달됐고 terminal 한글 입력도 정상이었습니다. xrdp와 TigerVNC에서는 한자 변환까지 확인했습니다.
-- **원격 화면:** 현재 [renderer.rs](../src/remote_display/renderer.rs)는 `iced`의 `wgpu` 셰이더 위젯을 사용하므로 그대로 옮길 수 없습니다. MyXterm은 화면을 타일로 나누고 변경된 타일을 이미지로 다시 만들어 그립니다. 시제품도 같은 방식이며 결과는 [시제품 결과](#원격-화면-성능)에 있습니다.
+- **원격 화면:** 현재 [remote_display/mod.rs](../src/remote_display/mod.rs)는 `iced`의 `wgpu` 셰이더 위젯을 사용하므로 그대로 옮길 수 없습니다. MyXterm은 화면을 타일로 나누고 변경된 타일을 이미지로 다시 만들어 그립니다. 시제품도 같은 방식이며 결과는 [시제품 결과](#원격-화면-성능)에 있습니다.
 - **분할선 조절:** 분할선을 끌 때 크기 조절이 마우스보다 늦다는 이슈([#2488](https://github.com/longbridge/gpui-kit/issues/2488))가 열려 있습니다. 시제품에서는 약 한 프레임 안에 따라왔습니다.
 
 ### Tauri를 제외한 근거
@@ -146,13 +146,12 @@
 | 프로세스 분리 | MyXterm은 RDP·VNC를 탭마다 보조 프로세스로 실행하고 파이프로 통신합니다. | 엔진 장애 격리가 필요할 때 RDP·VNC에 적용합니다. |
 | 언어·플랫폼 분리 | Tauri의 Rust/웹 구성, [Crux](https://github.com/redbadger/crux)의 공용 코어와 플랫폼별 UI | Crux는 모바일·웹 공유가 주목적이므로 현재 범위에는 과합니다. |
 
-### 현재 결합 상태
+### 분리 결과
 
-**확인:** [connection/mod.rs](../src/connection/mod.rs)의 `ConnectionEvent`·`ConnectionInput`에는 UI 타입이 없습니다. 연결 모듈의 `iced` 의존은 다음과 같습니다.
+2026-12-23에 연결·설정 코드를 [topos-core](../crates/topos-core/)와 [topos-protocols](../crates/topos-protocols/)로 옮겼습니다. 두 crate는 UI 라이브러리에 의존하지 않습니다.
 
-- SSH·Telnet·Serial·RDP·VNC와 [windows.rs](../src/platform/windows.rs)는 `iced::futures`를 사용합니다. `futures` crate로 바꿀 수 있습니다.
-- [remote_input_policy.rs](../src/connection/remote_input_policy.rs)는 `iced::keyboard`를 사용합니다. 자체 키 타입을 정의하고 UI에서 변환해야 합니다.
-- [terminal.rs](../src/terminal.rs)는 화면 상태와 `iced` 렌더링을 함께 관리합니다. K05의 core 교체와 함께 나눕니다.
+- `iced` 키를 scancode로 바꾸는 [remote_keys.rs](../src/app/remote_keys.rs)는 앱에 남겼습니다. 시제품의 GPUI 화면은 scancode를 직접 받으므로 공용 키 타입이 필요하지 않습니다.
+- [terminal.rs](../src/terminal.rs)는 화면 상태와 `iced` 렌더링을 함께 관리합니다. K05의 core 교체와 함께 나눕니다. 이 terminal을 포함하는 `Session`도 그때 옮깁니다.
 
 ### 제안 구조
 
@@ -205,7 +204,7 @@ skins/<이름>/
 아래는 제안이며 완료 목록이 아닙니다.
 
 1. **의존성을 올립니다.** 완료했습니다. `russh`와 IronRDP의 버전 고정을 해제했습니다.
-2. **백엔드를 분리합니다.** 현재 `iced` 화면을 유지한 채 연결·세션·설정을 crate로 옮깁니다.
+2. **백엔드를 분리합니다.** 연결·설정은 완료했습니다. 실행 중인 세션은 terminal core(K05)와 함께 옮깁니다.
 3. **GPUI 시제품을 만듭니다.** 제품 코드와 분리된 폴더에서 아래 항목을 확인합니다.
 4. **UI를 결정합니다.** GPUI로 결정했습니다. 근거는 [UI 결정](#ui-결정)에 있습니다.
 5. **기능을 이식합니다.** terminal core(K05), 신뢰 검증(K03), 세션(K08), SSH·SFTP(K09~K13), VNC(K15), X11(K18·K21) 순서로 진행합니다.

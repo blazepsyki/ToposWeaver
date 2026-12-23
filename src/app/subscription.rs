@@ -3,8 +3,9 @@
 use iced::advanced::input_method;
 use iced::{event, keyboard, mouse, window, Subscription};
 
-use crate::connection;
-use crate::connection::remote_input_policy::{
+use topos_core::connection;
+
+use super::remote_keys::{
     is_remote_secure_attention_key, is_remote_secure_attention_shortcut, route_key_pressed,
     route_key_released, RoutedKeyEvent,
 };

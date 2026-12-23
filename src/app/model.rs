@@ -2,8 +2,9 @@
 
 use tokio::sync::mpsc;
 
-use crate::connection;
-use crate::remote_display::RemoteDisplayState;
+use topos_core::connection;
+use topos_core::display::RemoteDisplayState;
+
 use crate::terminal::TerminalEmulator;
 
 #[derive(Debug)]
@@ -34,55 +35,6 @@ pub enum RemoteDisplayProtocol {
 pub enum SettingsTabKind {
     Preferences,
     Theme,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingsToggleKey {
-    AutoReconnect,
-    UseAgentForwarding,
-    EchoLocally,
-    HardwareFlowControl,
-    LaunchInLoginMode,
-    RdpNla,
-    RdpEnableAudio,
-    RdpFontSmoothing,
-    RdpDesktopComposition,
-    VncRemoteCursor,
-    VncUseCopyRect,
-    VncSharedSession,
-    VncViewOnly,
-    CompactTabStyle,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingsTextKey {
-    CommonTimeout,
-    SshKeepAliveInterval,
-    SshTerminalType,
-    TelnetLineEnding,
-    SerialDataBits,
-    SerialStopBits,
-    SerialParity,
-    LocalDefaultShell,
-    LocalStartupArgs,
-    RdpColorDepth,
-    VncTimeout,
-    VncRectCollapseThresholdDefault,
-    VncMaxEventsPerTickDefault,
-    VncEventBudgetMsDefault,
-    VncRectCollapseThresholdRemoteCursor,
-    VncMaxEventsPerTickRemoteCursor,
-    VncEventBudgetMsRemoteCursor,
-    VncRectCollapseThresholdRemoteCursorCopyRect,
-    VncMaxEventsPerTickRemoteCursorCopyRect,
-    VncEventBudgetMsRemoteCursorCopyRect,
-}
-
-#[derive(Debug, Clone)]
-pub struct LocalShellOption {
-    pub name: String,
-    pub program: String,
-    pub args: Vec<String>,
 }
 
 pub struct Session {

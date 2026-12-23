@@ -4,7 +4,12 @@ use std::collections::HashSet;
 use std::env;
 use std::path::Path;
 
-use crate::app::LocalShellOption;
+#[derive(Debug, Clone)]
+pub struct LocalShellOption {
+    pub name: String,
+    pub program: String,
+    pub args: Vec<String>,
+}
 
 pub fn detect_local_shells() -> Vec<LocalShellOption> {
     let mut shells = Vec::new();

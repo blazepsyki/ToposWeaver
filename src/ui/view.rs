@@ -427,7 +427,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
                         .height(Length::Fill)
                         .into()
                     } else if display.width > 0 {
-                        let program = remote_display::renderer::RemoteDisplayProgram {
+                        let program = remote_display::RemoteDisplayProgram {
                             frame: std::sync::Arc::clone(&display.rgba),
                             tex_width: display.width as u32,
                             tex_height: display.height as u32,

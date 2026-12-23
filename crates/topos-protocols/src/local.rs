@@ -1,77 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use tokio::sync::mpsc;
-use iced::futures::StreamExt;
+use futures::StreamExt;
 use portable_pty::{native_pty_system, CommandBuilder, PtySize, MasterPty, Child};
 use std::io::Write;
-use crate::connection::{ConnectionEvent, ConnectionInput};
-
-#[cfg(windows)]
-use ironrdp_cliprdr::backend::{ClipboardMessage, ClipboardMessageProxy, CliprdrBackendFactory};
-#[cfg(windows)]
-use ironrdp_cliprdr_native::WinClipboard;
-
-#[cfg(windows)]
-#[derive(Debug)]
-struct ChannelProxy {
-    tx: mpsc::UnboundedSender<ClipboardMessage>,
-}
-
-#[cfg(windows)]
-impl ClipboardMessageProxy for ChannelProxy {
-    fn send_clipboard_message(&self, message: ClipboardMessage) {
-        let _ = self.tx.send(message);
-    }
-}
-
-#[cfg(windows)]
-thread_local! {
-    static WIN_CLIPBOARDS: std::cell::RefCell<std::collections::HashMap<u64, WinClipboard>>
-        = std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
-#[cfg(windows)]
-pub fn create_cliprdr_backend(
-    session_id: u64,
-) -> (
-    Option<Box<dyn CliprdrBackendFactory + Send>>,
-    Option<mpsc::UnboundedReceiver<ClipboardMessage>>,
-) {
-    let (cb_tx, cb_rx) = mpsc::unbounded_channel::<ClipboardMessage>();
-    let proxy = Box::new(ChannelProxy { tx: cb_tx });
-
-    match WinClipboard::new(*proxy) {
-        Ok(win_clipboard) => {
-            let factory = win_clipboard.backend_factory();
-            WIN_CLIPBOARDS.with(|m| m.borrow_mut().insert(session_id, win_clipboard));
-            (Some(factory), Some(cb_rx))
-        }
-        Err(e) => {
-            log::info!("[CLIPRDR] WinClipboard creation failed: {}", e);
-            (None, None)
-        }
-    }
-}
-
-#[cfg(not(windows))]
-pub fn create_cliprdr_backend(
-    _session_id: u64,
-) -> (
-    Option<Box<dyn ironrdp_cliprdr::backend::CliprdrBackendFactory + Send>>,
-    Option<mpsc::UnboundedReceiver<ironrdp_cliprdr::backend::ClipboardMessage>>,
-) {
-    (None, None)
-}
-
-#[cfg(windows)]
-pub fn remove_clipboard_for_session(session_id: u64) {
-    WIN_CLIPBOARDS.with(|m| {
-        m.borrow_mut().remove(&session_id);
-    });
-}
-
-#[cfg(not(windows))]
-pub fn remove_clipboard_for_session(_session_id: u64) {}
+use topos_core::connection::{ConnectionEvent, ConnectionInput};
 
 /// 로컬 셸의 상태를 관리하기 위한 구조체
 struct LocalShellState {
@@ -80,7 +13,7 @@ struct LocalShellState {
     _child: Box<dyn Child + Send + Sync>, // 프로세스가 종료되지 않도록 보관
 }
 
-pub fn spawn_local_shell(program: String, args: Vec<String>) -> iced::futures::stream::BoxStream<'static, ConnectionEvent> {
+pub fn spawn_local_shell(program: String, args: Vec<String>) -> futures::stream::BoxStream<'static, ConnectionEvent> {
     let (ssh_to_iced_tx, ssh_to_iced_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (iced_to_ssh_tx, iced_to_ssh_rx) = mpsc::unbounded_channel::<ConnectionInput>();
 
@@ -192,4 +125,3 @@ pub fn spawn_local_shell(program: String, args: Vec<String>) -> iced::futures::s
         }
     ).boxed()
 }
-

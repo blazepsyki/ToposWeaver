@@ -6992,15 +6992,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "topos-weaver"
+name = "topos-core"
 version = "0.1.2"
 dependencies = [
- "bytemuck",
- "bytes",
  "chrono",
  "env_logger",
+ "log",
+ "serde",
+ "serde_json",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "topos-protocols"
+version = "0.1.2"
+dependencies = [
+ "bytes",
  "futures",
- "iced",
  "ironrdp",
  "ironrdp-cliprdr",
  "ironrdp-cliprdr-native",
@@ -7016,15 +7025,25 @@ dependencies = [
  "nectar",
  "portable-pty",
  "russh",
- "serde",
- "serde_json",
  "tokio",
  "tokio-serial",
  "tokio-util",
- "unicode-width",
+ "topos-core",
  "vnc-rs",
+]
+
+[[package]]
+name = "topos-weaver"
+version = "0.1.2"
+dependencies = [
+ "bytemuck",
+ "iced",
+ "log",
+ "tokio",
+ "topos-core",
+ "topos-protocols",
+ "unicode-width",
  "vte",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

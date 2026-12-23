@@ -2,15 +2,13 @@
 
 pub mod message;
 pub mod model;
-pub mod local_shell;
-pub mod settings_persistence;
+pub mod remote_keys;
 pub mod state;
 pub mod subscription;
 pub mod update;
 
 pub use message::Message;
 pub use model::{
-    LocalShellOption, ProtocolMode, RemoteDisplayProtocol, Session, SessionKind,
-    SettingsTabKind, SettingsTextKey, SettingsToggleKey,
+    ProtocolMode, RemoteDisplayProtocol, Session, SessionKind, SettingsTabKind,
 };
 pub use state::State;

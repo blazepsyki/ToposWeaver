@@ -3,9 +3,10 @@
 use iced::keyboard;
 use iced::window;
 
-use crate::connection;
+use topos_core::connection;
+use topos_core::settings::{SettingsTextKey, SettingsToggleKey};
 
-use super::model::{ProtocolMode, SettingsTabKind, SettingsTextKey, SettingsToggleKey};
+use super::model::{ProtocolMode, SettingsTabKind};
 
 #[derive(Debug, Clone)]
 pub enum Message {

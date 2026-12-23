@@ -5,7 +5,7 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
-use iced::futures::{self, StreamExt};
+use futures::StreamExt;
 use log::{info, warn};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -50,9 +50,9 @@ use ironrdp_tokio::{
     Framed, FramedWrite, MovableTokioStream,
 };
 
-use crate::connection::remote_input_policy::is_numlock_conflict_scancode;
-use crate::connection::{ConnectionEvent, ConnectionInput, KeyboardIndicators, RemoteInput, RemoteMouseButton};
-use crate::remote_display::FrameUpdate;
+use topos_core::input::is_numlock_conflict_scancode;
+use topos_core::connection::{ConnectionEvent, ConnectionInput, KeyboardIndicators, RemoteInput, RemoteMouseButton};
+use topos_core::display::FrameUpdate;
 
 pub fn connect_and_subscribe(
     host: String,
@@ -168,12 +168,12 @@ async fn run_rdp_worker_inner(
     font_smoothing: bool,
     desktop_composition: bool,
 ) -> Result<(), String> {
-    let trace_enabled = crate::rdp_trace_enabled();
+    let trace_enabled = topos_core::logging::rdp_trace_enabled();
 
     // PDU-by-PDU file tracing is intentionally opt-in because this can become
     // very I/O heavy on busy sessions.
     let mut pdu_log = if trace_enabled {
-        let pdu_log_path = crate::runtime_log_path();
+        let pdu_log_path = topos_core::logging::log_path();
         let mut log = OpenOptions::new()
             .create(true)
             .append(true)
@@ -187,7 +187,7 @@ async fn run_rdp_worker_inner(
     };
 
     let config = build_config(username, password, None, width, height, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition);
-    let (gfx_frame_tx, mut gfx_frame_rx) = mpsc::unbounded_channel::<Vec<crate::remote_display::FrameUpdate>>();
+    let (gfx_frame_tx, mut gfx_frame_rx) = mpsc::unbounded_channel::<Vec<topos_core::display::FrameUpdate>>();
     let (connection_result, mut framed) = connect(config, host.clone(), port, gfx_frame_tx, cliprdr_factory).await?;
 
     let width = connection_result.desktop_size.width;
@@ -1131,12 +1131,12 @@ struct GfxSurface {
 pub struct GfxProcessor {
     decompressor: Decompressor,
     surfaces: BTreeMap<u16, GfxSurface>,
-    frame_tx: mpsc::UnboundedSender<Vec<crate::remote_display::FrameUpdate>>,
+    frame_tx: mpsc::UnboundedSender<Vec<topos_core::display::FrameUpdate>>,
     frames_decoded: u32,
 }
 
 impl GfxProcessor {
-    fn new(frame_tx: mpsc::UnboundedSender<Vec<crate::remote_display::FrameUpdate>>) -> Self {
+    fn new(frame_tx: mpsc::UnboundedSender<Vec<topos_core::display::FrameUpdate>>) -> Self {
         Self {
             decompressor: Decompressor::new(),
             surfaces: BTreeMap::new(),
@@ -1239,7 +1239,7 @@ impl DvcProcessor for GfxProcessor {
                         let x = (surface.output_origin_x as u16).saturating_add(rect.left);
                         let y = (surface.output_origin_y as u16).saturating_add(rect.top);
                         let _ = self.frame_tx.send(vec![
-                            crate::remote_display::FrameUpdate::Rect { x, y, width: rect_w, height: rect_h, rgba },
+                            topos_core::display::FrameUpdate::Rect { x, y, width: rect_w, height: rect_h, rgba },
                         ]);
                     }
                     other => {
@@ -1282,7 +1282,7 @@ async fn connect(
     config: connector::Config,
     server_name: String,
     port: u16,
-    gfx_frame_tx: mpsc::UnboundedSender<Vec<crate::remote_display::FrameUpdate>>,
+    gfx_frame_tx: mpsc::UnboundedSender<Vec<topos_core::display::FrameUpdate>>,
     cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
 ) -> Result<(ConnectionResult, UpgradedFramed), String> {
     let server_addr = tokio::net::lookup_host(format!("{}:{}", server_name, port))

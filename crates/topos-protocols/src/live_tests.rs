@@ -5,11 +5,11 @@
 
 use std::time::Duration;
 
-use iced::futures::{stream::BoxStream, StreamExt};
+use futures::{stream::BoxStream, StreamExt};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::{ConnectionEvent, ConnectionInput, RemoteInput, RemoteMouseButton};
-use crate::remote_display::FrameUpdate;
+use topos_core::connection::{ConnectionEvent, ConnectionInput, RemoteInput, RemoteMouseButton};
+use topos_core::display::FrameUpdate;
 
 fn env(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_owned())

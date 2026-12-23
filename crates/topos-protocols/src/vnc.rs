@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use iced::futures::{self, StreamExt};
+use futures::StreamExt;
 use log::{debug, info, warn};
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
@@ -11,10 +11,10 @@ use vnc::{
     VncError, VncEvent, X11Event,
 };
 
-use super::{
+use topos_core::connection::{
     ConnectionEvent, ConnectionInput, KeyboardIndicators, RemoteInput, RemoteMouseButton,
 };
-use crate::remote_display::FrameUpdate;
+use topos_core::display::FrameUpdate;
 
 const VNC_REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 const VNC_AUTH_PASSWORD_LIMIT: usize = 8;
@@ -1021,7 +1021,7 @@ fn maybe_promote_vnc_updates_to_full(
     *updates = vec![full_update];
     *rect_only_streak = 0;
 
-    if crate::rdp_trace_enabled() {
+    if topos_core::logging::rdp_trace_enabled() {
         info!(
             "[VNC] promote_frame_batch_to_full reason={} rects={}",
             reason,
@@ -1624,7 +1624,7 @@ mod tests {
 
     impl log::Log for ClipboardLogCapture {
         fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-            metadata.target().ends_with("::connection::vnc")
+            metadata.target().ends_with("::vnc")
         }
 
         fn log(&self, record: &log::Record<'_>) {

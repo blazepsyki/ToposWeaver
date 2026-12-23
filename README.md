@@ -86,7 +86,9 @@ VNC clipboard 본문을 진단 로그로 전달하던 경로와 terminal CSI별 
 cargo test --locked
 ```
 
-2026-10-06 K01·K02 수정 후 테스트는 **21 passed·0 failed·1 ignored**입니다. 기존 8건에 terminal 회귀 12건과 VNC clipboard 로그 검증 1건을 추가했습니다. ignored 1건은 K05에서 구현할 alternate screen입니다. Windows PR CI에 check/test·선별 Clippy를 추가했으며 GitHub에서의 실행과 실서버·GUI 검증은 아직 확인하지 않았습니다. [첫 구현 기록](docs/development-plan.md#k01k02-첫-구현-기록), [업그레이드 기록](docs/development-plan.md#의존성-업그레이드-기록)과 [전체 검증 계획](docs/development-plan.md#검증-계획)에서 범위를 확인하시면 됩니다.
+코드는 세 부분입니다. `src`는 `iced` 화면, `crates/topos-protocols`는 연결, `crates/topos-core`는 공통 타입·설정·로그입니다. 위 명령은 세 부분을 모두 시험합니다.
+
+2026-12-23 기준 테스트는 **25 passed·0 failed·7 ignored**입니다. ignored 1건은 K05에서 구현할 alternate screen이고, 6건은 [실서버 시험](prototypes/README.md#제품-연결-코드-시험)입니다. GitHub CI의 실행 결과와 제품 창에서의 조작은 아직 확인하지 않았습니다. [첫 구현 기록](docs/development-plan.md#k01k02-첫-구현-기록), [업그레이드 기록](docs/development-plan.md#의존성-업그레이드-기록)과 [전체 검증 계획](docs/development-plan.md#검증-계획)에서 범위를 확인하시면 됩니다.
 
 ## 라이선스
 

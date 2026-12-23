@@ -3,7 +3,9 @@
 use iced::widget::{button, column, container, row, scrollable, text, text_input, Space};
 use iced::{Background, Color, Element, Font, Length, font::Weight};
 
-use crate::app::{Message, SettingsTabKind, SettingsTextKey, SettingsToggleKey, State};
+use topos_core::settings::{SettingsTextKey, SettingsToggleKey};
+
+use crate::app::{Message, SettingsTabKind, State};
 
 fn get_settings_categories(tab_kind: SettingsTabKind) -> Vec<&'static str> {
     match tab_kind {
@@ -206,7 +208,7 @@ fn setting_text_value_row(
     setting_text_row(
         label,
         description,
-        state.settings_text_value(key).to_owned(),
+        state.settings.text(key).to_owned(),
         key,
     )
 }
@@ -217,7 +219,7 @@ fn setting_toggle_row(
     description: &'static str,
     key: SettingsToggleKey,
 ) -> Element<'static, Message> {
-    checkbox_placeholder_row(label, description, key, state.settings_checkbox_value(key))
+    checkbox_placeholder_row(label, description, key, state.settings.toggle_value(key))
 }
 
 fn settings_section(

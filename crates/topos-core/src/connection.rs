@@ -1,16 +1,8 @@
 
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-pub mod ssh;
-pub mod telnet;
-pub mod serial;
-pub mod rdp;
-pub mod vnc;
-pub mod remote_input_policy;
-#[cfg(test)]
-mod live_tests;
-
-use crate::remote_display::FrameUpdate;
+use crate::display::FrameUpdate;
+use crate::local_shell::LocalShellOption;
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone)]
@@ -45,6 +37,31 @@ pub enum RemoteMouseButton {
     Left,
     Right,
     Middle,
+}
+
+/// 화면에서 연결을 시작할 때 넘기는 값입니다. 비밀번호가 있으므로 `Debug`를 구현하지 않습니다.
+#[derive(Clone)]
+pub enum ConnectRequest {
+    Ssh { host: String, port: u16, user: String, password: String },
+    Telnet { host: String, port: u16 },
+    Serial { port_name: String, baud: u32 },
+    Local(LocalShellOption),
+    Rdp { host: String, port: u16, user: String, password: String, width: u16, height: u16 },
+    Vnc { host: String, port: u16, password: Option<String> },
+}
+
+impl ConnectRequest {
+    /// 탭에 표시할 이름입니다.
+    pub fn title(&self) -> String {
+        match self {
+            Self::Ssh { host, user, .. } => format!("SSH: {user}@{host}"),
+            Self::Telnet { host, port } => format!("Telnet: {host}:{port}"),
+            Self::Serial { port_name, baud } => format!("Serial: {port_name} ({baud}bps)"),
+            Self::Local(shell) => format!("Local: {}", shell.name),
+            Self::Rdp { host, port, user, .. } => format!("RDP: {user}@{host}:{port}"),
+            Self::Vnc { host, port, .. } => format!("VNC: {host}:{port}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -95,5 +112,3 @@ impl Clone for ConnectionEvent {
         }
     }
 }
-
-

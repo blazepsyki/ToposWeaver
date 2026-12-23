@@ -1,0 +1,30 @@
+[package]
+name = "topos-protocols"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# UI 라이브러리를 추가하지 않습니다. CI에서 검사합니다.
+[dependencies]
+topos-core.workspace = true
+log.workspace = true
+tokio.workspace = true
+bytes = "1.12.1"
+futures = "0.3.34"
+ironrdp = { version = "0.19.0", features = ["connector", "session", "graphics", "pdu", "cliprdr"] }
+ironrdp-cliprdr = "0.10.0"
+ironrdp-cliprdr-native = "0.10.0"
+ironrdp-core = "0.3.1"
+ironrdp-dvc = "0.11.0"
+ironrdp-egfx = "0.6.0"
+ironrdp-input = "0.10.0"
+ironrdp-rdpsnd = "0.12.0"
+ironrdp-rdpsnd-native = "0.10.0"
+ironrdp-tls = { version = "0.3.2", features = ["rustls"] }
+ironrdp-tokio = { version = "0.14.0", features = ["reqwest"] }
+nectar = "0.4.0"
+portable-pty = "0.9.0"
+russh = "0.66.2"
+tokio-serial = "5.5.0"
+tokio-util = { version = "0.7.19", features = ["codec"] }
+vnc-rs = "0.6.1"

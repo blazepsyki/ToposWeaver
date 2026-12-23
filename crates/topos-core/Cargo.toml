@@ -1,0 +1,17 @@
+[package]
+name = "topos-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# UI 라이브러리를 추가하지 않습니다. CI에서 검사합니다.
+[dependencies]
+log.workspace = true
+tokio.workspace = true
+chrono = { version = "0.4.45", features = ["clock"] }
+env_logger = "0.11.11"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }

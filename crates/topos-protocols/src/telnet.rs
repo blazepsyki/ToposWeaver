@@ -3,12 +3,12 @@
 use tokio::net::TcpStream;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
-use iced::futures::{self, StreamExt};
+use futures::StreamExt;
 use nectar::{event::TelnetEvent, TelnetCodec};
 use bytes::BytesMut;
 use tokio_util::codec::{Decoder, Encoder};
 
-use crate::connection::{ConnectionEvent, ConnectionInput};
+use topos_core::connection::{ConnectionEvent, ConnectionInput};
 
 struct TelnetState {
     stream: TcpStream,

@@ -6,8 +6,8 @@ use russh::{client, ChannelMsg};
 use russh::keys::PublicKeyOrCertificate;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use crate::connection::{ConnectionEvent, ConnectionInput};
-use iced::futures::{self, StreamExt};
+use topos_core::connection::{ConnectionEvent, ConnectionInput};
+use futures::StreamExt;
 
 pub struct ClientHandler;
 

@@ -29,5 +29,9 @@ jobs:
       - name: Check correctness and unused bindings
         run: cargo clippy --locked --all-targets -- -D clippy::correctness -D unused_imports -D unused_variables
 
+      - name: Check backend crates do not depend on a UI library
+        shell: pwsh
+        run: .github/check-backend-deps.ps1
+
       - name: Run regression tests
         run: cargo test --locked

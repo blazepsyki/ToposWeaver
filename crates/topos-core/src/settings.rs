@@ -4,7 +4,47 @@ use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-use super::state::State;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsToggleKey {
+    AutoReconnect,
+    UseAgentForwarding,
+    EchoLocally,
+    HardwareFlowControl,
+    LaunchInLoginMode,
+    RdpNla,
+    RdpEnableAudio,
+    RdpFontSmoothing,
+    RdpDesktopComposition,
+    VncRemoteCursor,
+    VncUseCopyRect,
+    VncSharedSession,
+    VncViewOnly,
+    CompactTabStyle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTextKey {
+    CommonTimeout,
+    SshKeepAliveInterval,
+    SshTerminalType,
+    TelnetLineEnding,
+    SerialDataBits,
+    SerialStopBits,
+    SerialParity,
+    LocalDefaultShell,
+    LocalStartupArgs,
+    RdpColorDepth,
+    VncTimeout,
+    VncRectCollapseThresholdDefault,
+    VncMaxEventsPerTickDefault,
+    VncEventBudgetMsDefault,
+    VncRectCollapseThresholdRemoteCursor,
+    VncMaxEventsPerTickRemoteCursor,
+    VncEventBudgetMsRemoteCursor,
+    VncRectCollapseThresholdRemoteCursorCopyRect,
+    VncMaxEventsPerTickRemoteCursorCopyRect,
+    VncEventBudgetMsRemoteCursorCopyRect,
+}
 
 /// Flat struct holding every persistable setting.
 /// Uses `skip_serializing_if` so only values that differ from defaults appear in JSON.
@@ -179,108 +219,124 @@ impl Default for SettingsData {
     }
 }
 
-// ── Conversion State <-> SettingsData ────────────────────────────────────
+// ── Access by key ────────────────────────────────────────────────────────
 
 impl SettingsData {
-    /// Extract persistable settings from application state.
-    pub fn from_state(state: &State) -> Self {
-        Self {
-            auto_reconnect: state.settings_auto_reconnect,
-            ssh_use_agent_forwarding: state.settings_ssh_use_agent_forwarding,
-            telnet_echo_locally: state.settings_telnet_echo_locally,
-            serial_hardware_flow_control: state.settings_serial_hardware_flow_control,
-            local_launch_in_login_mode: state.settings_local_launch_in_login_mode,
-            rdp_nla: state.settings_rdp_nla,
-            rdp_enable_audio: state.settings_rdp_enable_audio,
-            rdp_font_smoothing: state.settings_rdp_font_smoothing,
-            rdp_desktop_composition: state.settings_rdp_desktop_composition,
-            vnc_remote_cursor: state.settings_vnc_remote_cursor,
-            vnc_use_copyrect: state.settings_vnc_use_copyrect,
-            vnc_shared_session: state.settings_vnc_shared_session,
-            vnc_view_only: state.settings_vnc_view_only,
-            theme_compact_tab_style: state.settings_theme_compact_tab_style,
-            common_timeout: state.settings_common_timeout.clone(),
-            ssh_keepalive: state.settings_ssh_keepalive.clone(),
-            ssh_terminal_type: state.settings_ssh_terminal_type.clone(),
-            telnet_line_ending: state.settings_telnet_line_ending.clone(),
-            serial_data_bits: state.settings_serial_data_bits.clone(),
-            serial_stop_bits: state.settings_serial_stop_bits.clone(),
-            serial_parity: state.settings_serial_parity.clone(),
-            local_default_shell: state.settings_local_default_shell.clone(),
-            local_startup_args: state.settings_local_startup_args.clone(),
-            rdp_color_depth: state.settings_rdp_color_depth.clone(),
-            vnc_timeout: state.settings_vnc_timeout.clone(),
-            vnc_rect_collapse_threshold_default: state
-                .settings_vnc_rect_collapse_threshold_default
-                .clone(),
-            vnc_max_events_per_tick_default: state.settings_vnc_max_events_per_tick_default.clone(),
-            vnc_event_budget_ms_default: state.settings_vnc_event_budget_ms_default.clone(),
-            vnc_rect_collapse_threshold_remote_cursor: state
-                .settings_vnc_rect_collapse_threshold_remote_cursor
-                .clone(),
-            vnc_max_events_per_tick_remote_cursor: state
-                .settings_vnc_max_events_per_tick_remote_cursor
-                .clone(),
-            vnc_event_budget_ms_remote_cursor: state
-                .settings_vnc_event_budget_ms_remote_cursor
-                .clone(),
-            vnc_rect_collapse_threshold_remote_cursor_copyrect: state
-                .settings_vnc_rect_collapse_threshold_remote_cursor_copyrect
-                .clone(),
-            vnc_max_events_per_tick_remote_cursor_copyrect: state
-                .settings_vnc_max_events_per_tick_remote_cursor_copyrect
-                .clone(),
-            vnc_event_budget_ms_remote_cursor_copyrect: state
-                .settings_vnc_event_budget_ms_remote_cursor_copyrect
-                .clone(),
+    pub fn toggle_value(&self, key: SettingsToggleKey) -> bool {
+        match key {
+            SettingsToggleKey::AutoReconnect => self.auto_reconnect,
+            SettingsToggleKey::UseAgentForwarding => self.ssh_use_agent_forwarding,
+            SettingsToggleKey::EchoLocally => self.telnet_echo_locally,
+            SettingsToggleKey::HardwareFlowControl => self.serial_hardware_flow_control,
+            SettingsToggleKey::LaunchInLoginMode => self.local_launch_in_login_mode,
+            SettingsToggleKey::RdpNla => self.rdp_nla,
+            SettingsToggleKey::RdpEnableAudio => self.rdp_enable_audio,
+            SettingsToggleKey::RdpFontSmoothing => self.rdp_font_smoothing,
+            SettingsToggleKey::RdpDesktopComposition => self.rdp_desktop_composition,
+            SettingsToggleKey::VncRemoteCursor => self.vnc_remote_cursor,
+            SettingsToggleKey::VncUseCopyRect => self.vnc_use_copyrect,
+            SettingsToggleKey::VncSharedSession => self.vnc_shared_session,
+            SettingsToggleKey::VncViewOnly => self.vnc_view_only,
+            SettingsToggleKey::CompactTabStyle => self.theme_compact_tab_style,
         }
     }
 
-    /// Apply loaded settings onto application state.
-    pub fn apply_to(&self, state: &mut State) {
-        state.settings_auto_reconnect = self.auto_reconnect;
-        state.settings_ssh_use_agent_forwarding = self.ssh_use_agent_forwarding;
-        state.settings_telnet_echo_locally = self.telnet_echo_locally;
-        state.settings_serial_hardware_flow_control = self.serial_hardware_flow_control;
-        state.settings_local_launch_in_login_mode = self.local_launch_in_login_mode;
-        state.settings_rdp_nla = self.rdp_nla;
-        state.settings_rdp_enable_audio = self.rdp_enable_audio;
-        state.settings_rdp_font_smoothing = self.rdp_font_smoothing;
-        state.settings_rdp_desktop_composition = self.rdp_desktop_composition;
-        state.settings_vnc_remote_cursor = self.vnc_remote_cursor;
-        state.settings_vnc_use_copyrect = self.vnc_use_copyrect;
-        state.settings_vnc_shared_session = self.vnc_shared_session;
-        state.settings_vnc_view_only = self.vnc_view_only;
-        state.settings_theme_compact_tab_style = self.theme_compact_tab_style;
-        state.settings_common_timeout = self.common_timeout.clone();
-        state.settings_ssh_keepalive = self.ssh_keepalive.clone();
-        state.settings_ssh_terminal_type = self.ssh_terminal_type.clone();
-        state.settings_telnet_line_ending = self.telnet_line_ending.clone();
-        state.settings_serial_data_bits = self.serial_data_bits.clone();
-        state.settings_serial_stop_bits = self.serial_stop_bits.clone();
-        state.settings_serial_parity = self.serial_parity.clone();
-        state.settings_local_default_shell = self.local_default_shell.clone();
-        state.settings_local_startup_args = self.local_startup_args.clone();
-        state.settings_rdp_color_depth = self.rdp_color_depth.clone();
-        state.settings_vnc_timeout = self.vnc_timeout.clone();
-        state.settings_vnc_rect_collapse_threshold_default =
-            self.vnc_rect_collapse_threshold_default.clone();
-        state.settings_vnc_max_events_per_tick_default = self.vnc_max_events_per_tick_default.clone();
-        state.settings_vnc_event_budget_ms_default = self.vnc_event_budget_ms_default.clone();
-        state.settings_vnc_rect_collapse_threshold_remote_cursor =
-            self.vnc_rect_collapse_threshold_remote_cursor.clone();
-        state.settings_vnc_max_events_per_tick_remote_cursor =
-            self.vnc_max_events_per_tick_remote_cursor.clone();
-        state.settings_vnc_event_budget_ms_remote_cursor =
-            self.vnc_event_budget_ms_remote_cursor.clone();
-        state.settings_vnc_rect_collapse_threshold_remote_cursor_copyrect =
-            self.vnc_rect_collapse_threshold_remote_cursor_copyrect.clone();
-        state.settings_vnc_max_events_per_tick_remote_cursor_copyrect =
-            self.vnc_max_events_per_tick_remote_cursor_copyrect.clone();
-        state.settings_vnc_event_budget_ms_remote_cursor_copyrect =
-            self.vnc_event_budget_ms_remote_cursor_copyrect.clone();
+    pub fn toggle(&mut self, key: SettingsToggleKey) {
+        match key {
+            SettingsToggleKey::AutoReconnect => self.auto_reconnect = !self.auto_reconnect,
+            SettingsToggleKey::UseAgentForwarding => self.ssh_use_agent_forwarding = !self.ssh_use_agent_forwarding,
+            SettingsToggleKey::EchoLocally => self.telnet_echo_locally = !self.telnet_echo_locally,
+            SettingsToggleKey::HardwareFlowControl => self.serial_hardware_flow_control = !self.serial_hardware_flow_control,
+            SettingsToggleKey::LaunchInLoginMode => self.local_launch_in_login_mode = !self.local_launch_in_login_mode,
+            SettingsToggleKey::RdpNla => self.rdp_nla = !self.rdp_nla,
+            SettingsToggleKey::RdpEnableAudio => self.rdp_enable_audio = !self.rdp_enable_audio,
+            SettingsToggleKey::RdpFontSmoothing => self.rdp_font_smoothing = !self.rdp_font_smoothing,
+            SettingsToggleKey::RdpDesktopComposition => self.rdp_desktop_composition = !self.rdp_desktop_composition,
+            SettingsToggleKey::VncRemoteCursor => self.vnc_remote_cursor = !self.vnc_remote_cursor,
+            SettingsToggleKey::VncUseCopyRect => self.vnc_use_copyrect = !self.vnc_use_copyrect,
+            SettingsToggleKey::VncSharedSession => self.vnc_shared_session = !self.vnc_shared_session,
+            SettingsToggleKey::VncViewOnly => self.vnc_view_only = !self.vnc_view_only,
+            SettingsToggleKey::CompactTabStyle => self.theme_compact_tab_style = !self.theme_compact_tab_style,
+        }
     }
-}
+
+    pub fn text(&self, key: SettingsTextKey) -> &str {
+        match key {
+            SettingsTextKey::CommonTimeout => &self.common_timeout,
+            SettingsTextKey::SshKeepAliveInterval => &self.ssh_keepalive,
+            SettingsTextKey::SshTerminalType => &self.ssh_terminal_type,
+            SettingsTextKey::TelnetLineEnding => &self.telnet_line_ending,
+            SettingsTextKey::SerialDataBits => &self.serial_data_bits,
+            SettingsTextKey::SerialStopBits => &self.serial_stop_bits,
+            SettingsTextKey::SerialParity => &self.serial_parity,
+            SettingsTextKey::LocalDefaultShell => &self.local_default_shell,
+            SettingsTextKey::LocalStartupArgs => &self.local_startup_args,
+            SettingsTextKey::RdpColorDepth => &self.rdp_color_depth,
+            SettingsTextKey::VncTimeout => &self.vnc_timeout,
+            SettingsTextKey::VncRectCollapseThresholdDefault => {
+                &self.vnc_rect_collapse_threshold_default
+            }
+            SettingsTextKey::VncMaxEventsPerTickDefault => &self.vnc_max_events_per_tick_default,
+            SettingsTextKey::VncEventBudgetMsDefault => &self.vnc_event_budget_ms_default,
+            SettingsTextKey::VncRectCollapseThresholdRemoteCursor => {
+                &self.vnc_rect_collapse_threshold_remote_cursor
+            }
+            SettingsTextKey::VncMaxEventsPerTickRemoteCursor => {
+                &self.vnc_max_events_per_tick_remote_cursor
+            }
+            SettingsTextKey::VncEventBudgetMsRemoteCursor => &self.vnc_event_budget_ms_remote_cursor,
+            SettingsTextKey::VncRectCollapseThresholdRemoteCursorCopyRect => {
+                &self.vnc_rect_collapse_threshold_remote_cursor_copyrect
+            }
+            SettingsTextKey::VncMaxEventsPerTickRemoteCursorCopyRect => {
+                &self.vnc_max_events_per_tick_remote_cursor_copyrect
+            }
+            SettingsTextKey::VncEventBudgetMsRemoteCursorCopyRect => {
+                &self.vnc_event_budget_ms_remote_cursor_copyrect
+            }
+        }
+    }
+
+    pub fn set_text(&mut self, key: SettingsTextKey, value: String) {
+        match key {
+            SettingsTextKey::CommonTimeout => self.common_timeout = value,
+            SettingsTextKey::SshKeepAliveInterval => self.ssh_keepalive = value,
+            SettingsTextKey::SshTerminalType => self.ssh_terminal_type = value,
+            SettingsTextKey::TelnetLineEnding => self.telnet_line_ending = value,
+            SettingsTextKey::SerialDataBits => self.serial_data_bits = value,
+            SettingsTextKey::SerialStopBits => self.serial_stop_bits = value,
+            SettingsTextKey::SerialParity => self.serial_parity = value,
+            SettingsTextKey::LocalDefaultShell => self.local_default_shell = value,
+            SettingsTextKey::LocalStartupArgs => self.local_startup_args = value,
+            SettingsTextKey::RdpColorDepth => self.rdp_color_depth = value,
+            SettingsTextKey::VncTimeout => self.vnc_timeout = value,
+            SettingsTextKey::VncRectCollapseThresholdDefault => {
+                self.vnc_rect_collapse_threshold_default = value
+            }
+            SettingsTextKey::VncMaxEventsPerTickDefault => {
+                self.vnc_max_events_per_tick_default = value
+            }
+            SettingsTextKey::VncEventBudgetMsDefault => self.vnc_event_budget_ms_default = value,
+            SettingsTextKey::VncRectCollapseThresholdRemoteCursor => {
+                self.vnc_rect_collapse_threshold_remote_cursor = value
+            }
+            SettingsTextKey::VncMaxEventsPerTickRemoteCursor => {
+                self.vnc_max_events_per_tick_remote_cursor = value
+            }
+            SettingsTextKey::VncEventBudgetMsRemoteCursor => {
+                self.vnc_event_budget_ms_remote_cursor = value
+            }
+            SettingsTextKey::VncRectCollapseThresholdRemoteCursorCopyRect => {
+                self.vnc_rect_collapse_threshold_remote_cursor_copyrect = value
+            }
+            SettingsTextKey::VncMaxEventsPerTickRemoteCursorCopyRect => {
+                self.vnc_max_events_per_tick_remote_cursor_copyrect = value
+            }
+            SettingsTextKey::VncEventBudgetMsRemoteCursorCopyRect => {
+                self.vnc_event_budget_ms_remote_cursor_copyrect = value
+            }
+        }
+    }}
 
 // ── File I/O ─────────────────────────────────────────────────────────────
 
@@ -334,10 +390,8 @@ fn load_settings_from(path: &Path) -> SettingsData {
 
 /// Save settings to disk. Only fields that differ from defaults will appear in
 /// the JSON output.
-pub fn save_settings(state: &State) {
-    let data = SettingsData::from_state(state);
-    let path = settings_path();
-    save_settings_to(&data, &path);
+pub fn save_settings(data: &SettingsData) {
+    save_settings_to(data, &settings_path());
 }
 
 fn save_settings_to(data: &SettingsData, path: &Path) {
@@ -358,6 +412,14 @@ fn save_settings_to(data: &SettingsData, path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_toggle_flips_value() {
+        let mut data = SettingsData::default();
+        assert!(!data.toggle_value(SettingsToggleKey::AutoReconnect));
+        data.toggle(SettingsToggleKey::AutoReconnect);
+        assert!(data.toggle_value(SettingsToggleKey::AutoReconnect));
+    }
 
     #[test]
     fn default_serializes_to_empty_json() {

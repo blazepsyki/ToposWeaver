@@ -49,32 +49,32 @@ Windows에서 MobaXterm을 대체하기 위한 기능 격차, 개발 순서, 완
 | 09 | 화면 분할·탭 분리 창 | 미구현 | 한 active session을 표시하며 pane tree·다중 창 모델이 없습니다. [view](../src/ui/view.rs) |
 | 10 | 여러 terminal 동시 입력 | 미구현 | 입력이 active session에만 전송됩니다. [update](../src/app/update.rs) |
 | 11 | 매크로·명령 snippet | 미구현 | 기록·저장·재생 모델과 UI가 없습니다. |
-| 12 | 저장 세션·폴더·최근 접속 | 미구현 | sidebar는 새 SSH 버튼뿐이며 `Session`은 실행 중 상태입니다. JSON에는 연결 프로필이 없습니다. [view](../src/ui/view.rs), [settings_persistence](../src/app/settings_persistence.rs) |
+| 12 | 저장 세션·폴더·최근 접속 | 미구현 | sidebar는 새 SSH 버튼뿐이며 `Session`은 실행 중 상태입니다. JSON에는 연결 프로필이 없습니다. [view](../src/ui/view.rs), [settings](../crates/topos-core/src/settings.rs) |
 | 13 | 세션 가져오기·내보내기·공유 | 미구현 | 프로필 schema와 import/export 경로가 없습니다. |
-| 14 | 전역 설정 저장·복원 | 기본 구현 | 실행 파일 옆 JSON 저장·로드와 테스트가 있습니다. 모든 설정의 실제 적용을 뜻하지는 않습니다. [settings_persistence](../src/app/settings_persistence.rs) |
-| 15 | SSH 비밀번호 연결·PTY | 부분 구현 | password 인증, shell, keepalive, resize가 있습니다. 서버 키 신뢰가 부족합니다. [ssh](../src/connection/ssh.rs) |
-| 16 | SSH 개인키·passphrase·MFA | 미구현 | `authenticate_password`만 사용합니다. 개인키·keyboard-interactive UI가 없습니다. [ssh](../src/connection/ssh.rs) |
+| 14 | 전역 설정 저장·복원 | 기본 구현 | 실행 파일 옆 JSON 저장·로드와 테스트가 있습니다. 모든 설정의 실제 적용을 뜻하지는 않습니다. [settings](../crates/topos-core/src/settings.rs) |
+| 15 | SSH 비밀번호 연결·PTY | 부분 구현 | password 인증, shell, keepalive, resize가 있습니다. 서버 키 신뢰가 부족합니다. [ssh](../crates/topos-protocols/src/ssh.rs) |
+| 16 | SSH 개인키·passphrase·MFA | 미구현 | `authenticate_password`만 사용합니다. 개인키·keyboard-interactive UI가 없습니다. [ssh](../crates/topos-protocols/src/ssh.rs) |
 | 17 | SSH agent 인증·forwarding | 미구현 | forwarding 설정은 저장되지만 연결에서 읽지 않습니다. agent 인증 구현도 없습니다. |
-| 18 | SSH known_hosts·자격 증명 보관 | 미구현 | 서버 키를 항상 허용하고 credential vault는 없습니다. 비밀번호 마스킹은 있습니다. [ssh](../src/connection/ssh.rs), [state](../src/app/state.rs) |
+| 18 | SSH known_hosts·자격 증명 보관 | 미구현 | 서버 키를 항상 허용하고 credential vault는 없습니다. 비밀번호 마스킹은 있습니다. [ssh](../crates/topos-protocols/src/ssh.rs), [state](../src/app/state.rs) |
 | 19 | SSH gateway·proxy 연결 | 미구현 | 프로토콜별 TCP 직접 연결입니다. gateway 경유 transport가 없습니다. |
 | 20 | SSH local·remote·dynamic 터널 | 미구현 | forwarding listener, tunnel 모델·관리 UI가 없습니다. |
 | 21 | SFTP/SCP 파일 탐색·전송 | 미구현 | 파일 목록·전송 queue·SFTP subsystem 경로가 없습니다. |
 | 22 | 원격 파일 편집·저장 | 미구현 | 파일 다운로드·편집기 연동·업로드·충돌 처리 경로가 없습니다. |
 | 23 | X11 서버·SSH X11 forwarding | 미구현 | 로컬 X server, X11 channel 처리, cookie·DISPLAY 관리가 없습니다. |
 | 24 | XDMCP 데스크톱 | 미구현 | 프로토콜 모델과 X server 기반이 없습니다. |
-| 25 | 자체 Unix 도구·패키지 환경 | 미구현 | Bash 실행 파일을 탐지할 뿐 Unix 도구나 package runtime을 배포하지 않습니다. [local_shell](../src/app/local_shell.rs) |
-| 26 | 로컬 셸·외부 Unix 환경 연결 | 부분 구현 | CMD·PowerShell·PATH의 Bash와 PTY가 있습니다. 셸 설정 적용·WSL 배포판 UI·종료 관리가 부족합니다. [local_shell](../src/app/local_shell.rs), [windows](../src/platform/windows.rs) |
-| 27 | Telnet | 부분 구현 | codec와 NAWS 전송이 있으나 option 이벤트를 무시하며 line ending·local echo 설정을 적용하지 않습니다. [telnet](../src/connection/telnet.rs) |
-| 28 | Serial | 부분 구현 | 기본 송수신과 포트 설정은 있습니다. 장치 선택·break·신호 제어가 없고 실물 테스트는 기존 체크리스트에서 미완입니다. [serial](../src/connection/serial.rs), [과거 검증 기록](archived/2026-10-06/docs/task.md) |
-| 29 | RDP 화면·키보드·마우스 | 부분 구현 | IronRDP와 bitmap·RemoteFX·공용 renderer가 있습니다. GFX의 일부 codec·명령은 무시합니다. [rdp](../src/connection/rdp.rs) |
-| 30 | RDP NLA·도메인·인증서 정책 | 부분 구현 | CredSSP 옵션은 연결됩니다. domain은 `None`이며 TLS 신뢰 검증을 우회합니다. [rdp](../src/connection/rdp.rs), [SEC-02](architecture.md#확인된-문제) |
-| 31 | RDP clipboard·오디오 | 부분 구현 | Windows clipboard와 rdpsnd 코드가 있습니다. 텍스트 clipboard는 기존 검증 기록이 있고 오디오는 미검증입니다. [windows](../src/platform/windows.rs), [README](../README.md) |
+| 25 | 자체 Unix 도구·패키지 환경 | 미구현 | Bash 실행 파일을 탐지할 뿐 Unix 도구나 package runtime을 배포하지 않습니다. [local_shell](../crates/topos-core/src/local_shell.rs) |
+| 26 | 로컬 셸·외부 Unix 환경 연결 | 부분 구현 | CMD·PowerShell·PATH의 Bash와 PTY가 있습니다. 셸 설정 적용·WSL 배포판 UI·종료 관리가 부족합니다. [local_shell](../crates/topos-core/src/local_shell.rs), [local](../crates/topos-protocols/src/local.rs) |
+| 27 | Telnet | 부분 구현 | codec와 NAWS 전송이 있으나 option 이벤트를 무시하며 line ending·local echo 설정을 적용하지 않습니다. [telnet](../crates/topos-protocols/src/telnet.rs) |
+| 28 | Serial | 부분 구현 | 기본 송수신과 포트 설정은 있습니다. 장치 선택·break·신호 제어가 없고 실물 테스트는 기존 체크리스트에서 미완입니다. [serial](../crates/topos-protocols/src/serial.rs), [과거 검증 기록](archived/2026-10-06/docs/task.md) |
+| 29 | RDP 화면·키보드·마우스 | 부분 구현 | IronRDP와 bitmap·RemoteFX·공용 renderer가 있습니다. GFX의 일부 codec·명령은 무시합니다. [rdp](../crates/topos-protocols/src/rdp.rs) |
+| 30 | RDP NLA·도메인·인증서 정책 | 부분 구현 | CredSSP 옵션은 연결됩니다. domain은 `None`이며 TLS 신뢰 검증을 우회합니다. [rdp](../crates/topos-protocols/src/rdp.rs), [SEC-02](architecture.md#확인된-문제) |
+| 31 | RDP clipboard·오디오 | 부분 구현 | Windows clipboard와 rdpsnd 코드가 있습니다. 텍스트 clipboard는 기존 검증 기록이 있고 오디오는 미검증입니다. [clipboard](../crates/topos-protocols/src/clipboard.rs), [README](../README.md) |
 | 32 | RDP 드라이브·프린터·포트·smartcard | 미구현 | 해당 리디렉션 채널과 사용자 설정이 없습니다. |
-| 33 | RDP 동적 크기·화면 구성 | 부분 구현 | resize 메시지·`encode_resize` 호출은 있지만 DisplayControlClient 등록이 빠져 있습니다. 다중 모니터 UI도 없습니다. [rdp](../src/connection/rdp.rs), [RDP-01](architecture.md#확인된-문제) |
-| 34 | VNC 화면·입력·clipboard·크기 | 부분 구현 | Raw·ZRLE·Tight 협상, CopyRect·커서·view-only가 있습니다. JPEG를 버리고 OS clipboard·SetDesktopSize가 없습니다. [vnc](../src/connection/vnc.rs) |
-| 35 | 재접속·timeout·취소·종료 | 부분 구현 | VNC 재시도와 TCP timeout은 있습니다. 다른 프로토콜 정책과 연결 중 취소·종료는 부족합니다. [update](../src/app/update.rs), [connection](../src/connection/mod.rs) |
+| 33 | RDP 동적 크기·화면 구성 | 부분 구현 | resize 메시지·`encode_resize` 호출은 있지만 DisplayControlClient 등록이 빠져 있습니다. 다중 모니터 UI도 없습니다. [rdp](../crates/topos-protocols/src/rdp.rs), [RDP-01](architecture.md#확인된-문제) |
+| 34 | VNC 화면·입력·clipboard·크기 | 부분 구현 | Raw·ZRLE·Tight 협상, CopyRect·커서·view-only가 있습니다. JPEG를 버리고 OS clipboard·SetDesktopSize가 없습니다. [vnc](../crates/topos-protocols/src/vnc.rs) |
+| 35 | 재접속·timeout·취소·종료 | 부분 구현 | VNC 재시도와 TCP timeout은 있습니다. 다른 프로토콜 정책과 연결 중 취소·종료는 부족합니다. [update](../src/app/update.rs), [connection](../crates/topos-core/src/connection.rs) |
 | 36 | 내장 서버·관리 도구·plugin | 미구현 | daemon 관리, 파일 비교·네트워크 도구·plugin 실행 환경이 없습니다. |
-| 37 | FTP·FTPS 독립 세션 | 미구현 | `ProtocolMode`와 connection 모듈에 FTP/FTPS가 없습니다. [model](../src/app/model.rs), [connection](../src/connection/mod.rs) |
+| 37 | FTP·FTPS 독립 세션 | 미구현 | `ProtocolMode`와 connection 모듈에 FTP/FTPS가 없습니다. [model](../src/app/model.rs), [connection](../crates/topos-core/src/connection.rs) |
 | 38 | Mosh 세션 | 미구현 | 프로토콜 선택·SSH bootstrap·UDP 세션 경로가 없습니다. |
 | 39 | Rlogin·Rsh 연결 | 미구현 | 해당 연결 backend와 세션 설정이 없습니다. |
 | 40 | terminal 키워드·구문 강조 | 미구현 | SGR 색상 처리는 있지만 사용자 강조 규칙·규칙 편집·저장 모델은 없습니다. [terminal](../src/terminal.rs) |
@@ -101,21 +101,21 @@ Windows에서 MobaXterm을 대체하기 위한 기능 격차, 개발 순서, 완
 | ID | 우선순위·유형 | 작업 | 관련 위치·선행 조건 | 범위 | 완료 조건 |
 |---:|---|---|---|---|---|
 | K01 | P0·검증 추가 | terminal 회귀·Windows PR CI | `terminal.rs`, `.github/workflows` | M | TERM-01~04를 고정 입력으로 검증하고, PR마다 check/test와 기존 warning을 구분한 lint가 실행됩니다. |
-| K02 | P0·수정 | 행 끝 panic·ECH·한글 reflow·로그 노출 | `terminal.rs`, `connection/vnc.rs`, `app/update.rs`; K01 | S~M | TERM-01·02·04가 통과하고 clipboard 본문·CSI별 무조건 파일 쓰기가 제거됩니다. |
-| K03 | P0·수정·추가 | SSH known_hosts·RDP TLS 정책 | `connection/ssh.rs`, `connection/rdp.rs`, TLS adapter | M~L | 신규 키 확인·일치·변경 거부와 인증서 chain/hostname/signature·사설 CA 정책을 검증합니다. |
+| K02 | P0·수정 | 행 끝 panic·ECH·한글 reflow·로그 노출 | `terminal.rs`, `topos-protocols/vnc.rs`, `app/update.rs`; K01 | S~M | TERM-01·02·04가 통과하고 clipboard 본문·CSI별 무조건 파일 쓰기가 제거됩니다. |
+| K03 | P0·수정·추가 | SSH known_hosts·RDP TLS 정책 | `topos-protocols/ssh.rs`, `topos-protocols/rdp.rs`, TLS adapter | M~L | 신규 키 확인·일치·변경 거부와 인증서 chain/hostname/signature·사설 CA 정책을 검증합니다. |
 | K04 | P0·수정 | 연결 전 취소·종료·오류 상태 | `app/model.rs`, `app/update.rs`, 모든 worker·PTY | M~L | 연결 시작부터 cancel handle이 있고 인증·handshake·retry 중 닫기와 EOF에서 task/socket/child 종료를 확인합니다. |
 | K05 | P0·수정·추가 | terminal mode·입력·붙여넣기 | `terminal.rs`, `app/subscription.rs`; K01·K02 | L | TERM-03, vim/less/top/tmux, alternate screen·cursor/keypad mode·Ctrl/Alt/F-key·bracketed paste·IME가 동작합니다. |
-| K06 | P0·수정 | 원격 화면 누락·입력 라우팅 | `connection/rdp.rs`, `connection/vnc.rs`, `app/subscription.rs`; K04 | M~L | 미처리 GFX/JPEG를 협상에서 제외하거나 처리하고 viewport 밖 입력·focus 이동 후 눌린 키가 남지 않는지 검증합니다. 제한은 UI에 표시합니다. |
-| K07 | P0·수정 | 설정 적용·저장 실패 처리 | `ui/settings.rs`, `app/update.rs`, `app/settings_persistence.rs` | M | 미구현 옵션을 비활성화·명시하고 숫자 검증·atomic save·쓰기 실패 안내·설치/portable 저장 위치를 검증합니다. |
+| K06 | P0·수정 | 원격 화면 누락·입력 라우팅 | `topos-protocols/rdp.rs`, `topos-protocols/vnc.rs`, `app/subscription.rs`; K04 | M~L | 미처리 GFX/JPEG를 협상에서 제외하거나 처리하고 viewport 밖 입력·focus 이동 후 눌린 키가 남지 않는지 검증합니다. 제한은 UI에 표시합니다. |
+| K07 | P0·수정 | 설정 적용·저장 실패 처리 | `ui/settings.rs`, `app/update.rs`, `topos-core/settings.rs` | M | 미구현 옵션을 비활성화·명시하고 숫자 검증·atomic save·쓰기 실패 안내·설치/portable 저장 위치를 검증합니다. |
 | K08 | P1·추가 | 저장 profile·폴더·최근 접속 | 새 `app/profile_persistence.rs`, `app/model.rs`, `ui/view.rs`; K04·K07 | M | 전역 설정과 실행 Session을 분리하고 profile CRUD·복제·검색·재접속·schema 복원을 검증합니다. 비밀번호는 저장하지 않습니다. |
-| K09 | P1·추가 | SSH 개인키·passphrase·agent·MFA | `connection/ssh.rs`, 인증 UI; K03·K04 | M~L | 암호화 key·agent·여러 keyboard-interactive challenge·실패·취소가 동작합니다. agent forwarding은 별도 선택으로 둡니다. |
+| K09 | P1·추가 | SSH 개인키·passphrase·agent·MFA | `topos-protocols/ssh.rs`, 인증 UI; K03·K04 | M~L | 암호화 key·agent·여러 keyboard-interactive challenge·실패·취소가 동작합니다. agent forwarding은 별도 선택으로 둡니다. |
 | K10 | P1·추가 | 자격 증명 보관·profile 이전 | 새 credential 모듈, profile persistence; K08·K09 | M | OS vault 참조·삭제·재입력과 비밀값 없는 export/import를 검증합니다. MobaXterm 세션·폴더 import는 샘플로 검증하고 미지원 옵션을 보고합니다. |
 | K11 | P1·추가 | SSH service·SFTP browser·전송 | 새 SSH service·SFTP 모듈; K03·K04·K08·K09 | L | SSH 탭 연동·독립 SFTP, drag/drop·목록·업/다운로드·취소·진행률·충돌·권한·symlink·단절 후 파일 상태를 검증합니다. |
 | K12 | P1·추가 | SSH gateway·proxy transport | 새 transport 모듈, SSH service; K09·K11의 channel 소유 경계 | L | gateway·대상 서버 각각을 인증·신뢰 검증하고 SSH/SFTP/Telnet/RDP/VNC 경유 연결·단절·취소를 검증합니다. |
 | K13 | P1·추가 | local·remote·dynamic 터널 | 새 tunnel 모델·관리 UI; K04·K08·K09, gateway 조합은 K12 | L | listener·SOCKS·포트 충돌·종료·재시작·profile 저장을 검증하고 shell 없이도 터널을 관리합니다. |
 | K14 | P1·추가 | 검색·출력 저장·URL·폰트·인코딩 | `terminal.rs`, profile 설정; K05·K08 | M~L | history 검색·UTF-8/선택 인코딩·세션별 출력 파일·URL 열기·폰트/크기/색상·다중 행 paste 확인이 동작합니다. |
 | K15 | P1·수정·추가 | RDP/VNC 기본 업무 완성 | 두 connection·remote_display; K03·K04·K06 | L | RDP domain·DisplayControl·audio, VNC OS clipboard·SetDesktopSize·전체 handshake timeout을 구현하고 서버 matrix를 검증합니다. |
-| K16 | P1·수정·추가 | Telnet·Serial·로컬 셸 완성 | 해당 connection·`app/local_shell.rs`·`platform/windows.rs`; K04·K05·K07 | M~L | Telnet 협상/line ending/echo, Serial 탐색/break/신호/분리, 셸 인자·login mode·WSL 선택·kill/wait를 실제 환경에서 검증합니다. |
+| K16 | P1·수정·추가 | Telnet·Serial·로컬 셸 완성 | `topos-protocols`·`topos-core/local_shell.rs`; K04·K05·K07 | M~L | Telnet 협상/line ending/echo, Serial 탐색/break/신호/분리, 셸 인자·login mode·WSL 선택·kill/wait를 실제 환경에서 검증합니다. |
 | K17 | P1·수정·검증 | queue·성능·배포 smoke | 공통 connection·renderer·release workflow; K04·K06·K07 | M~L | bounded queue와 frame 순서를 검증하고 대량 출력·다중 세션·고해상도 측정, 고지 포함 artifact 실행 결과를 기록합니다. |
 | K18 | P1·조사 | X server·Unix runtime 배포 결정 | X11/도구 후보·license·portable 요구 | M | Windows 지원·재배포 조건·용량·설치 권한·업데이트·외부 설치 의존성을 비교하고 K21·K22의 구현 대상을 결정합니다. |
 | K19 | P2·추가 | 분할·탭 이동·창 분리 | pane tree·viewport·session ID; K04·K05·K06·K08 | L | pane별 focus/IME/resize/clipboard·분리/재결합·layout 복원이 동작합니다. |
@@ -294,6 +294,22 @@ UI는 GPUI로 교체하고, 연결·세션 모듈은 UI에서 분리해 계속 �
 
 실서버 시험 방법은 [시제품 안내](../prototypes/README.md#제품-연결-코드-시험)에 있습니다.
 
+### 2026-12-23 연결·설정 코드 분리
+
+연결과 설정을 `topos-core`, `topos-protocols` crate로 옮겼습니다. 화면은 `iced`를 그대로 사용합니다. 모듈 구성은 [구조 문서](architecture.md#모듈과-데이터-흐름)에 있습니다.
+
+- 프로토콜별로 흩어져 있던 연결 시작 코드를 `ConnectRequest`와 `topos_protocols::connect`로 모았습니다.
+- 앱 상태에 따로 두던 설정 값을 `SettingsData` 하나로 합쳤습니다. 설정 파일의 이름·위치·형식은 같습니다.
+- 로그에 표시되는 모듈 이름이 바뀌었습니다. 예: `topos_weaver::connection::rdp` → `topos_protocols::rdp`.
+- 실행 중인 `Session`은 `iced` 타입을 쓰는 terminal을 포함하므로 아직 앱에 있습니다. K05에서 terminal을 나눈 뒤 옮깁니다.
+
+| 검증 | 결과 |
+|---|---|
+| `cargo test --locked` | 25 passed·0 failed·7 ignored입니다. 연결 시작 1건과 VNC 설정 변환 2건을 추가했습니다. |
+| 선별 lint·릴리즈 빌드·license·UI 의존성 검사 | 통과했습니다. |
+| 실서버 시험 6건 | 통과했습니다. |
+| 실행 확인 | 릴리즈 실행 파일이 시작되고 기존 형식의 설정 파일을 읽었습니다. 화면 조작은 확인하지 않았습니다. |
+
 ### 최신 버전 적용 예외
 
 **2026-12-23에 해제했습니다.** 아래는 2026-10-06 당시의 기록입니다.
@@ -369,7 +385,7 @@ cargo deny check licenses
 cargo build --release --locked
 ```
 
-현재 binary 프로젝트에는 lib target이 없으므로 과거 `cargo clippy --lib` 절차는 사용하지 않습니다. 기존 warning으로 strict clippy가 실패하면 원인·정리 여부를 기록하고 무조건 성공했다고 처리하지 않습니다. license scan에는 필요한 crate cache·네트워크가 필요합니다.
+저장소 루트에서 실행하면 앱과 `topos-core`, `topos-protocols`를 모두 검사합니다. 기존 warning으로 strict clippy가 실패하면 원인·정리 여부를 기록하고 무조건 성공했다고 처리하지 않습니다. license scan에는 필요한 crate cache·네트워크가 필요합니다.
 
 CI에는 license 검사·Windows x64 태그 release 빌드와 K01에서 추가한 Windows PR check/test·선별 Clippy가 있습니다. 새 workflow의 GitHub 실행은 미확인이며 release smoke는 backlog입니다. 전체 formatting·strict warning 정리는 기존 실패를 별도 작업으로 해결한 뒤 완료 처리합니다. 새 codec·runtime·외부 바이너리를 추가하면 의존성·license·빌드 조건을 함께 검증하셔야 합니다.
 

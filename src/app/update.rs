@@ -3,13 +3,16 @@
 use iced::widget::operation::focus;
 use iced::{keyboard, window, Task};
 
-use crate::app::{LocalShellOption, Message, RemoteDisplayProtocol, Session, SessionKind, State};
-use crate::connection;
-use crate::connection::remote_input_policy::{
+use topos_core::connection::{self, ConnectRequest};
+use topos_core::display::RemoteDisplayState;
+use topos_core::input::{
     current_keyboard_indicators, remote_secure_attention_inputs, unicode_inputs_for_text,
 };
-use crate::platform;
-use crate::remote_display::RemoteDisplayState;
+use topos_core::local_shell::LocalShellOption;
+use topos_core::logging::rdp_trace_enabled;
+use topos_core::settings::save_settings;
+
+use crate::app::{Message, RemoteDisplayProtocol, Session, SessionKind, State};
 use crate::terminal::Selection;
 
 pub fn update(state: &mut State, message: Message) -> Task<Message> {
@@ -32,7 +35,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 }
                 session.sender = None;
                 // Clean up the native clipboard window for this session.
-                platform::windows::remove_clipboard_for_session(session.id);
+                topos_protocols::clipboard::remove_clipboard_for_session(session.id);
             }
             state.sessions.remove(index);
             if state.active_index >= state.sessions.len() {
@@ -143,7 +146,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
 
                             let batch_stats = display.apply_batch(frames);
 
-                            if crate::rdp_trace_enabled() {
+                            if rdp_trace_enabled() {
                                 log::info!(
                                     "[RDP-UI] session_id={} frames={} full={} rect={}",
                                     target_id,
@@ -309,71 +312,27 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ConnectSsh => {
-            let host = state.ssh_host.clone();
-            let port: u16 = state.ssh_port.parse().unwrap_or(22);
-            let user = state.ssh_user.clone();
-            let pass = state.ssh_pass.clone();
-            let keepalive: u64 = state.settings_ssh_keepalive.parse().unwrap_or(0);
-            let terminal_type = state.settings_ssh_terminal_type.clone();
-            let name = format!("SSH: {}@{}", user, host);
-            let target_index = state.active_index;
-            let mut target_id = None;
-            if let Some(session) = state.sessions.get_mut(target_index) {
-                target_id = Some(session.id);
-                *session =
-                    Session::new_terminal(session.id, name, session.terminal.rows, session.terminal.cols);
-            }
-            if let Some(target_id) = target_id {
-                Task::run(
-                    connection::ssh::connect_and_subscribe(host, port, user, pass, keepalive, terminal_type),
-                    move |event| Message::ConnectionMessage(target_id, event),
-                )
-            } else {
-                Task::none()
-            }
+            let request = ConnectRequest::Ssh {
+                host: state.ssh_host.clone(),
+                port: state.ssh_port.parse().unwrap_or(22),
+                user: state.ssh_user.clone(),
+                password: state.ssh_pass.clone(),
+            };
+            start_connection(state, request)
         }
         Message::ConnectTelnet => {
-            let host = state.ssh_host.clone();
-            let port: u16 = state.ssh_port.parse().unwrap_or(23); // Telnet default
-            let name = format!("Telnet: {}:{}", host, port);
-            let target_index = state.active_index;
-            let mut target_id = None;
-            if let Some(session) = state.sessions.get_mut(target_index) {
-                target_id = Some(session.id);
-                *session =
-                    Session::new_terminal(session.id, name, session.terminal.rows, session.terminal.cols);
-            }
-            if let Some(target_id) = target_id {
-                Task::run(connection::telnet::connect_and_subscribe(host, port), move |event| {
-                    Message::ConnectionMessage(target_id, event)
-                })
-            } else {
-                Task::none()
-            }
+            let request = ConnectRequest::Telnet {
+                host: state.ssh_host.clone(),
+                port: state.ssh_port.parse().unwrap_or(23), // Telnet default
+            };
+            start_connection(state, request)
         }
         Message::ConnectSerial => {
-            let port_name = state.serial_port.clone();
-            let baud: u32 = state.serial_baud.parse().unwrap_or(115200);
-            let data_bits = state.settings_serial_data_bits.clone();
-            let stop_bits = state.settings_serial_stop_bits.clone();
-            let parity = state.settings_serial_parity.clone();
-            let hw_flow = state.settings_serial_hardware_flow_control;
-            let name = format!("Serial: {} ({}bps)", port_name, baud);
-            let target_index = state.active_index;
-            let mut target_id = None;
-            if let Some(session) = state.sessions.get_mut(target_index) {
-                target_id = Some(session.id);
-                *session =
-                    Session::new_terminal(session.id, name, session.terminal.rows, session.terminal.cols);
-            }
-            if let Some(target_id) = target_id {
-                Task::run(
-                    connection::serial::connect_and_subscribe(port_name, baud, data_bits, stop_bits, parity, hw_flow),
-                    move |event| Message::ConnectionMessage(target_id, event),
-                )
-            } else {
-                Task::none()
-            }
+            let request = ConnectRequest::Serial {
+                port_name: state.serial_port.clone(),
+                baud: state.serial_baud.parse().unwrap_or(115200),
+            };
+            start_connection(state, request)
         }
         Message::ConnectLocal => {
             let shell = state
@@ -385,182 +344,30 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                     program: "powershell.exe".to_string(),
                     args: vec!["-NoLogo".to_string(), "-NoExit".to_string()],
                 });
-
-            let name = format!("Local: {}", shell.name);
-            let target_index = state.active_index;
-            let mut target_id = None;
-            if let Some(session) = state.sessions.get_mut(target_index) {
-                target_id = Some(session.id);
-                *session =
-                    Session::new_terminal(session.id, name, session.terminal.rows, session.terminal.cols);
-                session.terminal.conpty_workarounds = cfg!(target_os = "windows");
-            }
-            if let Some(target_id) = target_id {
-                Task::run(
-                    platform::windows::spawn_local_shell(shell.program, shell.args),
-                    move |event| Message::ConnectionMessage(target_id, event),
-                )
-            } else {
-                Task::none()
-            }
+            start_connection(state, ConnectRequest::Local(shell))
         }
         Message::ConnectRdp => {
-            let host = state.rdp_host.clone();
-            let port: u16 = state.rdp_port.parse().unwrap_or(3389);
-            let user = state.rdp_user.clone();
-            let pass = state.rdp_pass.clone();
             let (width, height) = crate::RDP_RESOLUTION_PRESETS
                 .get(state.selected_rdp_resolution_index)
                 .copied()
                 .unwrap_or((1280, 720));
-            let name = format!("RDP: {}@{}:{}", user, host, port);
-
-            let target_index = state.active_index;
-            let mut target_id = None;
-            if let Some(session) = state.sessions.get_mut(target_index) {
-                target_id = Some(session.id);
-                *session = Session::new_remote_display(
-                    session.id,
-                    name,
-                    width,
-                    height,
-                    RemoteDisplayProtocol::Rdp,
-                );
-            }
-
-            if let Some(target_id) = target_id {
-                let (cliprdr_factory, clipboard_rx_opt) =
-                    platform::windows::create_cliprdr_backend(target_id);
-
-                let enable_credssp = state.settings_rdp_nla;
-                let enable_audio = state.settings_rdp_enable_audio;
-                let color_depth: u32 = state.settings_rdp_color_depth.parse().unwrap_or(32);
-                let font_smoothing = state.settings_rdp_font_smoothing;
-                let desktop_composition = state.settings_rdp_desktop_composition;
-
-                Task::run(
-                    connection::rdp::connect_and_subscribe(
-                        host,
-                        port,
-                        user,
-                        pass,
-                        width,
-                        height,
-                        cliprdr_factory,
-                        clipboard_rx_opt,
-                        enable_credssp,
-                        enable_audio,
-                        color_depth,
-                        font_smoothing,
-                        desktop_composition,
-                    ),
-                    move |event| Message::ConnectionMessage(target_id, event),
-                )
-            } else {
-                Task::none()
-            }
+            let request = ConnectRequest::Rdp {
+                host: state.rdp_host.clone(),
+                port: state.rdp_port.parse().unwrap_or(3389),
+                user: state.rdp_user.clone(),
+                password: state.rdp_pass.clone(),
+                width,
+                height,
+            };
+            start_connection(state, request)
         }
         Message::ConnectVnc => {
-            let host = state.vnc_host.clone();
-            let port: u16 = state.vnc_port.parse().unwrap_or(5900);
-            let pass = state.vnc_pass.clone();
-            let pass_opt = if pass.is_empty() { None } else { Some(pass) };
-            let remote_cursor = state.settings_vnc_remote_cursor;
-            let use_copyrect = state.settings_vnc_use_copyrect;
-            let shared_session = state.settings_vnc_shared_session;
-            let view_only = state.settings_vnc_view_only;
-            let timeout_secs: u64 = state.settings_vnc_timeout.parse().unwrap_or(10);
-            let tuning = connection::vnc::VncRuntimeTuning {
-                rect_collapse_threshold_default: parse_usize_in_range(
-                    &state.settings_vnc_rect_collapse_threshold_default,
-                    1,
-                    4096,
-                    96,
-                ),
-                max_events_per_tick_default: parse_usize_in_range(
-                    &state.settings_vnc_max_events_per_tick_default,
-                    1,
-                    8192,
-                    512,
-                ),
-                event_budget_per_tick_default: std::time::Duration::from_millis(parse_u64_in_range(
-                    &state.settings_vnc_event_budget_ms_default,
-                    1,
-                    100,
-                    8,
-                )),
-                rect_collapse_threshold_remote_cursor: parse_usize_in_range(
-                    &state.settings_vnc_rect_collapse_threshold_remote_cursor,
-                    1,
-                    4096,
-                    24,
-                ),
-                max_events_per_tick_remote_cursor: parse_usize_in_range(
-                    &state.settings_vnc_max_events_per_tick_remote_cursor,
-                    1,
-                    8192,
-                    384,
-                ),
-                event_budget_per_tick_remote_cursor: std::time::Duration::from_millis(
-                    parse_u64_in_range(&state.settings_vnc_event_budget_ms_remote_cursor, 1, 100, 8),
-                ),
-                rect_collapse_threshold_remote_cursor_copyrect: parse_usize_in_range(
-                    &state.settings_vnc_rect_collapse_threshold_remote_cursor_copyrect,
-                    1,
-                    4096,
-                    24,
-                ),
-                max_events_per_tick_remote_cursor_copyrect: parse_usize_in_range(
-                    &state.settings_vnc_max_events_per_tick_remote_cursor_copyrect,
-                    1,
-                    8192,
-                    256,
-                ),
-                event_budget_per_tick_remote_cursor_copyrect: std::time::Duration::from_millis(
-                    parse_u64_in_range(
-                        &state.settings_vnc_event_budget_ms_remote_cursor_copyrect,
-                        1,
-                        100,
-                        8,
-                    ),
-                ),
+            let request = ConnectRequest::Vnc {
+                host: state.vnc_host.clone(),
+                port: state.vnc_port.parse().unwrap_or(5900),
+                password: Some(state.vnc_pass.clone()).filter(|p| !p.is_empty()),
             };
-            let auto_reconnect = state.settings_auto_reconnect;
-            let name = format!("VNC: {}:{}", host, port);
-
-            let target_index = state.active_index;
-            let mut target_id = None;
-            if let Some(session) = state.sessions.get_mut(target_index) {
-                target_id = Some(session.id);
-                *session = Session::new_remote_display(
-                    session.id,
-                    name,
-                    1280,
-                    720,
-                    RemoteDisplayProtocol::Vnc,
-                );
-                if let Some(display) = session.remote_display.as_mut() {
-                    display.status_message = Some("Connecting to VNC server...".to_string());
-                }
-            }
-
-            if let Some(target_id) = target_id {
-                Task::run(
-                    connection::vnc::connect_and_subscribe(
-                        host, port, pass_opt,
-                        remote_cursor,
-                        use_copyrect,
-                        shared_session,
-                        view_only,
-                        timeout_secs,
-                        tuning,
-                        auto_reconnect,
-                    ),
-                    move |event| Message::ConnectionMessage(target_id, event),
-                )
-            } else {
-                Task::none()
-            }
+            start_connection(state, request)
         }
 
         Message::SelectionStart(col, row) => {
@@ -806,34 +613,45 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ToggleSettingsCheckbox(key) => {
-            state.toggle_settings_checkbox(key);
-            super::settings_persistence::save_settings(state);
+            state.settings.toggle(key);
+            save_settings(&state.settings);
             Task::none()
         }
         Message::SettingsTextChanged(key, value) => {
-            state.set_settings_text(key, value);
-            super::settings_persistence::save_settings(state);
+            state.settings.set_text(key, value);
+            save_settings(&state.settings);
             Task::none()
         }
     }
 }
 
-fn parse_usize_in_range(value: &str, min: usize, max: usize, default: usize) -> usize {
-    value
-        .trim()
-        .parse::<usize>()
-        .ok()
-        .filter(|v| *v >= min && *v <= max)
-        .unwrap_or(default)
-}
-
-fn parse_u64_in_range(value: &str, min: u64, max: u64, default: u64) -> u64 {
-    value
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .filter(|v| *v >= min && *v <= max)
-        .unwrap_or(default)
+/// 현재 탭을 새 세션으로 바꾸고 연결을 시작합니다.
+fn start_connection(state: &mut State, request: ConnectRequest) -> Task<Message> {
+    let Some(session) = state.sessions.get_mut(state.active_index) else {
+        return Task::none();
+    };
+    let (id, name) = (session.id, request.title());
+    *session = match &request {
+        ConnectRequest::Rdp { width, height, .. } => {
+            Session::new_remote_display(id, name, *width, *height, RemoteDisplayProtocol::Rdp)
+        }
+        ConnectRequest::Vnc { .. } => {
+            Session::new_remote_display(id, name, 1280, 720, RemoteDisplayProtocol::Vnc)
+        }
+        _ => Session::new_terminal(id, name, session.terminal.rows, session.terminal.cols),
+    };
+    match (&request, session.remote_display.as_mut()) {
+        (ConnectRequest::Local(_), _) => {
+            session.terminal.conpty_workarounds = cfg!(target_os = "windows");
+        }
+        (ConnectRequest::Vnc { .. }, Some(display)) => {
+            display.status_message = Some("Connecting to VNC server...".to_string());
+        }
+        _ => {}
+    }
+    Task::run(topos_protocols::connect(id, request, &state.settings), move |event| {
+        Message::ConnectionMessage(id, event)
+    })
 }
 
 fn transform_remote_mouse(
@@ -884,5 +702,44 @@ fn transform_remote_mouse(
             }
         }
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // connect를 호출하려면 runtime이 필요합니다. await가 없어 실제 접속은 하지 않습니다.
+    #[tokio::test]
+    async fn connecting_replaces_active_tab_and_keeps_its_id() {
+        let mut state = State::default();
+        state.sessions[0].id = 7;
+        state.vnc_host = "host".to_string();
+        state.rdp_host = "host".to_string();
+        state.rdp_user = "user".to_string();
+
+        let _ = update(&mut state, Message::ConnectVnc);
+        let session = &state.sessions[0];
+        assert_eq!((session.id, session.name.as_str()), (7, "VNC: host:5900"));
+        assert!(!session.is_rdp_display());
+        let display = session.remote_display.as_ref().unwrap();
+        assert_eq!(display.status_message.as_deref(), Some("Connecting to VNC server..."));
+
+        let _ = update(&mut state, Message::ConnectLocal);
+        let session = &state.sessions[0];
+        assert!(session.id == 7 && session.remote_display.is_none());
+        assert_eq!(session.terminal.conpty_workarounds, cfg!(target_os = "windows"));
+
+        let _ = update(&mut state, Message::ConnectSerial);
+        assert_eq!(state.sessions[0].name, "Serial: COM1 (115200bps)");
+        assert!(!state.sessions[0].terminal.conpty_workarounds);
+
+        let _ = update(&mut state, Message::ConnectRdp);
+        let session = &state.sessions[0];
+        assert_eq!(session.name, "RDP: user@host:3389");
+        assert!(session.is_rdp_display());
+        let display = session.remote_display.as_ref().unwrap();
+        assert_eq!((display.width, display.height), (1280, 720));
+        topos_protocols::clipboard::remove_clipboard_for_session(7);
     }
 }

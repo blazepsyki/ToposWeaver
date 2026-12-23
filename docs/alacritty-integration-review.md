@@ -22,7 +22,7 @@ Alacritty renderer와 창·입력 계층을 함께 가져오면 OpenGL·`winit`�
 - [update.rs](../src/app/update.rs)는 출력 바이트 전달, resize·scroll·selection, terminal 응답 회수와 연결 송신을 처리합니다.
 - [subscription.rs](../src/app/subscription.rs)는 키·IME 이벤트를 받고 방향키 등 일부 입력을 고정 escape sequence로 만듭니다.
 - 붙여넣기는 clipboard 문자열을 바이트로 바꾸어 sender에 보냅니다. core만 교체해도 bracketed paste가 자동 적용되지는 않습니다.
-- [windows.rs](../src/platform/windows.rs)는 `portable-pty`로 로컬 셸을 시작하고 입출력·resize를 처리합니다.
+- [local.rs](../crates/topos-protocols/src/local.rs)는 `portable-pty`로 로컬 셸을 시작하고 입출력·resize를 처리합니다.
 
 **제안하는 데이터 흐름:**
 

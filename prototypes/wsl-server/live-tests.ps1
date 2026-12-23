@@ -16,7 +16,7 @@ try {
             Start-Sleep -Milliseconds 500
         }
     }
-    cargo test --locked --manifest-path "$PSScriptRoot\..\..\Cargo.toml" $Filter -- --ignored --test-threads=1
+    cargo test --locked --manifest-path "$PSScriptRoot\..\..\Cargo.toml" -p topos-protocols $Filter -- --ignored --test-threads=1
     $code = $LASTEXITCODE
 }
 finally {

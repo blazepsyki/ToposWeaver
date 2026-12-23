@@ -15,34 +15,46 @@ flowchart LR
     M[main: 초기화] --> S[State / Session]
     S --> V[ui: 화면]
     V --> U[app/update: 메시지 처리]
-    I[subscription / 입력 정책] --> U
+    I[subscription / remote_keys] --> U
     U --> S
-    U --> C[프로토콜 worker / 로컬 PTY]
+    U -->|topos_protocols::connect| C[프로토콜 worker / 로컬 PTY]
     C -->|ConnectionEvent| U
     U --> T[TerminalEmulator]
     U --> R[RemoteDisplayState]
     T --> V
     R --> G[wgpu renderer]
     G --> V
-    U --> P[settings_persistence]
+    U --> P[SettingsData 저장]
     P --> S
 ```
 
 | 위치 | 역할 |
 |---|---|
-| [main.rs](../src/main.rs) | 초기화, 폰트·설정 로드, window, 로그와 RDP 해상도 preset입니다. |
+| [main.rs](../src/main.rs) | 초기화, 폰트·설정 로드, window와 RDP 해상도 preset입니다. |
 | [model.rs](../src/app/model.rs), [state.rs](../src/app/state.rs), [message.rs](../src/app/message.rs) | `Session`, 프로토콜·설정 종류, 전역 상태와 메시지입니다. |
 | [update.rs](../src/app/update.rs) | 연결 시작, 세션 ID 라우팅, 입력 송신과 화면·설정·탭 상태 변경입니다. |
 | [subscription.rs](../src/app/subscription.rs) | 화면별 keyboard·mouse·IME·window 이벤트 수집입니다. |
-| [local_shell.rs](../src/app/local_shell.rs) | COMSPEC·PATH에서 셸을 탐지하고 선택 목록을 구성합니다. |
-| [settings_persistence.rs](../src/app/settings_persistence.rs) | `SettingsData` 변환, JSON 읽기·쓰기, 기본값 처리입니다. |
+| [remote_keys.rs](../src/app/remote_keys.rs) | `iced` 키 이벤트를 scancode·Unicode 입력으로 바꿉니다. GPUI는 scancode를 직접 받으므로 전환할 때 제거합니다. |
 | [view.rs](../src/ui/view.rs), [settings.rs](../src/ui/settings.rs) | Welcome·terminal·원격 화면·설정·탭·창 컨트롤입니다. |
 | [terminal.rs](../src/terminal.rs) | `vte` 파싱 후 grid·history·cursor·style·selection·reflow와 Canvas·IME 위젯입니다. |
-| [connection/mod.rs](../src/connection/mod.rs) | 공통 이벤트·입력과 프로토콜 모듈입니다. |
-| [remote_input_policy.rs](../src/connection/remote_input_policy.rs) | scancode·Unicode·lock key·secure attention 정책입니다. |
-| [remote_display/mod.rs](../src/remote_display/mod.rs) | Full/Rect, RGBA 상태와 dirty rectangle·full-upload 판단입니다. |
-| [renderer.rs](../src/remote_display/renderer.rs), [remote_display.wgsl](../src/remote_display/remote_display.wgsl) | GPU texture 업로드, source·frame 변경 추적과 화면비 유지입니다. |
-| [windows.rs](../src/platform/windows.rs) | 로컬 PTY와 Windows RDP clipboard backend 생성·정리입니다. |
+| [remote_display/mod.rs](../src/remote_display/mod.rs), [remote_display.wgsl](../src/remote_display/remote_display.wgsl) | GPU texture 업로드, source·frame 변경 추적과 화면비 유지입니다. |
+
+연결과 설정은 UI 라이브러리에 의존하지 않는 두 crate에 있습니다. [check-backend-deps.ps1](../.github/check-backend-deps.ps1)이 CI에서 이를 검사합니다.
+
+| `topos-core` | 역할 |
+|---|---|
+| [connection.rs](../crates/topos-core/src/connection.rs) | 연결 요청 `ConnectRequest`, 공통 이벤트·입력 타입입니다. |
+| [display.rs](../crates/topos-core/src/display.rs) | Full/Rect, RGBA 상태와 dirty rectangle·full-upload 판단입니다. |
+| [input.rs](../crates/topos-core/src/input.rs) | lock key 상태, secure attention, 글자를 Unicode 입력으로 바꾸는 함수입니다. |
+| [settings.rs](../crates/topos-core/src/settings.rs) | `SettingsData`와 항목별 읽기·변경, JSON 저장·기본값 처리입니다. |
+| [local_shell.rs](../crates/topos-core/src/local_shell.rs) | COMSPEC·PATH에서 셸을 탐지하고 선택 목록을 구성합니다. |
+| [logging.rs](../crates/topos-core/src/logging.rs) | 로그 파일·콘솔 출력과 RDP 추적 설정입니다. |
+
+| `topos-protocols` | 역할 |
+|---|---|
+| [lib.rs](../crates/topos-protocols/src/lib.rs) | `connect`가 요청과 설정을 받아 프로토콜별 연결을 시작합니다. tokio runtime 안에서 호출해야 하며, RDP는 화면 스레드에서 호출해야 합니다. |
+| [ssh.rs](../crates/topos-protocols/src/ssh.rs), [telnet.rs](../crates/topos-protocols/src/telnet.rs), [serial.rs](../crates/topos-protocols/src/serial.rs), [rdp.rs](../crates/topos-protocols/src/rdp.rs), [vnc.rs](../crates/topos-protocols/src/vnc.rs) | 프로토콜별 연결입니다. |
+| [local.rs](../crates/topos-protocols/src/local.rs), [clipboard.rs](../crates/topos-protocols/src/clipboard.rs) | 로컬 PTY와 Windows RDP clipboard backend입니다. |
 
 ### 세션과 연결 계약
 
@@ -73,12 +85,12 @@ Renderer는 full 또는 dirty rectangle을 texture에 업로드하고 WGSL에서
 
 | 프로토콜 | 현재 구현 | 누락·검증 상태 |
 |---|---|---|
-| [SSH](../src/connection/ssh.rs) | `russh` password 인증, PTY/shell, keepalive, window change입니다. | 서버 키 무조건 수락, 개인키·agent·MFA·파일 전송·forwarding 없음입니다. 채널이 닫히면 연결 종료로 처리합니다. |
-| [Telnet](../src/connection/telnet.rs) | `nectar` codec, TCP 송수신, IAC escape, NAWS 전송입니다. | 옵션 이벤트를 대부분 무시하고 echo·line ending 설정이 반영되지 않습니다. 평문 통신입니다. |
-| [Serial](../src/connection/serial.rs) | 비동기 read/write split, data bits·stop bits·parity·hardware flow control입니다. | 실물 검증, 포트 탐색·break·신호 제어가 남아 있습니다. |
+| [SSH](../crates/topos-protocols/src/ssh.rs) | `russh` password 인증, PTY/shell, keepalive, window change입니다. | 서버 키 무조건 수락, 개인키·agent·MFA·파일 전송·forwarding 없음입니다. 채널이 닫히면 연결 종료로 처리합니다. |
+| [Telnet](../crates/topos-protocols/src/telnet.rs) | `nectar` codec, TCP 송수신, IAC escape, NAWS 전송입니다. | 옵션 이벤트를 대부분 무시하고 echo·line ending 설정이 반영되지 않습니다. 평문 통신입니다. |
+| [Serial](../crates/topos-protocols/src/serial.rs) | 비동기 read/write split, data bits·stop bits·parity·hardware flow control입니다. | 실물 검증, 포트 탐색·break·신호 제어가 남아 있습니다. |
 | 로컬 PTY | 탐지한 CMD·PowerShell·Bash 실행, reader thread, 입력·resize입니다. | 셸 설정 적용·자식 종료 확인·EOF 전파가 부족하며 자체 Unix runtime은 없습니다. |
-| [RDP](../src/connection/rdp.rs) | DNS/TCP → connect_begin → TLS → 공개키 추출 → connect_finalize → ActiveStage입니다. | TLS 신뢰, domain·오류 분류·취소·재접속·종료가 부족합니다. |
-| [VNC](../src/connection/vnc.rs) | TCP timeout, 인증, ZRLE·Tight·Raw·DesktopSizePseudo, 선택적 CopyRect·CursorPseudo, view-only·shared·재시도입니다. | JPEG·OS clipboard·SetDesktopSize와 서버별 검증이 남아 있습니다. |
+| [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 공개키 추출 → connect_finalize → ActiveStage입니다. | TLS 신뢰, domain·오류 분류·취소·재접속·종료가 부족합니다. |
+| [VNC](../crates/topos-protocols/src/vnc.rs) | TCP timeout, 인증, ZRLE·Tight·Raw·DesktopSizePseudo, 선택적 CopyRect·CursorPseudo, view-only·shared·재시도입니다. | JPEG·OS clipboard·SetDesktopSize와 서버별 검증이 남아 있습니다. |
 
 ### RDP 상세
 
