@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use log::{info, warn};
+use sha2::{Digest as _, Sha256};
+use x509_cert::der::Encode as _;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
 
@@ -54,6 +56,8 @@ use topos_core::input::is_numlock_conflict_scancode;
 use topos_core::connection::{ConnectionEvent, ConnectionInput, KeyboardIndicators, RemoteInput, RemoteMouseButton};
 use topos_core::display::FrameUpdate;
 
+use crate::trust::{Kind, Recorded, Trust};
+
 pub fn connect_and_subscribe(
     host: String,
     port: u16,
@@ -68,6 +72,7 @@ pub fn connect_and_subscribe(
     color_depth: u32,
     font_smoothing: bool,
     desktop_composition: bool,
+    trust: Trust,
 ) -> futures::stream::BoxStream<'static, ConnectionEvent> {
     let (tx_to_rdp, rx_from_iced) = mpsc::unbounded_channel::<ConnectionInput>();
     let (tx_from_worker, rx_from_worker) = mpsc::unbounded_channel::<ConnectionEvent>();
@@ -77,7 +82,7 @@ pub fn connect_and_subscribe(
     let tx_err = tx_from_worker.clone();
     let spawned = std::thread::Builder::new().name("rdp-worker".to_owned()).spawn(move || {
         match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(runtime) => runtime.block_on(run_rdp_worker(host, port, username, password, width, height, rx_from_iced, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition)),
+            Ok(runtime) => runtime.block_on(run_rdp_worker(host, port, username, password, width, height, rx_from_iced, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, trust)),
             Err(e) => {
                 let _ = tx_from_worker.send(ConnectionEvent::Error(format!("RDP runtime failed: {}", e)));
             }
@@ -143,9 +148,10 @@ async fn run_rdp_worker(
     color_depth: u32,
     font_smoothing: bool,
     desktop_composition: bool,
+    trust: Trust,
 ) {
     let tx_err = tx_from_worker.clone();
-    if let Err(err) = run_rdp_worker_inner(host, port, username, password, width, height, rx_from_iced, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition).await {
+    if let Err(err) = run_rdp_worker_inner(host, port, username, password, width, height, rx_from_iced, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, trust).await {
         let _ = tx_err.send(ConnectionEvent::Error(err));
     }
 }
@@ -167,6 +173,7 @@ async fn run_rdp_worker_inner(
     color_depth: u32,
     font_smoothing: bool,
     desktop_composition: bool,
+    trust: Trust,
 ) -> Result<(), String> {
     let trace_enabled = topos_core::logging::rdp_trace_enabled();
 
@@ -188,7 +195,7 @@ async fn run_rdp_worker_inner(
 
     let config = build_config(username, password, None, width, height, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition);
     let (gfx_frame_tx, mut gfx_frame_rx) = mpsc::unbounded_channel::<Vec<topos_core::display::FrameUpdate>>();
-    let (connection_result, mut framed) = connect(config, host.clone(), port, gfx_frame_tx, cliprdr_factory).await?;
+    let (connection_result, mut framed) = connect(config, host.clone(), port, gfx_frame_tx, cliprdr_factory, trust).await?;
 
     let width = connection_result.desktop_size.width;
     let height = connection_result.desktop_size.height;
@@ -219,6 +226,10 @@ async fn run_rdp_worker_inner(
     frame_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut metrics_tick = tokio::time::interval(Duration::from_secs(2));
     metrics_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    // 파일 전송을 켜면 오래된 요청과 잠금을 주기적으로 정리해야 합니다.
+    let mut clipboard_tick = tokio::time::interval(Duration::from_secs(5));
+    clipboard_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let mut ui_frame_batches = 0usize;
     let mut ui_frame_updates = 0usize;
@@ -334,7 +345,7 @@ async fn run_rdp_worker_inner(
                         }
                         ClipboardMessage::SendInitiateFileCopy(files) => {
                             if let Some(cliprdr) = active_stage.get_svc_processor_mut::<CliprdrClient>() {
-                                cliprdr.initiate_file_copy(files).ok()
+                                cliprdr.initiate_file_copy(files).inspect_err(|e| warn!("[CLIPRDR] file copy: {e:?}")).ok()
                             } else { None }
                         }
                         ClipboardMessage::Error(e) => {
@@ -359,6 +370,18 @@ async fn run_rdp_worker_inner(
                             }
                         }
                     }
+                }
+            }
+
+            _ = clipboard_tick.tick() => {
+                let messages = active_stage
+                    .get_svc_processor_mut::<CliprdrClient>()
+                    .and_then(|cliprdr| cliprdr.drive_timeouts().ok());
+                if let Some(messages) = messages
+                    && let Ok(frame) = active_stage.process_svc_processor_messages(messages)
+                    && !frame.is_empty()
+                {
+                    framed.write_all(&frame).await.map_err(|e| format!("clipboard frame write failed: {e}"))?;
                 }
             }
 
@@ -1284,6 +1307,7 @@ async fn connect(
     port: u16,
     gfx_frame_tx: mpsc::UnboundedSender<Vec<topos_core::display::FrameUpdate>>,
     cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
+    trust: Trust,
 ) -> Result<(ConnectionResult, UpgradedFramed), String> {
     let server_addr = tokio::net::lookup_host(format!("{}:{}", server_name, port))
         .await
@@ -1320,6 +1344,11 @@ async fn connect(
     let (tls_stream, tls_cert) = ironrdp_tls::upgrade(initial_stream, &server_name)
         .await
         .map_err(|e| format!("TLS upgrade failed: {}", e))?;
+
+    // 비밀번호를 보내기 전에 서버를 확인합니다.
+    let der = tls_cert.to_der().map_err(|e| format!("인증서를 읽지 못했습니다: {e}"))?;
+    let fingerprint = Sha256::digest(&der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":");
+    trust.check(Kind::Rdp, &server_name, port, fingerprint, Recorded::None).await?;
 
     let server_public_key = ironrdp_tls::extract_tls_server_public_key(&tls_cert)
         .ok_or_else(|| "missing server public key in TLS certificate".to_string())?

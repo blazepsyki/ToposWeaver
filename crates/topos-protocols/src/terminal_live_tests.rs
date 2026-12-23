@@ -25,7 +25,7 @@ struct Shell {
 impl Shell {
     fn open(request: ConnectRequest) -> Self {
         let session = Session::new(1, &request, (800, 600));
-        Self { session, events: crate::connect(1, request, &SettingsData::default()) }
+        Self { session, events: crate::connect(1, request, &SettingsData::default(), hooks()) }
     }
 
     fn terminal(&self) -> &Terminal {
@@ -286,4 +286,10 @@ async fn local_cmd_edits_korean() {
     assert_eq!(s.text().trim_end().replace('\n', ""), "P> echo 가나다라마바사아자차카");
     s.keys(Key::Enter, 1);
     s.wait("출력", |s| s.text().contains("\n가나다라마바사아자차카\n")).await;
+}
+
+/// 묻지 않고 허용하며 사용자의 자료 폴더에 아무것도 남기지 않습니다.
+fn hooks() -> crate::Hooks {
+    let file = std::env::temp_dir().join("topos-live-tests-no-such-file.json");
+    crate::Hooks { trust: crate::trust::Trust::with_file(file, None), ssh: None }
 }

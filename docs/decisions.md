@@ -1,0 +1,88 @@
+# 결정 사항
+
+새 앱(GPUI)을 1차 완성하면서 개발 중에 정한 내용입니다. 화면 구성 자체는 [확정한 화면 구성](ui-and-oss-review.md#확정한-화면-구성)에 따로 있습니다. 여기의 항목은 추천안으로 먼저 구현했으므로, 바꾸고 싶은 항목의 번호와 원하는 안을 알려 주시면 됩니다.
+
+- 정리일: 2026-12-23, 한국 시간 기준입니다.
+- **수정 규모**는 바꿀 때 필요한 작업입니다. 작음은 값이나 문구 수준, 중간은 한두 파일, 큼은 새 기능 수준입니다.
+
+## 먼저 검토할 항목
+
+쓰는 방식에 영향이 크거나 데이터에 관련된 항목입니다.
+
+| 번호 | 확인할 점 |
+|---|---|
+| [S2](#서버-신뢰와-비밀번호) | 비밀번호를 저장하지 않아 접속할 때마다 입력합니다. |
+| [F4](#파일) | 서버에서 지운 파일은 되돌릴 수 없습니다. |
+| [F6](#파일) | 보내기를 취소하면 서버에 일부만 보낸 파일이 남습니다. |
+| [R1](#rdpvnc의-파일-보내기) | RDP로 파일을 보내면 이 컴퓨터의 클립보드 내용이 바뀝니다. |
+| [T2](#터널) | 터널은 직접 켜야 하고, 끊겨도 자동으로 다시 연결하지 않습니다. |
+| [A1](#앱-전체) | 태그 릴리즈는 아직 이전 앱을 배포합니다. |
+
+## 서버 신뢰와 비밀번호
+
+| 번호 | 정한 내용 | 이유 | 다른 선택지 | 수정 규모·위치 |
+|---|---|---|---|---|
+| S1 | 처음 보는 SSH 서버 키와 RDP 인증서는 지문을 보여 주고 묻습니다. 저장한 지문과 다르면 붉은 경고를 띄웁니다. 비밀번호는 승인한 뒤에 보냅니다. | 서버를 확인하지 않고 비밀번호를 보내는 문제를 막습니다. | 처음에는 묻지 않고 저장, 바뀐 서버는 항상 거절 | 작음, [trust.rs](../crates/topos-protocols/src/trust.rs) |
+| S2 | 비밀번호는 파일에 저장하지 않습니다. 같은 주소의 세션이나 터널이 연결되어 있으면 메모리에 있는 비밀번호를 다시 씁니다. | 안전하게 보관하는 기능(K10)이 아직 없습니다. | Windows 자격 증명 관리자에 저장, 매번 다시 입력 | 저장은 큼, 재사용 끄기는 작음, [live.rs](../crates/topos-ui-gpui/src/live.rs)의 `known_password` |
+| S3 | 지문은 자료 폴더의 `topos_weaver_trusted.json`에 저장합니다. `~/.ssh/known_hosts`에 있는 서버는 묻지 않으며, 그 파일을 고치지는 않습니다. | 다른 프로그램의 파일을 바꾸지 않습니다. | `known_hosts`에도 기록 | 작음, [ssh.rs](../crates/topos-protocols/src/ssh.rs) |
+| S4 | RDP 인증서는 발급 기관을 검사하지 않고 지문만 비교합니다. | 사내 Windows PC는 대부분 자체 서명 인증서를 씁니다. | 공인 인증서면 묻지 않기 | 중간, [rdp.rs](../crates/topos-protocols/src/rdp.rs) |
+| S5 | 이전 `iced` 앱은 묻는 창이 없으므로 처음 보는 서버는 허용하고 바뀐 서버만 거절합니다. | 이전 앱에는 새 화면을 만들지 않습니다. | 처음 보는 서버도 거절 | 작음, [trust.rs](../crates/topos-protocols/src/trust.rs) |
+
+Windows PC의 RDP 인증서는 유효 기간이 지나면 새로 만들어지므로 S1의 경고가 나올 수 있습니다.
+
+## 파일
+
+| 번호 | 정한 내용 | 이유 | 다른 선택지 | 수정 규모·위치 |
+|---|---|---|---|---|
+| F1 | 오른쪽 파일 패널은 terminal의 연결을 함께 쓰고, 두 칸 전송 탭은 따로 연결합니다. | 큰 파일을 보내도 terminal이 느려지지 않고, terminal을 닫아도 전송이 이어집니다. | 모두 한 연결 사용 | 중간, [files_tab.rs](../crates/topos-ui-gpui/src/files_tab.rs) |
+| F2 | 같은 이름이 있으면 덮어쓰기, 겹치는 것 빼고 보내기, 취소 중에서 고릅니다. 폴더는 내용을 합칩니다. | 파일마다 묻지 않고 한 번에 정합니다. | 파일마다 묻기, 새 파일만 보내기 | 중간, [transfer.rs](../crates/topos-ui-gpui/src/transfer.rs) |
+| F3 | 여러 전송은 순서를 기다리지 않고 동시에 진행합니다. | 작은 파일이 큰 파일을 기다리지 않습니다. | 한 번에 몇 개씩 순서대로 | 중간, [transfer.rs](../crates/topos-ui-gpui/src/transfer.rs) |
+| F4 | 이 컴퓨터의 파일은 휴지통으로 보내고, 서버의 파일은 확인한 뒤 완전히 지웁니다. 이동(F6)의 원본도 같습니다. | SFTP에는 휴지통이 없습니다. | 서버에 휴지통 폴더를 두고 옮기기 | 중간, [pane.rs](../crates/topos-ui-gpui/src/pane.rs) |
+| F5 | 폴더를 가리키는 링크는 따라가지 않고 건너뛴 뒤 알립니다. | 끝없이 도는 링크와 뜻하지 않은 대량 전송을 막습니다. | 링크가 가리키는 폴더까지 보내기 | 중간, [sftp.rs](../crates/topos-protocols/src/sftp.rs) |
+| F6 | 받는 파일은 임시 이름으로 받아 끝나면 이름을 바꿉니다. 보내는 파일은 원래 이름에 바로 씁니다. | 서버 파일의 권한과 소유자를 유지합니다. | 보낼 때도 임시 이름 사용 | 중간, [sftp.rs](../crates/topos-protocols/src/sftp.rs) |
+| F7 | 숨김 파일을 항상 보여 주고, 전송한 파일의 수정 시각은 옮기지 않습니다. | 서버 관리에서는 숨김 파일을 자주 다룹니다. | 숨김 파일 켜고 끄기, 수정 시각 유지 | 각각 작음, [pane.rs](../crates/topos-ui-gpui/src/pane.rs), [sftp.rs](../crates/topos-protocols/src/sftp.rs) |
+| F8 | 두 번 누르면 폴더만 엽니다. 파일은 열지 않습니다. | 원격 편집(K20)이 아직 없습니다. | 내려받아 연결된 프로그램으로 열기 | 큼, [pane.rs](../crates/topos-ui-gpui/src/pane.rs) |
+
+## RDP·VNC의 파일 보내기
+
+| 번호 | 정한 내용 | 이유 | 다른 선택지 | 수정 규모·위치 |
+|---|---|---|---|---|
+| R1 | RDP는 고른 파일을 이 컴퓨터의 클립보드에 넣습니다. 원격 화면에서 Ctrl+V로 붙여넣습니다. | 서버에 따로 설치할 것이 없습니다. 탐색기에서 복사해 붙여넣는 방법도 같은 경로를 씁니다. | 이 컴퓨터의 드라이브를 원격에 연결(K27) | 큼, [clipboard.rs](../crates/topos-protocols/src/clipboard.rs) |
+| R2 | VNC는 같은 주소의 SSH 전송 탭을 엽니다. 저장한 SSH 세션이 있으면 그 설정을 씁니다. | VNC 표준에는 파일 전송이 없습니다. | 서버별 비표준 확장 | 큼, [files_tab.rs](../crates/topos-ui-gpui/src/files_tab.rs)의 `open_for_host` |
+
+RDP의 파일 붙여넣기는 서버가 지원해야 합니다. Ubuntu의 xrdp는 파일 내용을 받지 못하는 상태로 배포되는 판이 있습니다.
+
+## 터널
+
+| 번호 | 정한 내용 | 이유 | 다른 선택지 | 수정 규모·위치 |
+|---|---|---|---|---|
+| T1 | 터널은 저장한 SSH 세션을 골라 만들고, 켜면 terminal과 별도로 연결합니다. | terminal을 닫아도 터널이 유지됩니다. | terminal의 연결을 함께 사용 | 중간, [tunnels.rs](../crates/topos-ui-gpui/src/tunnels.rs) |
+| T2 | 앱을 시작할 때 자동으로 켜지 않고, 끊겨도 다시 연결하지 않습니다. | 비밀번호를 저장하지 않으므로 시작할 때 물어야 합니다. | 자동 시작, 자동 재연결 | 중간, [tunnels.rs](../crates/topos-ui-gpui/src/tunnels.rs) |
+| T3 | 포트를 여는 주소의 기본값은 `127.0.0.1`입니다. 다른 주소를 넣으면 다른 컴퓨터도 접속할 수 있다고 알립니다. | 실수로 네트워크에 공개하지 않습니다. | 기본값을 전체 주소로 변경 | 작음, [tunnels.rs](../crates/topos-ui-gpui/src/tunnels.rs) |
+| T4 | SOCKS는 SOCKS5의 TCP 연결만 지원하며 인증은 없습니다. | 브라우저와 대부분의 프로그램이 이 방식을 씁니다. | SOCKS4, UDP, 사용자 인증 | 중간, [tunnel.rs](../crates/topos-protocols/src/tunnel.rs) |
+
+## 서버 상태 감시
+
+| 번호 | 정한 내용 | 이유 | 다른 선택지 | 수정 규모·위치 |
+|---|---|---|---|---|
+| M1 | 상태 패널을 열어 둔 동안에만 3초마다 읽습니다. | 보지 않을 때 서버에 부담을 주지 않습니다. | 간격 변경, 항상 읽기 | 작음, [status.rs](../crates/topos-ui-gpui/src/status.rs)의 `PERIOD` |
+| M2 | Linux 서버만 지원하며, 서버에 설치하는 것은 없습니다. | `/proc`와 `df`만 읽습니다. | macOS·BSD 지원 | 중간, [monitor.rs](../crates/topos-protocols/src/monitor.rs) |
+| M3 | 막대와 숫자로만 보여 주고, 75%와 90%에서 색과 글을 바꿉니다. 네트워크로 연결한 디스크는 뺍니다. | 좁은 패널에서 읽기 쉽습니다. | 시간에 따른 그래프, 알림 | 그래프는 중간, [status.rs](../crates/topos-ui-gpui/src/status.rs) |
+
+## 화면과 조작
+
+| 번호 | 정한 내용 | 이유 | 다른 선택지 | 수정 규모·위치 |
+|---|---|---|---|---|
+| U1 | 오른쪽에는 정보, 파일, 터널, 상태 중 하나만 보여 줍니다. 마지막에 연 패널과 너비는 저장합니다. | 화면을 넓게 씁니다. | 여러 패널을 위아래로 함께 표시 | 중간, [workspace.rs](../crates/topos-ui-gpui/src/workspace.rs) |
+| U2 | 탭과 분할 배치는 저장하지 않습니다. 앱을 다시 열면 시작 화면이 나옵니다. | 다시 열 때 모든 서버의 비밀번호를 물어야 합니다. | 배치와 세션 복원 | 큼, [workspace.rs](../crates/topos-ui-gpui/src/workspace.rs) |
+| U3 | 연결된 탭을 닫거나 연결·터널·전송이 남은 채 종료하면 확인합니다. 설정에서 끌 수 있습니다. | 실행 중인 작업이 끊기는 것을 막습니다. | 기본값을 끔으로 변경 | 작음, [store.rs](../crates/topos-ui-gpui/src/store.rs)의 `confirm_close` |
+| U4 | terminal에서는 Tab, Shift+Tab, Ctrl+C를 항상 서버로 보냅니다. 복사와 붙여넣기는 Ctrl+Shift+C와 Ctrl+Shift+V입니다. | 셸의 자동 완성과 중단이 우선입니다. | 글을 선택했을 때만 Ctrl+C로 복사 | 작음, [session_panel.rs](../crates/topos-ui-gpui/src/session_panel.rs), [workspace.rs](../crates/topos-ui-gpui/src/workspace.rs) |
+| U5 | terminal의 이전 출력은 최대 10,000줄입니다. | 메모리 사용을 제한합니다. | 줄 수 변경 | 작음, [topos-terminal](../crates/topos-terminal/src/lib.rs)의 `HISTORY_LINES` |
+
+## 앱 전체
+
+| 번호 | 정한 내용 | 이유 | 다른 선택지 | 수정 규모·위치 |
+|---|---|---|---|---|
+| A1 | 이전 앱을 남겨 두고, 태그 릴리즈는 아직 이전 앱을 배포합니다. | 실제 키보드와 Windows RDP 서버에서 새 앱을 확인한 뒤 바꾸는 편이 안전합니다. | 지금 새 앱으로 바꾸고 이전 앱 삭제 | 중간, [release.yml](../.github/workflows/release.yml) |
+| A2 | 설정과 세션 파일은 실행 파일 옆에 둡니다. | 폴더째 옮겨 쓸 수 있습니다. | `%APPDATA%`에 저장 | 작음, [files.rs](../crates/topos-core/src/files.rs)의 `data_dir` |
+| A3 | SSH 개인키·agent 인증, 경유 서버(gateway), X11은 이번 범위에 넣지 않았습니다. | 선택하신 화면 구성에 없던 기능입니다. 다음 순서로는 개인키 인증을 추천합니다. | 순서 변경 | 큼, [개발 우선순위](development-plan.md#개발-우선순위)의 K09·K12·K21 |

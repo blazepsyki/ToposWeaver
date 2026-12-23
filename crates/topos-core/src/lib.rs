@@ -12,3 +12,4 @@ pub mod moba_import;
 pub mod profile;
 pub mod session;
 pub mod settings;
+pub mod tunnel;

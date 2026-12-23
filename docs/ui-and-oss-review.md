@@ -48,11 +48,11 @@
 | 세션 목록 | 프로토콜 색 아이콘, 이름과 주소 두 줄, 태그입니다. | Termalith |
 | 세션 편집 | 위쪽 프로토콜 탭과 고급 설정 탭이며, 저장과 저장 후 접속을 나눕니다. | MyXterm |
 | 동시 입력 | 붉은 띠, 대상 표시, Esc로 중지입니다. | MobaRust |
-| 파일 | 터미널 옆 원격 파일 패널과 두 칸 전송 탭입니다. 아직 만들지 않았습니다. | MyXterm |
-| RDP·VNC 도구 | 위쪽 고정 띠입니다. 파일 보내기는 아직 만들지 않았습니다. | MyXterm |
+| 파일 | 터미널 옆 원격 파일 패널과 두 칸 전송 탭입니다. | MyXterm |
+| RDP·VNC 도구 | 위쪽 고정 띠이며 파일 보내기를 포함합니다. | MyXterm |
 | 설정 | 왼쪽 분류, 검색, 미리보기입니다. | Termalith |
 | 색 | 검정과 파랑이며 밝은 테마를 포함합니다. | MyXterm |
-| 추가 | 빠른 실행, MobaXterm 가져오기, 닫기 확인, 전체 보기, 배경 이미지입니다. 터널 관리와 서버 상태 감시는 아직 만들지 않았습니다. | Submarine, RustConn(배치만), OxideTerm(배치만) |
+| 추가 | 빠른 실행, MobaXterm 가져오기, 닫기 확인, 전체 보기, 배경 이미지, 터널 관리, 서버 상태 감시입니다. | Submarine, RustConn(배치만), OxideTerm(배치만) |
 
 화면 코드는 모두 새로 작성했습니다. GPL 프로젝트인 OxideTerm과 RustConn에서는 코드·아이콘·그림을 가져오지 않았습니다. 기본 테마의 색은 MyXterm, MobaXterm 북마크 필드의 의미는 MobaRust(둘 다 Apache-2.0)를 참고했습니다. 아이콘은 GPUI Kit에 포함된 Lucide(ISC)입니다. 구현 결과는 [개발 계획](development-plan.md#gpui-화면-구현-기록)에 있습니다.
 
@@ -330,7 +330,7 @@ UI 없이 프로토콜만 처리한 결과는 다음과 같습니다.
 ### 아직 결정하지 않은 사항
 
 - 4K RDP 성능 개선 방식(RemoteFX 병렬 디코딩 또는 H.264)
-- SSH·SFTP를 MyXterm과 Termalith 중 어느 쪽에서 이식할지
+- (정함) SSH·SFTP는 다른 프로젝트에서 옮기지 않고 `russh`와 `russh-sftp`로 새로 작성했습니다.
 - VNC에서 `vnc-rs`를 유지할지 DeskVNC의 `vnc-core`로 교체할지
 - X 서버로 yserver를 동봉할지, VcXsrv를 사용할지, 사용자가 설치한 서버만 사용할지
 - H.264 디코더의 라이선스·특허와 배포 방식

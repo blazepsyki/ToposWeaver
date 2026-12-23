@@ -25,12 +25,15 @@ ironrdp-tokio = { version = "0.14.0", features = ["reqwest"] }
 nectar = "0.4.0"
 portable-pty = "0.9.0"
 russh = "0.66.2"
+russh-sftp = { version = "4.0.0", features = ["raw-string"] }
+sha2 = "0.11.0"
 tokio-serial = "5.5.0"
 tokio-util = { version = "0.7.19", features = ["codec"] }
 vnc-rs = "0.6.1"
+x509-cert = "0.3.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_TextServices"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_TextServices"] }
 
 [dev-dependencies]
 topos-terminal.workspace = true

@@ -8,20 +8,22 @@ use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_component::notification::Notification;
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use topos_core::connection::RemoteMouseButton;
-use topos_core::profile::Protocol;
+use topos_core::profile::{Protocol, Target};
 use topos_core::session::Screen;
+use topos_protocols::clipboard;
 use topos_terminal::input::{Key, Modifiers as TermModifiers, MouseAction, MouseButton as TermButton};
 
 use crate::live::{Link, Live};
 use crate::paint::{self, Metrics};
 use crate::remote::Fit;
 use crate::store::{Store, store};
-use crate::{keyhook, theme, workspace};
+use crate::{files_tab, keyhook, theme, workspace};
 
-actions!(terminal, [Copy, Paste]);
+actions!(terminal, [Copy, Paste, Tab, BackTab, Interrupt]);
 
 const SCROLLBAR: Pixels = px(10.);
 
@@ -49,7 +51,7 @@ impl Drop for SessionPanel {
     }
 }
 
-fn hwnd(window: &Window) -> isize {
+pub fn hwnd(window: &Window) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
@@ -68,7 +70,6 @@ fn terminal_key(event: &KeyDownEvent) -> Option<Key> {
     Some(match stroke.key.as_str() {
         "enter" => Key::Enter,
         "backspace" => Key::Backspace,
-        "tab" => Key::Tab,
         "escape" => Key::Escape,
         "up" => Key::Up,
         "down" => Key::Down,
@@ -103,9 +104,6 @@ impl SessionPanel {
             cx.observe_global::<Store>(|_, cx| cx.notify()),
             cx.on_focus(&focus, window, |this, _, cx| {
                 this.live.update(cx, |live, _| live.session.set_focus(true));
-                if store(cx).active != Some(this.id) {
-                    cx.global_mut::<Store>().active = Some(this.id);
-                }
                 cx.notify();
             }),
             cx.on_blur(&focus, window, |this, window, cx| {
@@ -182,6 +180,14 @@ impl SessionPanel {
             let mods = modifiers(event.keystroke.modifiers);
             self.type_into(cx, |live| live.session.key(&key, mods));
             cx.stop_propagation();
+        }
+    }
+
+    /// 라이브러리가 Tab을 포커스 이동에, Ctrl+C를 복사에 쓰므로 따로 받아 터미널에 보냅니다. 원격
+    /// 화면의 키는 키보드 훅이 이미 보냈으므로 여기서는 라이브러리로 넘어가지 않게만 합니다.
+    fn send_key(&mut self, key: Key, mods: TermModifiers, cx: &mut Context<Self>) {
+        if self.live.read(cx).is_terminal() {
+            self.type_into(cx, |live| live.session.key(&key, mods));
         }
     }
 
@@ -333,9 +339,14 @@ impl SessionPanel {
         self.hwnd = hwnd(window);
         let focused = self.focus.is_focused(window);
         let is_terminal = self.live.read(cx).is_terminal();
-        // GPUI의 포커스 이벤트는 창이 활성일 때만 오므로, 그릴 때의 상태로 키를 받을 세션을 정합니다.
+        // GPUI의 포커스 이벤트는 창이 활성일 때만 오므로, 그릴 때의 상태로 지금 쓰는 세션과 키를 받을
+        // 세션을 정합니다.
+        if focused && store(cx).active != Some(self.id) {
+            let id = self.id;
+            cx.defer(move |cx| cx.global_mut::<Store>().active = Some(id));
+        }
         if focused && !is_terminal && self.live.read(cx).is_connected() {
-            keyhook::set_target(self.hwnd, self.id, &self.live.read(cx).keys);
+            keyhook::set_target(self.hwnd, self.id, &self.focus, &self.live.read(cx).keys);
         } else {
             keyhook::clear_target(self.hwnd, self.id);
         }
@@ -398,6 +409,7 @@ impl SessionPanel {
 
     /// RDP와 VNC 화면 위에 고정된 도구 띠입니다.
     fn remote_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let send = self.send_button(cx);
         let live = self.live.read(cx);
         let protocol = live.protocol();
         let connected = live.is_connected();
@@ -425,6 +437,7 @@ impl SessionPanel {
                     }),
                 ))
             })
+            .children(send)
             .child(self.window_button().label(if self.detached { "탭으로 되돌리기" } else { "별도 창" }))
             .map(|bar| {
                 if live.is_open() {
@@ -442,6 +455,74 @@ impl SessionPanel {
                     )
                 }
             })
+    }
+
+    /// RDP는 클립보드로, 화면만 다루는 VNC는 같은 주소의 SSH로 파일을 보냅니다.
+    fn send_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let live = self.live.read(cx);
+        let button = Button::new("send").small().ghost().icon(IconName::Upload);
+        match &live.target {
+            Target::Rdp { .. } if live.is_connected() => Some(
+                button
+                    .label("파일 보내기")
+                    .tooltip("고른 파일을 원격 클립보드에 넣습니다. 탐색기에서 끌어다 놓아도 됩니다.")
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        let chosen = cx.prompt_for_paths(PathPromptOptions {
+                            files: true,
+                            directories: false,
+                            multiple: true,
+                            prompt: Some("보낼 파일 선택".into()),
+                        });
+                        cx.spawn_in(window, async move |this, cx| {
+                            if let Ok(Ok(Some(paths))) = chosen.await {
+                                let _ = this.update_in(cx, |this, window, cx| this.send_files(&paths, window, cx));
+                            }
+                        })
+                        .detach();
+                    })),
+            ),
+            Target::Vnc { host, .. } => {
+                let host = host.clone();
+                Some(
+                    button
+                        .label("파일 보내기(SSH)")
+                        .tooltip("VNC에는 파일을 보내는 표준 방법이 없어 같은 주소에 SSH로 접속해 전송 탭을 엽니다.")
+                        .on_click(move |_, window, cx| files_tab::open_for_host(&host, window, cx)),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// 파일을 클립보드에 넣어 원격에서 붙여넣게 합니다.
+    fn send_files(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(e) = clipboard::copy_files(paths, self.hwnd) {
+            return window.push_notification(Notification::error(e).title("파일을 보내지 못했습니다"), cx);
+        }
+        let id = self.id;
+        window.focus(&self.focus, cx);
+        cx.spawn_in(window, async move |_, cx| {
+            // Windows가 클립보드 변경을 알리고, 그 내용이 서버로 갈 때까지 기다립니다.
+            let mut count = 0;
+            for _ in 0..20 {
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                count = clipboard::offered_files(id);
+                if count > 0 {
+                    break;
+                }
+            }
+            let _ = cx.update(|window, cx| {
+                let note = if count > 0 {
+                    Notification::success("원격에서 받을 폴더를 열고 Ctrl+V로 붙여넣으십시오.")
+                        .title(format!("파일 {count}개를 원격 클립보드에 넣었습니다"))
+                } else {
+                    Notification::warning("서버 설정에서 클립보드와 드라이브 공유가 막혀 있을 수 있습니다.")
+                        .title("이 서버는 파일 붙여넣기를 받지 않습니다")
+                };
+                window.push_notification(note, cx);
+            });
+        })
+        .detach();
     }
 
     fn window_button(&self) -> Button {
@@ -692,6 +773,7 @@ impl Render for SessionPanel {
         let wants_mouse = self.live.read(cx).session.terminal().is_some_and(|t| t.wants_mouse());
         let selected = self.live.read(cx).session.terminal().is_some_and(|t| t.selected_text().is_some());
         let focused = self.focus.is_focused(window);
+        let is_rdp = self.live.read(cx).protocol() == Protocol::Rdp && self.live.read(cx).is_connected();
         let on = |down: bool, button: MouseButton| (down, button);
         let release = |(_, button): (bool, MouseButton)| {
             cx.listener(move |this: &mut Self, e: &MouseUpEvent, _, cx| {
@@ -720,6 +802,11 @@ impl Render for SessionPanel {
             )
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
+            .when(is_rdp, |s| {
+                s.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                    this.send_files(paths.paths(), window, cx);
+                }))
+            })
             .child(
                 canvas(
                     |_, _, _| (),
@@ -751,6 +838,13 @@ impl Render for SessionPanel {
             .key_context("Session")
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(|this, _: &Tab, _, cx| this.send_key(Key::Tab, TermModifiers::default(), cx)))
+            .on_action(cx.listener(|this, _: &BackTab, _, cx| {
+                this.send_key(Key::Tab, TermModifiers { shift: true, ..Default::default() }, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Interrupt, _, cx| {
+                this.send_key(Key::Char { key: 'c', text: None }, TermModifiers { ctrl: true, ..Default::default() }, cx)
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .bg(if is_terminal { cx.theme().background } else { black() })
             .border_1()

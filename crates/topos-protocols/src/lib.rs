@@ -4,13 +4,19 @@
 
 pub mod clipboard;
 pub mod local;
+pub mod monitor;
 pub mod rdp;
 pub mod serial;
+pub mod sftp;
 pub mod ssh;
 pub mod telnet;
+pub mod trust;
+pub mod tunnel;
 pub mod vnc;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod service_live_tests;
 #[cfg(test)]
 mod terminal_live_tests;
 
@@ -20,6 +26,14 @@ use futures::stream::BoxStream;
 use topos_core::connection::{ConnectRequest, ConnectionEvent};
 use topos_core::settings::SettingsData;
 
+/// 연결하는 동안 화면과 주고받을 것입니다. 기본값은 묻지도 알리지도 않습니다.
+#[derive(Clone, Default)]
+pub struct Hooks {
+    pub trust: trust::Trust,
+    /// SSH에 로그인하면 파일과 상태 감시가 함께 쓸 연결을 보냅니다.
+    pub ssh: Option<tokio::sync::mpsc::UnboundedSender<ssh::Client>>,
+}
+
 /// 연결을 시작합니다. 반환한 stream을 읽는 동안 연결이 유지됩니다.
 ///
 /// RDP는 이 함수 안에서 Windows 클립보드 창을 만들므로 화면 스레드에서 호출해야 합니다.
@@ -28,15 +42,14 @@ pub fn connect(
     session_id: u64,
     request: ConnectRequest,
     settings: &SettingsData,
+    hooks: Hooks,
 ) -> BoxStream<'static, ConnectionEvent> {
     match request {
         ConnectRequest::Ssh { host, port, user, password } => ssh::connect_and_subscribe(
-            host,
-            port,
-            user,
-            password,
-            settings.ssh_keepalive.parse().unwrap_or(0),
+            ssh::Login { host, port, user, password, keepalive: settings.ssh_keepalive.parse().unwrap_or(0) },
             settings.ssh_terminal_type.clone(),
+            hooks.trust,
+            hooks.ssh,
         ),
         ConnectRequest::Telnet { host, port } => telnet::connect_and_subscribe(host, port),
         ConnectRequest::Serial { port_name, baud } => serial::connect_and_subscribe(
@@ -64,6 +77,7 @@ pub fn connect(
                 settings.rdp_color_depth.parse().unwrap_or(32),
                 settings.rdp_font_smoothing,
                 settings.rdp_desktop_composition,
+                hooks.trust,
             )
         }
         ConnectRequest::Vnc { host, port, password } => vnc::connect_and_subscribe(

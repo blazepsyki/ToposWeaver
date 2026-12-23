@@ -5,20 +5,33 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
-use gpui::{AnyWindowHandle, App, BorrowAppContext as _, Entity, Global, WeakEntity};
+use gpui::{AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Entity, Global, WeakEntity};
 use serde::{Deserialize, Serialize};
 use topos_core::files;
 use topos_core::profile::ProfileStore;
 use topos_core::settings::{self, SettingsData};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use topos_protocols::trust::{Question, Trust};
 
 use crate::live::Live;
 use crate::theme;
+use crate::transfer::Transfers;
+use crate::tunnels::Tunnels;
 use crate::workspace::Workspace;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LeftPanel {
     Sessions,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RightPanel {
+    Info,
+    Files,
+    Tunnels,
+    Status,
 }
 
 /// 화면 설정입니다. 연결 설정([`SettingsData`])과 따로 저장합니다.
@@ -32,7 +45,7 @@ pub struct Prefs {
     pub background_strength: u8,
     pub confirm_close: bool,
     pub left_panel: Option<LeftPanel>,
-    pub right_panel: bool,
+    pub right_side: Option<RightPanel>,
     pub left_width: f32,
     pub right_width: f32,
 }
@@ -46,9 +59,9 @@ impl Default for Prefs {
             background_strength: 20,
             confirm_close: true,
             left_panel: Some(LeftPanel::Sessions),
-            right_panel: false,
+            right_side: None,
             left_width: 260.,
-            right_width: 260.,
+            right_width: 300.,
         }
     }
 }
@@ -64,6 +77,11 @@ pub struct Store {
     pub settings: SettingsData,
     pub prefs: Prefs,
     pub profiles: ProfileStore,
+    pub tunnels: Entity<Tunnels>,
+    pub transfers: Entity<Transfers>,
+    pub trust: Trust,
+    /// 서버를 믿을지 묻는 요청입니다. 주 창이 가져가 처리합니다.
+    pub questions: Option<UnboundedReceiver<Question>>,
     /// 열린 세션을 연 순서대로 둡니다.
     pub lives: Vec<(u64, Entity<Live>)>,
     pub next_id: u64,
@@ -80,7 +98,8 @@ pub struct Store {
 impl Global for Store {}
 
 impl Store {
-    pub fn load(rt: tokio::runtime::Runtime, background: bool) -> Self {
+    pub fn load(rt: tokio::runtime::Runtime, background: bool, cx: &mut App) -> Self {
+        let (ask, questions) = unbounded_channel();
         Self {
             rt,
             settings: settings::load_settings(),
@@ -89,6 +108,10 @@ impl Store {
                 Prefs::default()
             }),
             profiles: ProfileStore::load(ProfileStore::default_path()),
+            tunnels: cx.new(|_| Tunnels::new()),
+            transfers: cx.new(|_| Transfers::default()),
+            trust: Trust::new(Some(ask)),
+            questions: Some(questions),
             lives: Vec::new(),
             next_id: 1,
             active: None,

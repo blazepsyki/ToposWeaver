@@ -11,11 +11,14 @@ use tokio::sync::mpsc::UnboundedSender;
 use topos_core::connection::{ConnectionEvent, ConnectionInput, RemoteInput, RemoteMouseButton};
 use topos_core::display::FrameUpdate;
 
-fn env(name: &str, default: &str) -> String {
+use crate::ssh::Login;
+use crate::trust::Trust;
+
+pub(crate) fn env(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_owned())
 }
 
-fn port(name: &str, default: &str) -> u16 {
+pub(crate) fn port(name: &str, default: &str) -> u16 {
     env(name, default).parse().unwrap()
 }
 
@@ -106,15 +109,24 @@ impl Client {
     }
 }
 
+pub(crate) fn login(user: &str, password: &str) -> Login {
+    Login {
+        host: env("TOPOS_TEST_HOST", "127.0.0.1"),
+        port: port("TOPOS_TEST_SSH_PORT", "33822"),
+        user: user.to_owned(),
+        password: password.to_owned(),
+        keepalive: 30,
+    }
+}
+
+/// 묻지 않고 허용하며 사용자의 자료 폴더에 아무것도 남기지 않습니다.
+pub(crate) fn trust() -> Trust {
+    Trust::with_file(std::env::temp_dir().join("topos-live-tests-no-such-file.json"), None)
+}
+
 fn ssh(user: &str, password: &str) -> Client {
-    let events = super::ssh::connect_and_subscribe(
-        env("TOPOS_TEST_HOST", "127.0.0.1"),
-        port("TOPOS_TEST_SSH_PORT", "33822"),
-        user.to_owned(),
-        password.to_owned(),
-        30,
-        "xterm-256color".to_owned(),
-    );
+    let events =
+        super::ssh::connect_and_subscribe(login(user, password), "xterm-256color".to_owned(), trust(), None);
     Client::new(events, 0, 0)
 }
 
@@ -156,7 +168,7 @@ async fn ssh_wrong_password_is_rejected() {
     let mut c = ssh(&env("TOPOS_TEST_USER", "tester"), "wrong-password");
     c.run_until(WAIT, |_| false).await;
     assert!(c.input.is_none());
-    assert_eq!(c.ended.as_deref(), Some("Auth failed"));
+    assert_eq!(c.ended.as_deref(), Some("사용자 이름이나 비밀번호가 맞지 않습니다."));
 }
 
 fn rdp(port: u16, w: u16, h: u16) -> Client {
@@ -174,6 +186,7 @@ fn rdp(port: u16, w: u16, h: u16) -> Client {
         32,
         true,
         false,
+        trust(),
     );
     Client::new(events, w.into(), h.into())
 }
@@ -251,7 +264,7 @@ async fn nla_login_and_wrong_password() {
         let host = env("TOPOS_TEST_HOST", "127.0.0.1");
         let port = port("TOPOS_TEST_NLA_PORT", "33990");
         let events = super::rdp::connect_and_subscribe(
-            host, port, user.clone(), password, 1280, 720, None, None, true, false, 32, true, false,
+            host, port, user.clone(), password, 1280, 720, None, None, true, false, 32, true, false, trust(),
         );
         Client::new(events, 1280, 720)
     };

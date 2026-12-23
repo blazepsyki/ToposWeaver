@@ -15,14 +15,18 @@ use gpui_kit_assets::IconName;
 use topos_core::profile::{Profile, Target};
 use topos_core::settings::SettingsData;
 
+use crate::files::Files;
 use crate::home::Home;
 use crate::info::Info;
 use crate::live::{self, Live, Open};
-use crate::session_panel::{Copy, Paste, SessionPanel};
+use crate::pane::SwitchPane;
+use crate::session_panel::{BackTab, Copy, Interrupt, Paste, SessionPanel, Tab, hwnd};
 use crate::settings_view::SettingsView;
 use crate::sidebar::Sidebar;
-use crate::store::{LeftPanel, Store, change_prefs, store};
-use crate::{dialogs, editor, paint, quick_open, theme};
+use crate::status::Status;
+use crate::store::{LeftPanel, RightPanel, Store, change_prefs, store};
+use crate::tunnels::TunnelsPanel;
+use crate::{dialogs, editor, keyhook, paint, quick_open, theme};
 
 actions!(
     workspace,
@@ -43,6 +47,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-c", Copy, Some("Session")),
         KeyBinding::new("ctrl-shift-v", Paste, Some("Session")),
         KeyBinding::new("shift-insert", Paste, Some("Session")),
+        KeyBinding::new("ctrl-c", Interrupt, Some("Session")),
+        KeyBinding::new("tab", Tab, Some("Session")),
+        KeyBinding::new("shift-tab", BackTab, Some("Session")),
+        KeyBinding::new("tab", SwitchPane, Some("Files")),
     ]);
 }
 
@@ -59,6 +67,10 @@ pub struct Workspace {
     _skin: Rc<DockSkin>,
     sidebar: Entity<Sidebar>,
     info: Entity<Info>,
+    files: Entity<Files>,
+    tunnels: Entity<TunnelsPanel>,
+    status: Entity<Status>,
+    _questions: Task<()>,
     focus: FocusHandle,
     overview: bool,
     _tick: Task<()>,
@@ -91,7 +103,9 @@ pub fn open_named(name: String, target: Target, window: &mut Window, cx: &mut Ap
 
 fn start(open: Open, window: &mut Window, cx: &mut App) {
     if open.target.needs_login() {
-        dialogs::login(open, window, cx);
+        dialogs::login(open.target.clone(), window, cx, move |target, password, cx| {
+            launch(Open { target, password, ..open }, cx);
+        });
     } else {
         cx.defer(move |cx| launch(open, cx));
     }
@@ -259,7 +273,9 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
                 let refresh = |this: &mut Self, cx: &mut Context<Self>| {
+                    // 연결 시간과 터널의 연결 수가 바뀝니다.
                     this.info.update(cx, |_, cx| cx.notify());
+                    this.tunnels.update(cx, |_, cx| cx.notify());
                     if this.overview {
                         cx.notify();
                     }
@@ -270,11 +286,21 @@ impl Workspace {
             }
         });
         cx.observe_global::<Store>(|_, cx| cx.notify()).detach();
+        let mut questions = cx.global_mut::<Store>().questions.take();
+        let questions = cx.spawn_in(window, async move |_, cx| {
+            while let Some(question) = async { questions.as_mut()?.recv().await }.await {
+                let _ = cx.update(|window, cx| dialogs::trust(question, window, cx));
+            }
+        });
         let this = Self {
             dock,
             _skin: skin,
             sidebar: cx.new(|cx| Sidebar::new(window, cx)),
             info: cx.new(Info::new),
+            files: cx.new(|cx| Files::new(window, cx)),
+            tunnels: cx.new(TunnelsPanel::new),
+            status: cx.new(Status::new),
+            _questions: questions,
             focus: cx.focus_handle(),
             overview: false,
             _tick: tick,
@@ -354,6 +380,18 @@ impl Workspace {
     ) {
         let found = self.panels(cx).into_iter().find_map(|p| p.view().downcast::<P>().ok());
         let panel = found.unwrap_or_else(|| cx.new(|cx| create(window, cx)));
+        self.put(panel, window, cx);
+    }
+
+    /// 새 탭을 추가하고 앞으로 가져옵니다.
+    pub fn add_view<P: Panel>(&mut self, panel: Entity<P>, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_overview(false, window, cx);
+        let focus = panel.read(cx).focus_handle(cx);
+        self.put(panel, window, cx);
+        window.focus(&focus, cx);
+    }
+
+    fn put<P: Panel>(&self, panel: Entity<P>, window: &mut Window, cx: &mut Context<Self>) {
         self.dock.update(cx, |dock, cx| {
             let id: PanelId = panel.entity_id().into();
             dock.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx);
@@ -361,7 +399,7 @@ impl Workspace {
         });
     }
 
-    fn close_view<P: Panel>(&mut self, panel: Entity<P>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_view<P: Panel>(&mut self, panel: Entity<P>, window: &mut Window, cx: &mut Context<Self>) {
         self.dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
         self.keep_home(window, cx);
     }
@@ -509,14 +547,20 @@ impl Workspace {
             use gpui_component::Disableable as _;
             strip_button(name, icon, tip, Placement::Left).disabled(!enabled)
         };
+        let shown = store(cx).prefs.right_side;
+        let panel = |name, icon, tip, panel: RightPanel| {
+            tool(name, icon, tip, true).selected(shown == Some(panel)).on_click(move |_, window, cx| {
+                let result = change_prefs(cx, |p| p.right_side = (p.right_side != Some(panel)).then_some(panel));
+                dialogs::report(result, window, cx);
+            })
+        };
         strip(cx)
             .border_l_1()
-            .child(tool("info", IconName::Info, "세션 정보", true).selected(store(cx).prefs.right_panel).on_click(
-                |_, window, cx| {
-                    let result = change_prefs(cx, |p| p.right_panel = !p.right_panel);
-                    dialogs::report(result, window, cx);
-                },
-            ))
+            .child(panel("info", IconName::Info, "세션 정보", RightPanel::Info))
+            .child(panel("files", IconName::FolderOpen, "원격 파일", RightPanel::Files))
+            .child(panel("tunnels", IconName::Waypoints, "SSH 터널", RightPanel::Tunnels))
+            .child(panel("status", IconName::Activity, "서버 상태", RightPanel::Status))
+            .child(div().w_5().h_px().my_1().bg(cx.theme().border))
             .child(tool("right", IconName::Columns2, "현재 탭을 오른쪽에 나란히 (Ctrl+Shift+E)", split).on_click(
                 cx.listener(|this, _, window, cx| this.split(Placement::Right, window, cx)),
             ))
@@ -630,8 +674,14 @@ pub fn toggle_broadcast(cx: &mut App) {
 
 /// 연결 중인 세션이 있으면 확인을 받고 앱을 끝냅니다.
 fn confirm_quit(window: &mut Window, cx: &mut App) -> bool {
-    let open = store(cx).lives.iter().filter(|(_, live)| live.read(cx).is_open()).count();
-    if open == 0 || !store(cx).prefs.confirm_close {
+    let counts = [
+        ("연결", store(cx).lives.iter().filter(|(_, live)| live.read(cx).is_open()).count()),
+        ("터널", store(cx).tunnels.read(cx).open_count()),
+        ("파일 전송", store(cx).transfers.read(cx).running()),
+    ];
+    let open: Vec<_> = counts.iter().filter(|(_, n)| *n > 0).map(|(name, n)| format!("{name} {n}개")).collect();
+    let open = open.join(", ");
+    if open.is_empty() || !store(cx).prefs.confirm_close {
         cx.quit();
         return true;
     }
@@ -639,7 +689,7 @@ fn confirm_quit(window: &mut Window, cx: &mut App) -> bool {
         window.open_alert_dialog(cx, move |alert, _, _| {
             alert
                 .confirm()
-                .title(format!("연결 {open}개를 끊고 종료하겠습니까?"))
+                .title(format!("{open}를 끊고 종료하겠습니까?"))
                 .description("실행 중인 프로그램이 종료될 수 있습니다.")
                 .ok_text("종료")
                 .cancel_text("취소")
@@ -702,9 +752,16 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        keyhook::drop_unfocused(hwnd(window), window);
         let prefs = &store(cx).prefs;
-        let (left, right) = (prefs.left_panel.is_some(), prefs.right_panel);
+        let left = prefs.left_panel.is_some();
+        let right: Option<AnyView> = prefs.right_side.map(|panel| match panel {
+            RightPanel::Info => self.info.clone().into(),
+            RightPanel::Files => self.files.clone().into(),
+            RightPanel::Tunnels => self.tunnels.clone().into(),
+            RightPanel::Status => self.status.clone().into(),
+        });
         let center = if self.overview { self.overview(cx).into_any_element() } else { self.dock.clone().into_any_element() };
         v_flex()
             .size_full()
@@ -768,7 +825,7 @@ impl Render for Workspace {
                     .child(self.left_strip(cx))
                     .when(left, |row| row.child(self.side(Side::Left, self.sidebar.clone().into(), cx)))
                     .child(div().flex_1().min_w_0().h_full().child(center))
-                    .when(right, |row| row.child(self.side(Side::Right, self.info.clone().into(), cx)))
+                    .when_some(right, |row, panel| row.child(self.side(Side::Right, panel, cx)))
                     .child(self.right_strip(cx)),
             )
     }

@@ -52,7 +52,7 @@ wsl --unregister topos-rdp-test   # 시험이 끝난 뒤 배포판 삭제
 pwsh -File live-tests.ps1 -Bin ..\gpui-shell\target\release
 ```
 
-SSH 대량 출력·붙여넣기·로그인 실패, RDP·VNC의 화면과 입력, RDP 반복 접속, NLA 로그인과 실패를 확인합니다. SSH의 vim·less·top·tmux와 로컬 PowerShell 7·CMD의 한글 편집도 확인합니다. 소리, 클립보드, Windows RDP 서버는 확인하지 않습니다. 시험 코드는 [live_tests.rs](../crates/topos-protocols/src/live_tests.rs)와 [terminal_live_tests.rs](../crates/topos-protocols/src/terminal_live_tests.rs)에 있습니다.
+SSH 대량 출력·붙여넣기·로그인 실패, RDP·VNC의 화면과 입력, RDP 반복 접속, NLA 로그인과 실패를 확인합니다. SSH의 vim·less·top·tmux와 로컬 PowerShell 7·CMD의 한글 편집도 확인합니다. 파일 전송, 세 종류의 터널, 서버 상태 읽기, 처음 보는 서버 키 확인도 포함합니다. 소리, 클립보드, Windows RDP 서버는 확인하지 않습니다. 시험 코드는 [live_tests.rs](../crates/topos-protocols/src/live_tests.rs), [terminal_live_tests.rs](../crates/topos-protocols/src/terminal_live_tests.rs), [service_live_tests.rs](../crates/topos-protocols/src/service_live_tests.rs)에 있습니다.
 
 ### 다른 서버
 

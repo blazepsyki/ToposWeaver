@@ -418,7 +418,7 @@ fn start_connection(state: &mut State, request: ConnectRequest) -> Task<Message>
     let id = tab.id;
     let session = Session::new(id, &request, viewport);
     tab.kind = TabKind::Session { session, ui: TerminalUi::default() };
-    Task::run(topos_protocols::connect(id, request, &state.settings), move |event| {
+    Task::run(topos_protocols::connect(id, request, &state.settings, Default::default()), move |event| {
         Message::ConnectionMessage(id, event)
     })
 }

@@ -8,19 +8,26 @@
 
 mod dialogs;
 mod editor;
+mod files;
+mod files_tab;
 mod home;
 mod info;
 mod keyhook;
 mod live;
+mod local_files;
 mod options;
 mod paint;
+mod pane;
 mod quick_open;
 mod remote;
 mod session_panel;
 mod settings_view;
 mod sidebar;
+mod status;
 mod store;
 mod theme;
+mod transfer;
+mod tunnels;
 mod workspace;
 
 use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
@@ -61,7 +68,8 @@ fn main() -> anyhow::Result<()> {
         theme::init(cx);
         keyhook::install();
         workspace::bind_keys(cx);
-        cx.set_global(Store::load(rt, background));
+        let store = Store::load(rt, background, cx);
+        cx.set_global(store);
         apply_look(cx);
 
         let options = WindowOptions {

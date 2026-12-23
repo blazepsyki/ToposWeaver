@@ -6,8 +6,9 @@ use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
-use topos_core::profile::Protocol;
+use topos_core::profile::{Protocol, Target};
 use topos_core::session::Screen;
+use topos_protocols::trust::Kind;
 
 use crate::live::Link;
 use crate::session_panel::protocol_badge;
@@ -55,8 +56,16 @@ impl Render for Info {
             rows.push(("이전 출력", format!("{}줄", t.history_len())));
         }
         match protocol {
-            Protocol::Ssh => rows.push(("서버 키 확인", "아직 지원하지 않음".into())),
-            Protocol::Rdp => rows.push(("인증서 확인", "아직 지원하지 않음".into())),
+            Protocol::Ssh | Protocol::Rdp => {
+                if let Target::Ssh { host, port, .. } | Target::Rdp { host, port, .. } = &live.target {
+                    let (kind, label) =
+                        if protocol == Protocol::Ssh { (Kind::Ssh, "서버 키 지문") } else { (Kind::Rdp, "인증서 지문") };
+                    let saved = store(cx).trust.saved(kind, host, *port);
+                    // 저장한 것이 없는데 연결됐으면 known_hosts에 있던 키입니다.
+                    let text = saved.or_else(|| connected.then(|| ".ssh/known_hosts의 키와 같음".into()));
+                    rows.push((label, text.unwrap_or_else(|| "저장한 지문 없음".into())));
+                }
+            }
             Protocol::Telnet | Protocol::Vnc => rows.push(("암호화", "없음".into())),
             Protocol::Serial | Protocol::Local => {}
         }

@@ -19,9 +19,14 @@
 | [remote.rs](../crates/topos-ui-gpui/src/remote.rs), [keyhook.rs](../crates/topos-ui-gpui/src/keyhook.rs) | 원격 화면을 조각 이미지로 그리는 부분과 scancode를 읽는 Windows 메시지 훅입니다. |
 | [workspace.rs](../crates/topos-ui-gpui/src/workspace.rs) | 양쪽 아이콘 줄, 탭·분할, 별도 창, 전체 보기, 동시 입력, 닫기·종료 확인입니다. |
 | [home.rs](../crates/topos-ui-gpui/src/home.rs), [sidebar.rs](../crates/topos-ui-gpui/src/sidebar.rs), [info.rs](../crates/topos-ui-gpui/src/info.rs), [quick_open.rs](../crates/topos-ui-gpui/src/quick_open.rs) | 시작 화면, 세션 목록, 세션 정보, 빠른 실행입니다. |
-| [editor.rs](../crates/topos-ui-gpui/src/editor.rs), [options.rs](../crates/topos-ui-gpui/src/options.rs), [settings_view.rs](../crates/topos-ui-gpui/src/settings_view.rs), [dialogs.rs](../crates/topos-ui-gpui/src/dialogs.rs) | 세션 편집, 연결 설정 항목, 설정 탭, 로그인·가져오기·삭제 확인입니다. |
+| [pane.rs](../crates/topos-ui-gpui/src/pane.rs), [local_files.rs](../crates/topos-ui-gpui/src/local_files.rs) | 파일 목록 부품입니다. 이 컴퓨터와 서버의 폴더를 같은 화면과 단축키로 다룹니다. |
+| [files.rs](../crates/topos-ui-gpui/src/files.rs), [files_tab.rs](../crates/topos-ui-gpui/src/files_tab.rs), [transfer.rs](../crates/topos-ui-gpui/src/transfer.rs) | 원격 파일 패널, 두 칸 전송 탭, 전송 목록과 겹치는 이름 확인입니다. |
+| [tunnels.rs](../crates/topos-ui-gpui/src/tunnels.rs), [status.rs](../crates/topos-ui-gpui/src/status.rs) | 터널 관리 패널과 서버 상태 패널입니다. |
+| [editor.rs](../crates/topos-ui-gpui/src/editor.rs), [options.rs](../crates/topos-ui-gpui/src/options.rs), [settings_view.rs](../crates/topos-ui-gpui/src/settings_view.rs), [dialogs.rs](../crates/topos-ui-gpui/src/dialogs.rs) | 세션 편집, 연결 설정 항목, 설정 탭, 로그인·서버 신뢰·가져오기·삭제 확인입니다. |
 
 연결 stream은 tokio 작업에서 읽고, 크기를 제한한 채널로 화면 스레드에 넘깁니다. 화면 스레드는 6ms 단위로 처리하고 쉬므로 출력이 많아도 조작할 수 있습니다. 세션을 닫으면 연결에 Shutdown을 보냅니다.
+
+파일 패널과 상태 패널은 terminal이 연 SSH 연결에 channel을 추가해 사용합니다. 전송 탭과 터널은 각각 SSH 연결을 새로 엽니다.
 
 연결에 반영되지 않는 설정은 화면에 표시하지 않습니다. 설정 항목은 `options.rs`의 표 하나에서 정의하며 편집 창과 설정 탭이 함께 사용합니다.
 
@@ -70,12 +75,15 @@ flowchart LR
 | [settings.rs](../crates/topos-core/src/settings.rs) | `SettingsData`와 항목별 읽기·변경, JSON 저장·기본값 처리입니다. |
 | [profile.rs](../crates/topos-core/src/profile.rs), [files.rs](../crates/topos-core/src/files.rs) | 저장 세션과 주소 해석, JSON 파일 읽기·쓰기입니다. 임시 파일에 쓴 뒤 교체하며, 세션 파일을 읽지 못하면 덮어쓰지 않습니다. |
 | [moba_import.rs](../crates/topos-core/src/moba_import.rs) | MobaXterm 세션 파일을 저장 세션으로 바꿉니다. 비밀번호는 읽지 않습니다. |
+| [tunnel.rs](../crates/topos-core/src/tunnel.rs) | 저장한 터널과 입력 검사입니다. |
 | [local_shell.rs](../crates/topos-core/src/local_shell.rs) | COMSPEC·PATH에서 셸을 탐지하고 선택 목록을 구성합니다. |
 | [logging.rs](../crates/topos-core/src/logging.rs) | 로그 파일·콘솔 출력과 RDP 추적 설정입니다. |
 
 | `topos-protocols` | 역할 |
 |---|---|
-| [lib.rs](../crates/topos-protocols/src/lib.rs) | `connect`가 요청과 설정을 받아 프로토콜별 연결을 시작합니다. tokio runtime 안에서 호출해야 하며, RDP는 화면 스레드에서 호출해야 합니다. |
+| [lib.rs](../crates/topos-protocols/src/lib.rs) | `connect`가 요청과 설정, 서버 신뢰 확인(`Hooks`)을 받아 프로토콜별 연결을 시작합니다. tokio runtime 안에서 호출해야 하며, RDP는 화면 스레드에서 호출해야 합니다. |
+| [trust.rs](../crates/topos-protocols/src/trust.rs) | SSH 서버 키와 RDP 인증서의 지문을 저장한 값과 비교하고, 필요하면 화면에 묻습니다. |
+| [sftp.rs](../crates/topos-protocols/src/sftp.rs), [tunnel.rs](../crates/topos-protocols/src/tunnel.rs), [monitor.rs](../crates/topos-protocols/src/monitor.rs) | `ssh::Client` 위에서 동작하는 파일 전송, 터널, Linux 상태 읽기입니다. |
 | [ssh.rs](../crates/topos-protocols/src/ssh.rs), [telnet.rs](../crates/topos-protocols/src/telnet.rs), [serial.rs](../crates/topos-protocols/src/serial.rs), [rdp.rs](../crates/topos-protocols/src/rdp.rs), [vnc.rs](../crates/topos-protocols/src/vnc.rs) | 프로토콜별 연결입니다. |
 | [local.rs](../crates/topos-protocols/src/local.rs), [clipboard.rs](../crates/topos-protocols/src/clipboard.rs) | 로컬 PTY와 Windows RDP clipboard backend입니다. |
 
@@ -121,11 +129,11 @@ Renderer는 full 또는 dirty rectangle을 texture에 업로드하고 WGSL에서
 
 | 프로토콜 | 현재 구현 | 누락·검증 상태 |
 |---|---|---|
-| [SSH](../crates/topos-protocols/src/ssh.rs) | `russh` password 인증, PTY/shell, keepalive, window change입니다. | 서버 키 무조건 수락, 개인키·agent·MFA·파일 전송·forwarding 없음입니다. 채널이 닫히면 연결 종료로 처리합니다. |
+| [SSH](../crates/topos-protocols/src/ssh.rs) | `russh` password 인증, 서버 키 확인, PTY/shell, keepalive, window change입니다. `Client` 하나를 여러 channel이 함께 쓰며 SFTP·터널·상태 읽기가 이를 사용합니다. | 개인키·agent·MFA·gateway가 없습니다. 채널이 닫히면 연결 종료로 처리합니다. |
 | [Telnet](../crates/topos-protocols/src/telnet.rs) | `nectar` codec, TCP 송수신, IAC escape, NAWS 전송입니다. | 옵션 이벤트를 대부분 무시하고 echo·line ending 설정이 반영되지 않습니다. 평문 통신입니다. |
 | [Serial](../crates/topos-protocols/src/serial.rs) | 비동기 read/write split, data bits·stop bits·parity·hardware flow control입니다. | 실물 검증, 포트 탐색·break·신호 제어가 남아 있습니다. |
 | 로컬 PTY | 탐지한 CMD·PowerShell·Bash 실행, reader thread, 입력·resize입니다. | 셸 설정 적용·자식 종료 확인·EOF 전파가 부족하며 자체 Unix runtime은 없습니다. |
-| [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 공개키 추출 → connect_finalize → ActiveStage입니다. | TLS 신뢰, domain·오류 분류·취소·재접속·종료가 부족합니다. |
+| [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 인증서 지문 확인·공개키 추출 → connect_finalize → ActiveStage입니다. | domain·오류 분류·취소·재접속·종료가 부족합니다. |
 | [VNC](../crates/topos-protocols/src/vnc.rs) | TCP timeout, 인증, ZRLE·Tight·Raw·DesktopSizePseudo, 선택적 CopyRect·CursorPseudo, view-only·shared·재시도입니다. | JPEG·OS clipboard·SetDesktopSize와 서버별 검증이 남아 있습니다. |
 
 ### RDP 상세
@@ -134,7 +142,7 @@ Renderer는 full 또는 dirty rectangle을 texture에 업로드하고 WGSL에서
 - FastPath·slow-path bitmap fallback, RDP6 32bpp·RLE 16/24bpp·비압축 pixel 변환과 RemoteFX 경로가 있습니다. NSCodec은 현재 협상하지 않습니다.
 - GFX PDU는 ironrdp-egfx에서 가져옵니다. Drdynvc의 `GfxProcessor`에 ZGFX 처리·surface 생성/삭제/매핑·frame acknowledge와 Uncompressed WireToSurface1 경로가 있습니다. 다른 codec과 일부 명령은 처리하지 않습니다.
 - NLA 옵션을 `enable_credssp`에 전달합니다. domain과 Kerberos config는 `None`이며 TLS 신뢰는 별개입니다.
-- Windows `WinClipboard`와 `CliprdrClient`가 연결됩니다. **기존 기록:** Windows 텍스트 양방향 복사·붙여넣기를 확인했습니다. 업그레이드된 backend의 파일 메시지도 CLIPRDR에 전달하지만 파일·이미지의 실제 동작은 미검증입니다. Linux/macOS backend는 구현 대상입니다.
+- Windows `WinClipboard`와 `CliprdrClient`가 연결됩니다. **기존 기록:** Windows 텍스트 양방향 복사·붙여넣기를 확인했습니다. 파일 복사는 양방향으로 켰습니다. xrdp가 파일 목록을 받는 것까지 확인했으며, 시험한 Ubuntu의 xrdp가 파일 내용 읽기를 지원하지 않아 실제 붙여넣기는 확인하지 못했습니다. Linux/macOS backend는 구현 대상입니다.
 - rdpsnd와 native audio backend 코드가 있으나 실제 재생 테스트 완료 기록은 없습니다.
 - Unicode commit·scancode·mouse·수직/수평 휠·Ctrl+Alt+End alias가 있습니다. NumPad/Navigation 충돌 키 직전에 lock state를 sync합니다.
 - **기존 기록:** XRDP/LXQt desktop 전환에서 lock-state PDU가 관측되지 않아 선행 sync를 적용했습니다. 이를 모든 서버의 동작으로 확대 해석하지 않습니다.
@@ -162,8 +170,8 @@ Renderer는 full 또는 dirty rectangle을 texture에 업로드하고 WGSL에서
 
 | ID | 확인한 사실 | 영향·추론 |
 |---|---|---|
-| SEC-01 | `ssh.rs:18`의 check_server_key가 공개키를 사용하지 않고 Ok(true)를 반환합니다. | known_hosts·최초 신뢰·변경 키 차단이 필요합니다. 실제 공격은 재현하지 않았습니다. |
-| SEC-02 | `rdp.rs`의 connect가 사용하는 ironrdp-tls의 `upgrade`는 기본값이 모든 인증서를 받아들이는 것입니다. | NLA와 TLS 신뢰는 별개입니다. 정상 검증·사설 CA·pinning이 필요합니다. 0.3.2부터 검증 정책(`CertificateValidation::Strict`)과 실패 시 사용자에게 물을 수 있는 콜백이 있으므로 K03에서 사용합니다. |
+| SEC-01 | 해결했습니다. 수정 전에는 SSH 서버 키를 무조건 허용했습니다. 새 앱은 처음 보는 키를 묻고 바뀐 키를 경고합니다. | 이전 앱은 묻는 창이 없어 처음 보는 키를 허용하고, 저장한 지문이나 `known_hosts`와 다른 키만 거절합니다. |
+| SEC-02 | 해결했습니다. 수정 전에는 RDP의 모든 인증서를 허용했습니다. 지금은 비밀번호를 보내기 전에 인증서의 SHA-256 지문을 SEC-01과 같은 방식으로 확인합니다. | 발급 기관은 검사하지 않습니다. 이유와 다른 선택지는 [결정 사항](decisions.md#서버-신뢰와-비밀번호)에 있습니다. |
 | SEC-03 | 수정 전 VNC Text 본문이 Data → update info 로그 → 파일로 전달되었습니다. K02에서 해당 경로를 제거하고 byte 길이만 debug 로그에 남깁니다. | 본문·개행을 포함한 clipboard 입력의 진단 로그 제외 회귀가 통과했습니다. OS clipboard 연동은 아직 없습니다. |
 | TERM-01~04 | 아래 최초 분석에서 4건을 재현했습니다. K05에서 terminal을 교체한 뒤 네 건의 회귀 시험이 모두 통과합니다. | 확인한 프로그램은 [K05 기록](development-plan.md#k05-terminal-교체-기록)에 있습니다. |
 | LIFE-01 | `rdp.rs`의 handle_rdp_input에서 Shutdown은 Ok(())만 반환하고 worker 루프를 종료하지 않습니다. | 종료가 지연될 수 있습니다. 실제 누수는 미측정입니다. |
@@ -197,7 +205,7 @@ Windows PowerShell 5.1에서는 한글 명령을 history로 바꿀 때 글자가
 
 세션 ID 라우팅, 공통 입력·이벤트, RDP/VNC renderer, source_id/frame_seq, clipboard factory, 설정 roundtrip 테스트는 유지할 자산입니다.
 
-기존 drag 종료, cache 무효화, 초기 rect-only frame의 full-upload 승격은 관련 코드가 있습니다. 과거 “무제한 history”, “모든 버그 해결”, “실사용 완료” 표현은 현재 보장으로 사용하지 않습니다. 원본은 [버그 수정 기록](archived/2026-10-06/docs/kterm_bug_resolution_report.md)에 있습니다.
+기존 drag 종료, cache 무효화, 초기 rect-only frame의 full-upload 승격은 관련 코드가 있습니다. 과거 “무제한 history”, “모든 버그 해결”, “실사용 완료” 표현은 현재 보장으로 사용하지 않습니다. 원본은 [버그 수정 기록](archived/docs/kterm_bug_resolution_report.md)에 있습니다.
 
 ## 의존성과 라이선스
 
@@ -212,12 +220,19 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | Crate | 버전 | 메타데이터의 license |
 |---|---|---|
 | alacritty_terminal | 0.26.0 | Apache-2.0 |
+| anyhow | 1.0.104 | MIT OR Apache-2.0 |
 | bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT |
 | bytes | 1.12.1 | MIT |
 | chrono | 0.4.45 | MIT OR Apache-2.0 |
+| encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | env_logger | 0.11.11 | MIT OR Apache-2.0 |
 | futures | 0.3.34 | MIT OR Apache-2.0 |
+| gpui | 0.3.0 | Apache-2.0 |
+| gpui-component | 1.1.0 | Apache-2.0 |
+| gpui-kit-assets | 1.1.0 | Apache-2.0 |
+| gpui_platform | 0.3.0 | Apache-2.0 |
 | iced | 0.14.0 | MIT |
+| image | 0.25.10 | MIT OR Apache-2.0 |
 | ironrdp | 0.19.0 | MIT OR Apache-2.0 |
 | ironrdp-cliprdr | 0.10.0 | MIT OR Apache-2.0 |
 | ironrdp-cliprdr-native | 0.10.0 | MIT OR Apache-2.0 |
@@ -229,17 +244,21 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | ironrdp-rdpsnd-native | 0.10.0 | MIT OR Apache-2.0 |
 | ironrdp-tls | 0.3.2 | MIT OR Apache-2.0 |
 | ironrdp-tokio | 0.14.0 | MIT OR Apache-2.0 |
-| log | 0.4.34 | MIT OR Apache-2.0 |
+| log | 0.4.35 | MIT OR Apache-2.0 |
 | nectar | 0.4.0 | MIT OR Apache-2.0 |
 | portable-pty | 0.9.0 | MIT |
+| raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib |
 | russh | 0.66.2 | Apache-2.0 |
+| russh-sftp | 4.0.0 | Apache-2.0 |
 | serde | 1.0.229 | MIT OR Apache-2.0 |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 |
-| tokio | 1.53.2 | MIT |
+| sha2 | 0.11.0 | MIT OR Apache-2.0 |
+| tokio | 1.55.0 | MIT |
 | tokio-serial | 5.5.0 | MIT |
-| tokio-util | 0.7.19 | MIT |
+| tokio-util | 0.7.20 | MIT |
 | vnc-rs | 0.6.1 | MIT OR Apache-2.0 |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 |
+| x509-cert | 0.3.2 | Apache-2.0 OR MIT |
 
 역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 이동된 GFX PDU 타입을 사용하기 위해 추가했으며 OpenH264 feature는 켜지 않았습니다. picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 적용 예외는 [업그레이드 기록](development-plan.md#의존성-업그레이드-기록)에 있습니다.
 
@@ -255,7 +274,7 @@ MPL 코드를 변경하지 않고 직접 컴파일하여 외부 배포하는 경
 - MPL 원문: [LICENSE-MPL-2.0](license/LICENSE-MPL-2.0)입니다.
 - D2Coding: 2026-10-08에 공식 [1.4.0 릴리즈](https://github.com/naver/d2-coding-font/releases/tag/VER1.4.0)의 일반 Regular 파일로 갱신했습니다. `assets/fonts/D2Coding.ttf`로 포함하며 family는 기존과 같은 `D2Coding`입니다. [OFL 원문](../assets/fonts/OFL-1.1.txt)과 [출처·SHA-256·폰트 고지](../assets/fonts/D2Coding-LICENSE-NOTICE.txt)를 함께 배포합니다.
 - [deny.toml](../deny.toml)은 allowlist·exception을 선언합니다. 고지·source 제공 완료를 의미하지는 않습니다.
-- **업그레이드 검증:** `cargo deny check licenses`가 통과했습니다. allowlist의 OpenSSL이 현재 graph에 없어 license-not-encountered 경고가 있습니다. 최초 문서 통합의 offline 실패와 과거 unescaper 경고는 현재 결과와 구분합니다. 과거 기록은 [원본](archived/2026-10-06/THIRD_PARTY_LICENSES.md)에 보관합니다.
+- **업그레이드 검증:** `cargo deny check licenses`가 통과했습니다. allowlist의 OpenSSL이 현재 graph에 없어 license-not-encountered 경고가 있습니다. 최초 문서 통합의 offline 실패와 과거 unescaper 경고는 현재 결과와 구분합니다. 과거 기록은 [원본](archived/THIRD_PARTY_LICENSES.md)에 보관합니다.
 
 ## 근거와 갱신 원칙
 

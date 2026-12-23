@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! 파일 전송, 터널, 상태 감시, 서버 키 확인을 실제 SSH 서버에서 시험합니다.
+//! 실행 방법은 live_tests.rs와 같습니다.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::Duration;
+
+use futures::StreamExt;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use topos_core::connection::{ConnectionEvent, ConnectionInput};
+use topos_core::tunnel::{Tunnel, TunnelKind};
+
+use crate::live_tests::{env, login, port, trust};
+use crate::sftp::{CANCELLED, Progress, RemotePath, Sftp, join};
+use crate::ssh::{Client, Login, connect_and_subscribe};
+use crate::trust::{Question, Trust};
+use crate::tunnel::{Traffic, run};
+use crate::monitor;
+
+fn account() -> Login {
+    login(&env("TOPOS_TEST_USER", "tester"), &std::env::var("TOPOS_TEST_PASSWORD").unwrap())
+}
+
+async fn client() -> Client {
+    Client::connect(account(), trust()).await.unwrap()
+}
+
+/// 시험이 끝나면 지우는 로컬 폴더입니다.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("topos-live-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn terminal_shares_its_connection() {
+    let (tx, mut shared) = tokio::sync::mpsc::unbounded_channel();
+    let mut events = connect_and_subscribe(account(), "xterm".into(), trust(), Some(tx));
+    let input = loop {
+        match events.next().await.unwrap() {
+            ConnectionEvent::Connected(input) => break input,
+            ConnectionEvent::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    };
+    let client = shared.recv().await.unwrap();
+    let first = monitor::read(&client).await.unwrap().expect("Linux 값을 읽지 못함");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let second = monitor::read(&client).await.unwrap().unwrap();
+    assert!(first.mem_total > 0 && first.mem_used < first.mem_total && first.cores > 0 && !first.disks.is_empty(), "{first:?}");
+    assert!(second.cpu_since(&first).is_some_and(|cpu| (0. ..=1.).contains(&cpu)));
+
+    // 터미널을 닫으면 함께 쓰던 연결도 끝나야 합니다.
+    input.send(ConnectionInput::Shutdown).unwrap();
+    while events.next().await.is_some() {}
+    for _ in 0..50 {
+        if client.is_closed() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("연결이 남아 있음");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn sftp_moves_folders_both_ways() {
+    let client = client().await;
+    let sftp = Sftp::open(&client).await.unwrap();
+    let home = sftp.canonicalize(".".to_owned()).await.unwrap();
+    let base = join(&home, format!("topos-live-{}", std::process::id()));
+    client.exec(&format!("rm -rf '{base}'")).await.unwrap();
+    sftp.create_dir(&base).await.unwrap();
+
+    let local = Temp::new("sftp");
+    let tree = local.0.join("보낼 폴더");
+    std::fs::create_dir_all(tree.join("안쪽/빈 폴더")).unwrap();
+    let big: Vec<u8> = (0..20_000_000u32).map(|i| (i ^ (i >> 9)) as u8).collect();
+    std::fs::write(tree.join("큰 파일.bin"), &big).unwrap();
+    std::fs::write(tree.join("안쪽/빈 파일"), "").unwrap();
+    std::fs::write(tree.join("안쪽/a.txt"), "가나다").unwrap();
+
+    let progress = Progress::default();
+    let start = std::time::Instant::now();
+    sftp.upload(&tree, &base, &progress).await.unwrap();
+    println!("보내기 {:?}", start.elapsed());
+    assert_eq!((progress.done.load(Relaxed), progress.total.load(Relaxed)), (20_000_009, 20_000_009));
+
+    // 폴더를 가리키는 링크, 이름이 UTF-8이 아닌 파일, 대소문자만 다른 파일을 더합니다.
+    client
+        .exec(&format!(
+            "cd '{base}'; mkdir outside; echo keep > outside/keep; cd '보낼 폴더'; ln -s ../outside link; \
+             ln -s nowhere broken; printf cp949 > \"$(printf '\\260\\241.txt')\"; echo 1 > same; echo 2 > SAME"
+        ))
+        .await
+        .unwrap();
+    let entries = sftp.list(&base).await.unwrap();
+    assert_eq!(entries.iter().map(|e| (e.name.as_str(), e.dir)).collect::<Vec<_>>(), [("outside", true), ("보낼 폴더", true)]);
+    let folder = entries[1].clone();
+    let inside = sftp.list(&folder.path).await.unwrap();
+    let find = |name: &str| inside.iter().find(|e| e.name == name).unwrap_or_else(|| panic!("{name} 없음: {inside:?}")).clone();
+    assert!(find("link").dir && find("link").link && !find("broken").dir);
+    assert_eq!(find("큰 파일.bin").size, big.len() as u64);
+
+    // 끊어진 링크는 받을 수 없으므로 먼저 지웁니다.
+    sftp.remove(&find("broken")).await.unwrap();
+    let progress = Progress::default();
+    let start = std::time::Instant::now();
+    sftp.download(&folder, &local.0.join("받은 곳"), &progress).await.unwrap();
+    println!("받기 {:?}", start.elapsed());
+    let got = local.0.join("받은 곳/보낼 폴더");
+    assert!(std::fs::read(got.join("큰 파일.bin")).unwrap() == big, "받은 내용이 다름");
+    assert_eq!(std::fs::read_to_string(got.join("안쪽/a.txt")).unwrap(), "가나다");
+    assert_eq!(std::fs::read(got.join("안쪽/빈 파일")).unwrap(), b"");
+    assert!(got.join("안쪽/빈 폴더").is_dir());
+    assert_eq!(std::fs::read(got.join("\u{fffd}\u{fffd}.txt")).unwrap(), b"cp949");
+    let mut both = [std::fs::read(got.join("same")), std::fs::read(got.join("same (2)")).or_else(|_| std::fs::read(got.join("SAME (2)")))]
+        .map(|r| r.unwrap());
+    both.sort();
+    assert_eq!(both, [b"1\n".to_vec(), b"2\n".to_vec()]);
+    assert_eq!(progress.skipped().len(), 1, "{:?}", progress.skipped());
+
+    // 이름 변경은 있는 파일을 덮어쓰지 않습니다.
+    let to = |name: &str| join(&folder.path, name);
+    assert!(sftp.rename(&to("same"), &to("SAME")).await.is_err());
+    sftp.rename(&to("same"), &to("새 이름")).await.unwrap();
+
+    // 취소하면 받던 임시 파일이 남지 않아야 합니다.
+    let progress = Arc::new(Progress::default());
+    let cancel = progress.clone();
+    let stopper = tokio::spawn(async move {
+        while cancel.done.load(Relaxed) == 0 {
+            tokio::task::yield_now().await;
+        }
+        cancel.cancel();
+    });
+    let dir = local.0.join("취소");
+    std::fs::create_dir(&dir).unwrap();
+    assert_eq!(sftp.download(&find("큰 파일.bin"), &dir, &progress).await.unwrap_err(), CANCELLED);
+    stopper.await.unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+    // 지울 때 링크가 가리키는 폴더의 내용은 남아야 합니다.
+    sftp.remove(&folder).await.unwrap();
+    assert_eq!(client.exec(&format!("cat '{base}/outside/keep'; ls '{base}'")).await.unwrap(), "keep\noutside\n");
+    let denied = sftp.create_dir(&RemotePath::from("/etc/topos-live".to_owned())).await;
+    assert_eq!(denied.unwrap_err(), "권한이 없습니다.");
+    client.exec(&format!("rm -rf '{base}'")).await.unwrap();
+}
+
+struct Running(tokio::task::JoinHandle<String>, Arc<Traffic>);
+
+async fn start(client: &Client, kind: TunnelKind, listen_port: u16, target_port: u16) -> Running {
+    let tunnel = Tunnel {
+        id: 1,
+        name: String::new(),
+        session: 1,
+        kind,
+        listen_host: "127.0.0.1".into(),
+        listen_port,
+        target_host: "127.0.0.1".into(),
+        target_port,
+    };
+    let (ready, is_ready) = tokio::sync::oneshot::channel();
+    let traffic = Arc::new(Traffic::default());
+    let task = tokio::spawn(run(client.clone(), tunnel, traffic.clone(), move || ready.send(()).unwrap()));
+    if is_ready.await.is_err() {
+        panic!("터널이 시작되지 않음: {}", task.await.unwrap());
+    }
+    Running(task, traffic)
+}
+
+async fn banner(tcp: &mut TcpStream) -> String {
+    let mut bytes = [0; 8];
+    tcp.read_exact(&mut bytes).await.unwrap();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn tunnels_in_three_directions() {
+    let client = client().await;
+    // 서버에서 보는 SSH 포트입니다. WSL에서는 같은 번호입니다.
+    let ssh_port = port("TOPOS_TEST_SSH_PORT", "33822");
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+
+    let local = start(&client, TunnelKind::Local, free, ssh_port).await;
+    let mut tcp = TcpStream::connect(("127.0.0.1", free)).await.unwrap();
+    assert_eq!(banner(&mut tcp).await, "SSH-2.0-");
+    assert_eq!((local.1.open.load(Relaxed), local.1.total.load(Relaxed)), (1, 1));
+    // 같은 포트를 또 열면 이유를 알려야 합니다.
+    let tunnel = Tunnel { id: 2, name: String::new(), session: 1, kind: TunnelKind::Dynamic, listen_host: "127.0.0.1".into(), listen_port: free, target_host: String::new(), target_port: 0 };
+    let reason = run(client.clone(), tunnel, Default::default(), || panic!("열리면 안 됨")).await;
+    assert!(reason.contains("다른 프로그램"), "{reason}");
+    // 멈추면 이미 맺은 연결도 끊어져야 합니다.
+    local.0.abort();
+    let _ = local.0.await;
+    let mut rest = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), tcp.read_to_end(&mut rest)).await.expect("연결이 남아 있음");
+    assert_eq!(local.1.open.load(Relaxed), 0);
+
+    let dynamic = start(&client, TunnelKind::Dynamic, free, 0).await;
+    let mut tcp = TcpStream::connect(("127.0.0.1", free)).await.unwrap();
+    let mut request = b"\x05\x01\x00\x05\x01\x00\x03\x09localhost".to_vec();
+    request.extend(ssh_port.to_be_bytes());
+    tcp.write_all(&request).await.unwrap();
+    let mut reply = [0; 12];
+    tcp.read_exact(&mut reply).await.unwrap();
+    assert_eq!(reply[..4], [5, 0, 5, 0]);
+    assert_eq!(banner(&mut tcp).await, "SSH-2.0-");
+    dynamic.0.abort();
+
+    let here = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let remote_port = 34_567;
+    let _remote = start(&client, TunnelKind::Remote, remote_port, here.local_addr().unwrap().port()).await;
+    let answer = tokio::spawn(async move {
+        let (mut tcp, _) = here.accept().await.unwrap();
+        let mut line = [0; 5];
+        tcp.read_exact(&mut line).await.unwrap();
+        tcp.write_all(&line).await.unwrap();
+        tcp.write_all(b"back\n").await.unwrap();
+    });
+    let command = format!("bash -c 'exec 3<>/dev/tcp/127.0.0.1/{remote_port}; echo ping >&3; head -n 2 <&3'");
+    assert_eq!(client.exec(&command).await.unwrap(), "ping\nback\n");
+    answer.await.unwrap();
+    // SSH 연결이 끊기면 터널도 끝나야 합니다.
+    client.close().await;
+    let ended = tokio::time::timeout(Duration::from_secs(5), _remote.0).await.expect("터널이 남아 있음");
+    assert!(ended.unwrap().contains("끊겼습니다"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn unknown_server_is_asked_before_the_password_is_sent() {
+    let dir = Temp::new("trust");
+    let (tx, mut questions) = tokio::sync::mpsc::unbounded_channel::<Question>();
+    let trust = Trust::with_file(dir.0.join("trusted.json"), Some(tx));
+    let asked = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Some(q) = questions.recv().await {
+            seen.push(q.fingerprint.clone());
+            // 처음에는 거절하고 다음에는 허락합니다.
+            let _ = q.answer.send(seen.len() > 1);
+        }
+        seen
+    });
+    let refused = Client::connect(account(), trust.clone()).await.err().unwrap();
+    assert!(refused.contains("신뢰하지 않아"), "{refused}");
+    Client::connect(account(), trust.clone()).await.unwrap();
+    Client::connect(account(), trust.clone()).await.unwrap();
+    drop(trust);
+    let seen = asked.await.unwrap();
+    assert!(seen.len() == 2 && seen[0] == seen[1] && seen[0].starts_with("SHA256:"), "{seen:?}");
+}

@@ -10,10 +10,10 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
-use topos_core::profile::Profile;
+use topos_core::profile::{Profile, Protocol};
 
 use crate::store::{Store, store};
-use crate::{dialogs, editor, paint, theme, workspace};
+use crate::{dialogs, editor, files_tab, paint, theme, workspace};
 
 pub struct Sidebar {
     search: Entity<InputState>,
@@ -79,6 +79,7 @@ pub fn profile_row(p: &Profile, cx: &App) -> impl IntoElement + use<> {
     let protocol = p.target.protocol();
     let tint = theme::protocol_color(protocol, cx);
     let favorite = p.favorite;
+    let ssh = (protocol == Protocol::Ssh).then(|| p.target.clone());
     let hover = cx.theme().list_hover;
     let connected = store(cx).lives.iter().any(|(_, l)| l.read(cx).profile == Some(id) && l.read(cx).is_connected());
     h_flex()
@@ -124,6 +125,13 @@ pub fn profile_row(p: &Profile, cx: &App) -> impl IntoElement + use<> {
                     .icon(IconName::Play)
                     .on_click(move |_, window, cx| workspace::open_profile(id, window, cx)),
             )
+            .when_some(ssh.clone(), |menu, target| {
+                menu.item(
+                    PopupMenuItem::new("파일 전송 탭 열기")
+                        .icon(IconName::ArrowLeftRight)
+                        .on_click(move |_, window, cx| files_tab::open(target.clone(), window, cx)),
+                )
+            })
             .item(
                 PopupMenuItem::new("편집")
                     .icon(IconName::Pencil)

@@ -30,7 +30,7 @@ Windows에서 MobaXterm을 대체하기 위한 기능 격차, 개발 순서, 완
 
 2026-10-06 분석에서 확인한 [공식 기능 안내](https://mobaxterm.mobatek.net/features.html), [사용 문서](https://mobaxterm.mobatek.net/documentation.html), [에디션 비교](https://mobaxterm.mobatek.net/download.html)를 기준으로 했습니다. MobaXterm을 같은 서버에서 비교 실행하지는 않았습니다.
 
-아래 44개는 공개 기능을 작업 단위로 묶은 분석 목록이며 모든 옵션을 개별 집계한 것은 아닙니다. 기존 36개에 추가 프로토콜·terminal 강조·시작 자동화·기업 배포 등의 누락 비교 항목을 추가했습니다. **기본 구현 3개, 부분 구현 13개, 미구현 28개**입니다. 서로 다른 규모의 항목을 세었으므로 개발 완료율·품질 점수가 아닙니다.
+아래 44개는 공개 기능을 작업 단위로 묶은 분석 목록이며 모든 옵션을 개별 집계한 것은 아닙니다. 기존 36개에 추가 프로토콜·terminal 강조·시작 자동화·기업 배포 등의 누락 비교 항목을 추가했습니다. 2026-12-23 새 앱 기준으로 **기본 구현 3개, 부분 구현 21개, 미구현 20개**입니다. 서로 다른 규모의 항목을 세었으므로 개발 완료율·품질 점수가 아닙니다.
 
 - 기본 구현: 표에 적힌 좁은 기본 동작의 경로가 있습니다. 제품 전체와 동등하다는 의미는 아닙니다.
 - 부분 구현: 일부 코드·UI가 있으나 필수 동작·검증·호환성이 부족합니다.
@@ -38,37 +38,37 @@ Windows에서 MobaXterm을 대체하기 위한 기능 격차, 개발 순서, 완
 
 | 번호 | 비교 항목 | 판정 | 현재 상태와 근거 |
 |---:|---|---|---|
-| 01 | 다중 탭 생성·선택·닫기 | 기본 구현 | `Session`, `TabSelected`, `CloseTab`이 있습니다. 순서 변경·복제·창 분리는 없습니다. [model](../src/app/model.rs), [update](../src/app/update.rs) |
+| 01 | 다중 탭 생성·선택·닫기 | 기본 구현 | 새 앱에서 탭 생성·선택·닫기·이동·분리가 됩니다. [workspace](../crates/topos-ui-gpui/src/workspace.rs) |
 | 02 | 기본 terminal 출력·스크롤·색상 | 부분 구현 | K05에서 `alacritty_terminal`로 교체했습니다. history는 최대 10,000줄입니다. 장시간 사용은 확인하지 않았습니다. [topos-terminal](../crates/topos-terminal/src/lib.rs) |
 | 03 | TUI·terminal mode 호환성 | 부분 구현 | alternate screen·cursor/keypad mode·마우스·bracketed paste가 동작합니다. vim·less·top·tmux를 확인했습니다. 탭 제목·bell·OSC 52는 처리하지 않습니다. [topos-terminal](../crates/topos-terminal/src/lib.rs) |
 | 04 | 한글·IME·문자폭·reflow | 부분 구현 | 한글 폭·reflow·결합 문자와 IME 조합·확정을 처리합니다. 새 terminal에서 실제 키보드로 IME를 확인하는 일이 남아 있습니다. [topos-terminal](../crates/topos-terminal/src/lib.rs), [위젯](../src/terminal.rs) |
 | 05 | 기본 선택·복사·붙여넣기 | 기본 구현 | 선택과 clipboard 읽기·쓰기가 연결되어 있습니다. 다중 행 확인·붙여넣기 지연·bracketed paste는 없습니다. [update](../src/app/update.rs) |
 | 06 | terminal 검색·URL 열기 | 미구현 | 검색 상태·메시지와 링크 탐지·실행 경로가 없습니다. |
-| 07 | 폰트·색상·인코딩 사용자 설정 | 미구현 | D2Coding과 셀 크기가 고정되어 있습니다. Theme의 폰트·색상은 readonly placeholder입니다. [settings](../src/ui/settings.rs) |
+| 07 | 폰트·색상·인코딩 사용자 설정 | 부분 구현 | 글자 크기와 테마를 바꿀 수 있습니다. 글꼴 종류와 인코딩은 고정입니다. [settings_view](../crates/topos-ui-gpui/src/settings_view.rs) |
 | 08 | 세션별 terminal 출력 저장 | 미구현 | 앱 진단 로그는 있으나 terminal 출력 스트림을 세션별 저장하는 기능은 없습니다. [main](../src/main.rs), [update](../src/app/update.rs) |
-| 09 | 화면 분할·탭 분리 창 | 미구현 | 한 active session을 표시하며 pane tree·다중 창 모델이 없습니다. [view](../src/ui/view.rs) |
-| 10 | 여러 terminal 동시 입력 | 미구현 | 입력이 active session에만 전송됩니다. [update](../src/app/update.rs) |
+| 09 | 화면 분할·탭 분리 창 | 부분 구현 | 분할, 바둑판 배치, 별도 창이 있습니다. 배치는 저장하지 않습니다. [workspace](../crates/topos-ui-gpui/src/workspace.rs) |
+| 10 | 여러 terminal 동시 입력 | 부분 구현 | 대상 표시와 제외, 중지가 있습니다. 매크로와 연동하지 않습니다. [workspace](../crates/topos-ui-gpui/src/workspace.rs) |
 | 11 | 매크로·명령 snippet | 미구현 | 기록·저장·재생 모델과 UI가 없습니다. |
-| 12 | 저장 세션·폴더·최근 접속 | 미구현 | sidebar는 새 SSH 버튼뿐이며 `Session`은 실행 중 상태입니다. JSON에는 연결 프로필이 없습니다. [view](../src/ui/view.rs), [settings](../crates/topos-core/src/settings.rs) |
-| 13 | 세션 가져오기·내보내기·공유 | 미구현 | 프로필 schema와 import/export 경로가 없습니다. |
+| 12 | 저장 세션·폴더·최근 접속 | 부분 구현 | 저장·폴더·태그·즐겨찾기·검색·최근 접속이 있습니다. 비밀번호는 저장하지 않습니다. [profile](../crates/topos-core/src/profile.rs), [sidebar](../crates/topos-ui-gpui/src/sidebar.rs) |
+| 13 | 세션 가져오기·내보내기·공유 | 부분 구현 | MobaXterm 세션을 가져옵니다. 내보내기와 공유는 없습니다. [moba_import](../crates/topos-core/src/moba_import.rs) |
 | 14 | 전역 설정 저장·복원 | 기본 구현 | 실행 파일 옆 JSON 저장·로드와 테스트가 있습니다. 모든 설정의 실제 적용을 뜻하지는 않습니다. [settings](../crates/topos-core/src/settings.rs) |
-| 15 | SSH 비밀번호 연결·PTY | 부분 구현 | password 인증, shell, keepalive, resize가 있습니다. 서버 키 신뢰가 부족합니다. [ssh](../crates/topos-protocols/src/ssh.rs) |
+| 15 | SSH 비밀번호 연결·PTY | 부분 구현 | password 인증, 서버 키 확인, shell, keepalive, resize가 있습니다. 연결 전 취소와 자동 재접속이 부족합니다. [ssh](../crates/topos-protocols/src/ssh.rs) |
 | 16 | SSH 개인키·passphrase·MFA | 미구현 | `authenticate_password`만 사용합니다. 개인키·keyboard-interactive UI가 없습니다. [ssh](../crates/topos-protocols/src/ssh.rs) |
 | 17 | SSH agent 인증·forwarding | 미구현 | forwarding 설정은 저장되지만 연결에서 읽지 않습니다. agent 인증 구현도 없습니다. |
-| 18 | SSH known_hosts·자격 증명 보관 | 미구현 | 서버 키를 항상 허용하고 credential vault는 없습니다. 비밀번호 마스킹은 있습니다. [ssh](../crates/topos-protocols/src/ssh.rs), [state](../src/app/state.rs) |
+| 18 | SSH known_hosts·자격 증명 보관 | 부분 구현 | 서버 키를 묻고 저장하며 바뀐 키를 경고합니다. credential vault는 없습니다. [trust](../crates/topos-protocols/src/trust.rs) |
 | 19 | SSH gateway·proxy 연결 | 미구현 | 프로토콜별 TCP 직접 연결입니다. gateway 경유 transport가 없습니다. |
-| 20 | SSH local·remote·dynamic 터널 | 미구현 | forwarding listener, tunnel 모델·관리 UI가 없습니다. |
-| 21 | SFTP/SCP 파일 탐색·전송 | 미구현 | 파일 목록·전송 queue·SFTP subsystem 경로가 없습니다. |
+| 20 | SSH local·remote·dynamic 터널 | 부분 구현 | 세 종류의 터널과 관리 패널이 있습니다. 자동 시작·재연결과 gateway 경유는 없습니다. [tunnel](../crates/topos-protocols/src/tunnel.rs), [패널](../crates/topos-ui-gpui/src/tunnels.rs) |
+| 21 | SFTP/SCP 파일 탐색·전송 | 부분 구현 | 파일 패널, 두 칸 전송 탭, 진행률·취소·겹치는 이름 확인이 있습니다. SCP, 권한 변경, 이어받기는 없습니다. [sftp](../crates/topos-protocols/src/sftp.rs), [전송 탭](../crates/topos-ui-gpui/src/files_tab.rs) |
 | 22 | 원격 파일 편집·저장 | 미구현 | 파일 다운로드·편집기 연동·업로드·충돌 처리 경로가 없습니다. |
 | 23 | X11 서버·SSH X11 forwarding | 미구현 | 로컬 X server, X11 channel 처리, cookie·DISPLAY 관리가 없습니다. |
 | 24 | XDMCP 데스크톱 | 미구현 | 프로토콜 모델과 X server 기반이 없습니다. |
 | 25 | 자체 Unix 도구·패키지 환경 | 미구현 | Bash 실행 파일을 탐지할 뿐 Unix 도구나 package runtime을 배포하지 않습니다. [local_shell](../crates/topos-core/src/local_shell.rs) |
 | 26 | 로컬 셸·외부 Unix 환경 연결 | 부분 구현 | CMD·PowerShell·PATH의 Bash와 PTY가 있습니다. 셸 설정 적용·WSL 배포판 UI·종료 관리가 부족합니다. [local_shell](../crates/topos-core/src/local_shell.rs), [local](../crates/topos-protocols/src/local.rs) |
 | 27 | Telnet | 부분 구현 | codec와 NAWS 전송이 있으나 option 이벤트를 무시하며 line ending·local echo 설정을 적용하지 않습니다. [telnet](../crates/topos-protocols/src/telnet.rs) |
-| 28 | Serial | 부분 구현 | 기본 송수신과 포트 설정은 있습니다. 장치 선택·break·신호 제어가 없고 실물 테스트는 기존 체크리스트에서 미완입니다. [serial](../crates/topos-protocols/src/serial.rs), [과거 검증 기록](archived/2026-10-06/docs/task.md) |
+| 28 | Serial | 부분 구현 | 기본 송수신과 포트 설정은 있습니다. 장치 선택·break·신호 제어가 없고 실물 테스트는 기존 체크리스트에서 미완입니다. [serial](../crates/topos-protocols/src/serial.rs), [과거 검증 기록](archived/docs/task.md) |
 | 29 | RDP 화면·키보드·마우스 | 부분 구현 | IronRDP와 bitmap·RemoteFX·공용 renderer가 있습니다. GFX의 일부 codec·명령은 무시합니다. [rdp](../crates/topos-protocols/src/rdp.rs) |
-| 30 | RDP NLA·도메인·인증서 정책 | 부분 구현 | CredSSP 옵션은 연결됩니다. domain은 `None`이며 TLS 신뢰 검증을 우회합니다. [rdp](../crates/topos-protocols/src/rdp.rs), [SEC-02](architecture.md#확인된-문제) |
-| 31 | RDP clipboard·오디오 | 부분 구현 | Windows clipboard와 rdpsnd 코드가 있습니다. 텍스트 clipboard는 기존 검증 기록이 있고 오디오는 미검증입니다. [clipboard](../crates/topos-protocols/src/clipboard.rs), [README](../README.md) |
+| 30 | RDP NLA·도메인·인증서 정책 | 부분 구현 | CredSSP와 인증서 지문 확인이 있습니다. domain은 `None`이며 발급 기관은 검사하지 않습니다. [rdp](../crates/topos-protocols/src/rdp.rs), [SEC-02](architecture.md#확인된-문제) |
+| 31 | RDP clipboard·오디오 | 부분 구현 | Windows clipboard의 글·파일과 rdpsnd 코드가 있습니다. 텍스트는 기존 검증 기록이 있고 파일 붙여넣기와 오디오는 미검증입니다. [clipboard](../crates/topos-protocols/src/clipboard.rs), [README](../README.md) |
 | 32 | RDP 드라이브·프린터·포트·smartcard | 미구현 | 해당 리디렉션 채널과 사용자 설정이 없습니다. |
 | 33 | RDP 동적 크기·화면 구성 | 부분 구현 | resize 메시지·`encode_resize` 호출은 있지만 DisplayControlClient 등록이 빠져 있습니다. 다중 모니터 UI도 없습니다. [rdp](../crates/topos-protocols/src/rdp.rs), [RDP-01](architecture.md#확인된-문제) |
 | 34 | VNC 화면·입력·clipboard·크기 | 부분 구현 | Raw·ZRLE·Tight 협상, CopyRect·커서·view-only가 있습니다. JPEG를 버리고 OS clipboard·SetDesktopSize가 없습니다. [vnc](../crates/topos-protocols/src/vnc.rs) |
@@ -85,7 +85,7 @@ Windows에서 MobaXterm을 대체하기 위한 기능 격차, 개발 순서, 완
 
 추가 항목의 비교 근거는 [공식 기능 안내](https://mobaxterm.mobatek.net/features.html)의 구문 강조·Customizer, [사용 문서](https://mobaxterm.mobatek.net/documentation.html)의 세션 종류·그룹 실행·CLI·단축키·지속 home, [에디션 비교](https://mobaxterm.mobatek.net/download.html)의 기업 배포입니다. 내장 서버·도구·plugin은 36번의 큰 묶음이므로 K29에서 개별 목록을 확정하기 전까지 전체 범위가 조사 완료되었다고 판단하지 않습니다.
 
-비밀번호 기반 단순 명령은 제한적으로 평가할 수 있지만 운영 서버 관리는 신뢰 검증·key/MFA·SFTP·profile 부재로 어렵습니다. bastion 뒤 접속과 Linux GUI·자체 Unix CLI 환경은 제품 내부에서 대체할 수 없습니다. RDP/VNC와 Serial은 서버·장비별 평가가 필요합니다.
+비밀번호로 접속하는 서버의 명령 실행·파일 전송·터널은 새 앱에서 사용할 수 있습니다. key/MFA로만 접속하는 서버, bastion 뒤 접속, Linux GUI·자체 Unix CLI 환경은 제품 내부에서 대체할 수 없습니다. RDP/VNC와 Serial은 서버·장비별 평가가 필요합니다.
 
 ## 개발 우선순위
 
@@ -243,13 +243,28 @@ K18은 다른 P1 기능의 완료를 기다리지 않고 P1 초반부터 조사�
 - Windows RDP 서버, 소리, clipboard, Telnet·Serial 실서버입니다.
 - 많은 세션을 오래 열어 둔 상태입니다.
 
-다음 선택 항목은 화면에 넣지 않았습니다. 기능을 만들 때 함께 추가합니다.
+#### 파일·터널·상태 추가
 
-| 항목 | 필요한 작업 |
+같은 날 남아 있던 선택 항목을 만들었습니다. K03(서버 신뢰), K11(SSH service와 SFTP), K13(터널)의 주요 범위를 포함하며, 정한 내용은 [결정 사항](decisions.md)에 정리했습니다.
+
+| 항목 | 확인한 내용 |
 |---|---|
-| 원격 파일 패널과 두 칸 전송 탭, RDP·VNC 띠의 파일 보내기 | K11, K15 |
-| 터널 관리 패널 | K13 |
-| 서버 상태 감시 | SSH에서 명령을 따로 실행하는 기능(K11의 SSH service) |
+| 서버 신뢰 | SSH 키와 RDP 인증서의 첫 확인 창, 저장 후 재접속, 저장한 지문과 다를 때의 경고, 창을 닫으면 접속하지 않는 것을 확인했습니다. |
+| 파일 | 폴더와 300MB 파일 보내기, 폴더 받기, 이동, 이름 바꾸기, 새 폴더, 서버 파일 삭제, 이 컴퓨터의 폴더를 휴지통으로 보내기, 겹치는 이름 확인, 두 목록 사이의 끌어놓기를 확인했습니다. 취소, 폴더 링크, UTF-8이 아닌 이름은 실서버 자동 시험으로 확인했습니다. |
+| 터널 | 만들기, 편집 창, 켜기와 끄기, 연결 수 표시를 확인했습니다. 세 종류의 실제 통신은 실서버 자동 시험으로 확인했습니다. |
+| 서버 상태 | WSL의 값을 3초마다 읽는 것을 확인했습니다. |
+| VNC 파일 보내기 | 열린 SSH 세션의 비밀번호로 전송 탭이 열렸습니다. |
+| RDP 파일 보내기 | 파일을 Windows clipboard에 넣는 것과 xrdp가 파일 목록을 받는 것을 확인했습니다. 시험한 Ubuntu의 xrdp는 파일 내용 읽기를 지원하지 않아 붙여넣기를 끝까지 확인하지 못했습니다. |
+| 화면 | 두 테마와 좁은 창에서 새 화면을 확인했습니다. |
+| `cargo test --locked` | 69 passed·0 failed·16 ignored입니다. |
+| 실서버 시험 | 16건 모두 통과했습니다. |
+
+확인 중에 발견한 문제도 고쳤습니다. terminal의 Tab이 셸로 전달되지 않고 포커스를 옮기던 문제가 있었고, 비활성 창에서 탭을 바꾸면 이전 원격 화면이 키를 계속 받을 수 있었습니다.
+
+추가로 다음은 확인하지 않았습니다.
+
+- Windows RDP 서버에 파일을 붙여넣는 것과 원격에서 복사한 파일을 받는 것입니다.
+- 탐색기에서 끌어다 놓기와 파일 선택 창입니다.
 
 ### 신규 구현의 선행 관계
 
@@ -536,19 +551,19 @@ CI에는 license 검사·Windows x64 태그 release 빌드와 K01에서 추가�
 
 ## 문서 통합과 백업
 
-문서 통합 시 `docs/archived/2026-10-06`에 기존 상대 디렉터리를 유지해 복사하고 19개 파일의 SHA-256 일치를 확인했습니다. 현재 백업에는 설명 문서 14개가 있으며 license 원문은 docs/license에, MPL 안내는 architecture의 license 절에 있습니다. 향후 기록은 새 날짜의 snapshot으로 보관하시면 됩니다.
+문서 통합 시 `docs/archived`에 기존 상대 디렉터리를 유지해 복사하고 19개 파일의 SHA-256 일치를 확인했습니다. 현재 백업에는 설명 문서 14개가 있으며 license 원문은 docs/license에, MPL 안내는 architecture의 license 절에 있습니다. 향후 기록은 새 날짜의 snapshot으로 보관하시면 됩니다.
 
 | 이전 문서 | 현재 위치 |
 |---|---|
-| [README](archived/2026-10-06/README.md) | 루트 README의 목표·실행·지원 범위입니다. |
-| [THIRD_PARTY_LICENSES](archived/2026-10-06/THIRD_PARTY_LICENSES.md), [MPL 안내의 통합 내용](architecture.md#mpl-20과-간접-의존성) | architecture의 의존성·license와 이 문서의 배포 점검입니다. |
-| [아키텍처](archived/2026-10-06/docs/kterm_architecture_overview.md) | architecture의 모듈·흐름·설정·protocol 설명입니다. |
-| [버그 해결 기록](archived/2026-10-06/docs/kterm_bug_resolution_report.md), [walkthrough](archived/2026-10-06/docs/kterm_walkthrough_final.md) | architecture의 현재 구현·과거 수정·재현 문제입니다. |
-| [UI 계획](archived/2026-10-06/docs/implementation_plan.md), [추가 UI 계획](archived/2026-10-06/docs/new_implementation_plan.md) | 확장 설계와 profile·pane·설정·검색 backlog입니다. |
-| [RDP 계획](archived/2026-10-06/docs/rdp_integration_plan.md), [NLA 계획](archived/2026-10-06/docs/nla_credssp_implementation_plan.md) | architecture의 RDP 현황, 개발 우선순위·RDP 후속 범위·서버 검증입니다. |
-| [VNC 계획](archived/2026-10-06/docs/vnc_integration_plan.md), [호환성 matrix](archived/2026-10-06/docs/vnc_compatibility_matrix.md) | architecture의 VNC 현황, 개발 우선순위·원격 서버 결과 표입니다. |
-| [작업 목록](archived/2026-10-06/docs/task.md) | 단계별 목표와 통합 backlog입니다. |
-| [기능 격차 분석](archived/2026-10-06/docs/mobaxterm-gap-analysis.md) | architecture의 확인된 문제, 이 문서의 비교표·개발·검증 계획입니다. |
-| [릴리즈 체크리스트](archived/2026-10-06/docs/RELEASE_CHECKLIST.md) | 이 문서의 릴리즈 체크리스트입니다. |
+| [README](archived/README.md) | 루트 README의 목표·실행·지원 범위입니다. |
+| [THIRD_PARTY_LICENSES](archived/THIRD_PARTY_LICENSES.md), [MPL 안내의 통합 내용](architecture.md#mpl-20과-간접-의존성) | architecture의 의존성·license와 이 문서의 배포 점검입니다. |
+| [아키텍처](archived/docs/kterm_architecture_overview.md) | architecture의 모듈·흐름·설정·protocol 설명입니다. |
+| [버그 해결 기록](archived/docs/kterm_bug_resolution_report.md), [walkthrough](archived/docs/kterm_walkthrough_final.md) | architecture의 현재 구현·과거 수정·재현 문제입니다. |
+| [UI 계획](archived/docs/implementation_plan.md), [추가 UI 계획](archived/docs/new_implementation_plan.md) | 확장 설계와 profile·pane·설정·검색 backlog입니다. |
+| [RDP 계획](archived/docs/rdp_integration_plan.md), [NLA 계획](archived/docs/nla_credssp_implementation_plan.md) | architecture의 RDP 현황, 개발 우선순위·RDP 후속 범위·서버 검증입니다. |
+| [VNC 계획](archived/docs/vnc_integration_plan.md), [호환성 matrix](archived/docs/vnc_compatibility_matrix.md) | architecture의 VNC 현황, 개발 우선순위·원격 서버 결과 표입니다. |
+| [작업 목록](archived/docs/task.md) | 단계별 목표와 통합 backlog입니다. |
+| [기능 격차 분석](archived/docs/mobaxterm-gap-analysis.md) | architecture의 확인된 문제, 이 문서의 비교표·개발·검증 계획입니다. |
+| [릴리즈 체크리스트](archived/docs/RELEASE_CHECKLIST.md) | 이 문서의 릴리즈 체크리스트입니다. |
 
 라이선스 원문·폰트 고지는 실행 문서 수와 별개의 배포 자료로 유지합니다. 원본 백업에는 역사적인 경로·계획·검증 표현이 그대로 남아 있으며 현재 지원 범위는 통합 문서에서 관리합니다.

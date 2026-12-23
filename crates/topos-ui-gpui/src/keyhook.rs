@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use futures::channel::mpsc::UnboundedSender;
+use gpui::{FocusHandle, Window};
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -22,6 +23,7 @@ pub enum HookKey {
 
 struct Target {
     session: u64,
+    focus: FocusHandle,
     keys: UnboundedSender<HookKey>,
 }
 
@@ -36,12 +38,12 @@ pub fn install() {
     }
 }
 
-pub fn set_target(hwnd: isize, session: u64, keys: &UnboundedSender<HookKey>) {
+pub fn set_target(hwnd: isize, session: u64, focus: &FocusHandle, keys: &UnboundedSender<HookKey>) {
     TARGETS.with_borrow_mut(|targets| {
         if targets.get(&hwnd).is_some_and(|t| t.session == session) {
             return;
         }
-        if let Some(old) = targets.insert(hwnd, Target { session, keys: keys.clone() }) {
+        if let Some(old) = targets.insert(hwnd, Target { session, focus: focus.clone(), keys: keys.clone() }) {
             let _ = old.keys.unbounded_send(HookKey::ReleaseAll);
         }
     });
@@ -56,6 +58,14 @@ pub fn clear_target(hwnd: isize, session: u64) {
             let _ = old.keys.unbounded_send(HookKey::ReleaseAll);
         }
     });
+}
+
+/// 다른 탭으로 옮긴 세션은 더 그려지지 않아 스스로 해제하지 못하므로, 창을 그릴 때 확인합니다.
+pub fn drop_unfocused(hwnd: isize, window: &Window) {
+    let lost = TARGETS.with_borrow(|t| t.get(&hwnd).filter(|t| !t.focus.is_focused(window)).map(|t| t.session));
+    if let Some(session) = lost {
+        clear_target(hwnd, session);
+    }
 }
 
 unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

@@ -2,18 +2,19 @@
 
 //! 로그인, 가져오기, 삭제 확인처럼 짧게 묻는 창입니다.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use gpui::{prelude::*, *};
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use topos_core::moba_import::{self, Import};
+use topos_core::profile::Target;
+use topos_protocols::trust::{Kind, Question};
 
-use crate::live::Open;
 use crate::store::{Store, store};
-use crate::workspace;
 
 /// 저장에 실패했으면 이유를 알립니다.
 pub fn report(result: Result<(), String>, window: &mut Window, cx: &mut App) {
@@ -22,20 +23,177 @@ pub fn report(result: Result<(), String>, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// 되돌리기 어려운 일을 하기 전에 묻습니다. `danger`면 확인 단추를 붉게 표시합니다.
+pub fn confirm(
+    title: String,
+    detail: &'static str,
+    ok: &'static str,
+    danger: bool,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let then = Rc::new(then);
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let then = then.clone();
+        let look = if danger { ButtonVariant::Danger } else { ButtonVariant::Primary };
+        alert.confirm().ok_variant(look).title(title.clone()).description(detail).ok_text(ok).cancel_text("취소").on_ok(
+            move |_, window, cx| {
+                // 이 창이 닫힌 뒤에 실행해야 다른 창을 이어서 열 수 있습니다.
+                let then = then.clone();
+                window.defer(cx, move |window, cx| then(window, cx));
+                true
+            },
+        )
+    });
+}
+
+/// 이름 하나를 받습니다. `then`이 오류를 반환하면 창을 닫지 않고 보여 줍니다.
+pub fn ask_name(
+    title: &'static str,
+    initial: &str,
+    ok: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl Fn(String, &mut Window, &mut App) -> Result<(), &'static str> + 'static,
+) {
+    let input = cx.new(|cx| InputState::new(window, cx).default_value(initial.to_owned()));
+    let error = Rc::new(Cell::new(None));
+    let accept: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new({
+        let (input, error) = (input.clone(), error.clone());
+        move |window, cx| {
+            let name = input.read(cx).value().trim().to_owned();
+            match then(name, window, cx) {
+                Ok(()) => window.close_dialog(cx),
+                Err(e) => {
+                    error.set(Some(e));
+                    window.refresh();
+                }
+            }
+        }
+    });
+    let enter = accept.clone();
+    let sub = Rc::new(window.subscribe(&input, cx, move |_, event: &InputEvent, window, cx| {
+        if let InputEvent::PressEnter { .. } = event {
+            enter(window, cx);
+        }
+    }));
+    let focus = Cell::new(true);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let _keep = &sub;
+        if focus.replace(false) {
+            input.focus_handle(cx).focus(window, cx);
+            // 바로 고쳐 쓸 수 있게 확장자 앞까지 골라 둡니다.
+            input.update(cx, |input, cx| {
+                let name = input.value();
+                let stem = name.rfind('.').filter(|i| *i > 0).unwrap_or(name.len());
+                input.set_selected_range(0..stem, cx);
+            });
+        }
+        let accept = accept.clone();
+        dialog.w(px(420.)).title(title).child(
+            v_flex()
+                .gap_3()
+                .child(Input::new(&input))
+                .children(error.get().map(|e| div().text_sm().text_color(cx.theme().danger).child(e)))
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(Button::new("cancel").ghost().label("취소").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("ok").primary().label(ok).on_click(move |_, window, cx| accept(window, cx))),
+                ),
+        )
+    });
+}
+
+// ── 서버 확인 ───────────────────────────────────────────────────────────
+
+/// 처음 보는 서버이거나 지문이 바뀐 서버이면 계속할지 묻습니다. 창을 그냥 닫으면 연결하지 않습니다.
+pub fn trust(question: Question, window: &mut Window, cx: &mut App) {
+    let Question { kind, host, port, fingerprint, previous, answer } = question;
+    if answer.is_closed() {
+        return;
+    }
+    let what = match kind {
+        Kind::Ssh => "SSH 서버 키",
+        Kind::Rdp => "RDP 서버 인증서",
+    };
+    let answer = Rc::new(RefCell::new(Some(answer)));
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let theme = cx.theme();
+        let changed = previous.is_some();
+        let value = |label: &'static str, text: &str| {
+            v_flex()
+                .gap_1()
+                .child(div().text_xs().text_color(theme.muted_foreground).child(label))
+                .child(div().p_2().rounded(theme.radius).bg(theme.muted).text_xs().child(text.to_owned()))
+        };
+        let reply = |yes: bool| {
+            let answer = answer.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                if let Some(answer) = answer.borrow_mut().take() {
+                    let _ = answer.send(yes);
+                }
+                window.close_dialog(cx);
+            }
+        };
+        let explain = if changed {
+            "전에 저장한 지문과 다릅니다. 서버를 다시 설치했거나 인증서를 새로 만들었을 수 있지만, 다른 컴퓨터가 \
+             중간에서 비밀번호를 가로채려는 것일 수도 있습니다. 서버 관리자에게 확인하기 전에는 접속하지 마십시오."
+        } else {
+            "이 서버에 처음 접속합니다. 서버 관리자가 알려 준 지문과 같은지 확인하십시오. 비밀번호는 아직 보내지 \
+             않았습니다."
+        };
+        dialog
+            .w(px(560.))
+            .overlay_closable(false)
+            .title(if changed { format!("{what}가 바뀌었습니다") } else { format!("처음 보는 {what}입니다") })
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(div().text_sm().when(changed, |d| d.text_color(theme.danger)).child(explain))
+                    .child(value("주소", &format!("{host}:{port}")))
+                    .children(previous.as_ref().map(|p| value("전에 저장한 지문", p)))
+                    .child(value("지금 받은 지문", &fingerprint))
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(Button::new("refuse").label("접속 안 함").on_click(reply(false)))
+                            .child(
+                                Button::new("accept")
+                                    .map(|b| if changed { b.danger() } else { b.primary() })
+                                    .label(if changed { "새 지문을 저장하고 접속" } else { "지문을 저장하고 접속" })
+                                    .on_click(reply(true)),
+                            ),
+                    ),
+            )
+    });
+}
+
 // ── 로그인 ──────────────────────────────────────────────────────────────
 
+type Then = Box<dyn FnOnce(Target, String, &mut App)>;
+
 struct Login {
-    open: Option<Open>,
+    then: Option<(Target, Then)>,
     user: Option<Entity<InputState>>,
     password: Entity<InputState>,
     error: Option<&'static str>,
     _subs: Vec<Subscription>,
 }
 
-pub fn login(open: Open, window: &mut Window, cx: &mut App) {
-    let title = format!("{} 로그인", open.target.address());
+/// 사용자 이름과 비밀번호를 묻고, 입력한 값을 `then`에 넘깁니다.
+pub fn login(
+    target: Target,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(Target, String, &mut App) + 'static,
+) {
+    let title = format!("{} 로그인", target.address());
     let form = cx.new(|cx: &mut Context<Login>| {
-        let user = open.target.user().map(str::to_owned);
+        let user = target.user().map(str::to_owned);
         let user = user.map(|user| cx.new(|cx| InputState::new(window, cx).default_value(user)));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let enter = |this: &mut Login, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Login>| {
@@ -44,7 +202,7 @@ pub fn login(open: Open, window: &mut Window, cx: &mut App) {
             }
         };
         let subs = user.iter().chain([&password]).map(|input| cx.subscribe_in(input, window, enter)).collect();
-        Login { open: Some(open), user, password, error: None, _subs: subs }
+        Login { then: Some((target, Box::new(then))), user, password, error: None, _subs: subs }
     });
     let focus = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -64,13 +222,13 @@ impl Login {
             self.error = Some("사용자 이름을 입력하십시오.");
             return cx.notify();
         }
-        let Some(mut open) = self.open.take() else { return };
+        let Some((mut target, then)) = self.then.take() else { return };
         if let Some(user) = user {
-            open.target.set_user(user);
+            target.set_user(user);
         }
-        open.password = self.password.read(cx).value().to_string();
+        let password = self.password.read(cx).value().to_string();
         window.close_dialog(cx);
-        cx.defer(move |cx| workspace::launch(open, cx));
+        cx.defer(move |cx| then(target, password, cx));
     }
 }
 
@@ -102,18 +260,10 @@ impl Render for Login {
 
 pub fn delete_profile(id: u64, window: &mut Window, cx: &mut App) {
     let Some(name) = store(cx).profiles.get(id).map(|p| p.name.clone()) else { return };
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        alert
-            .confirm()
-            .title(format!("'{name}' 세션을 삭제하겠습니까?"))
-            .description("저장한 주소와 설정이 지워집니다. 열린 연결은 그대로 둡니다.")
-            .ok_text("삭제")
-            .cancel_text("취소")
-            .on_ok(move |_, window, cx| {
-                let result = cx.global_mut::<Store>().profiles.remove(id);
-                report(result, window, cx);
-                true
-            })
+    let title = format!("'{name}' 세션을 삭제하겠습니까?");
+    confirm(title, "저장한 주소와 설정이 지워집니다. 열린 연결은 그대로 둡니다.", "삭제", true, window, cx, move |window, cx| {
+        let result = cx.global_mut::<Store>().profiles.remove(id);
+        report(result, window, cx);
     });
 }
 

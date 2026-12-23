@@ -6,19 +6,21 @@ use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::{FutureExt as _, StreamExt as _};
-use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Entity, Task};
+use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Entity, Task, Window};
 use tokio::runtime::Handle;
+use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use topos_core::connection::{ConnectionEvent, RemoteInput, RemoteMouseButton};
 use topos_core::profile::{Protocol, Target};
 use topos_core::session::{Screen, Session};
 use topos_core::settings::SettingsData;
-use topos_protocols::clipboard;
+use topos_protocols::ssh::{Client, Login};
+use topos_protocols::{Hooks, clipboard};
 
 use crate::keyhook::HookKey;
 use crate::remote::Tiles;
 use crate::store::{Store, store};
-use crate::theme;
+use crate::{dialogs, theme};
 
 /// 한 번에 이 시간까지만 받은 데이터를 처리하고 화면과 입력에 차례를 넘깁니다.
 const BATCH: Duration = Duration::from_millis(6);
@@ -44,9 +46,14 @@ pub struct Live {
     pub since: Instant,
     pub tiles: Tiles,
     pub keys: UnboundedSender<HookKey>,
+    /// SSH에 연결돼 있으면 파일 패널과 상태 패널이 함께 쓰는 연결입니다.
+    pub ssh: Option<Client>,
+    shared: Option<mpsc::UnboundedReceiver<Client>>,
     options: SettingsData,
     /// 다시 연결할 때만 쓰며 저장하지 않습니다.
     password: String,
+    /// 이 비밀번호로 연결된 적이 있습니다.
+    verified: bool,
     viewport: (u16, u16),
     pressed: Vec<(u8, bool)>,
     rt: Handle,
@@ -83,8 +90,11 @@ pub fn open(open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> {
             since: Instant::now(),
             tiles: Tiles::default(),
             keys,
+            ssh: None,
+            shared: None,
             options: open.options,
             password: open.password,
+            verified: false,
             viewport,
             pressed: Vec::new(),
             rt,
@@ -120,6 +130,36 @@ pub fn close(id: u64, cx: &mut App) {
     });
 }
 
+/// 같은 주소와 사용자로 이미 연결한 비밀번호입니다. 메모리에만 있으며 세션을 닫으면 사라집니다.
+fn known_password(target: &Target, cx: &App) -> Option<String> {
+    let lives = store(cx).lives.iter().map(|(_, live)| live.read(cx));
+    let open = lives.into_iter().find(|l| l.verified && l.target == *target).map(|l| l.password.clone());
+    open.or_else(|| store(cx).tunnels.read(cx).password_for(target))
+}
+
+/// 터미널 없이 SSH에 로그인할 정보를 준비합니다. 비밀번호를 모르면 묻습니다. `then`은 서버의 이름과
+/// 로그인 정보를 받습니다.
+pub fn with_ssh_login(
+    target: Target,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(String, Login, &mut App) + 'static,
+) {
+    let finish = move |target: Target, password: String, cx: &mut App| {
+        let Target::Ssh { host, port, user } = &target else { return };
+        let (host, port, user) = (host.clone(), *port, user.clone());
+        let saved = store(cx).profiles.list().iter().find(|p| p.target == target);
+        let options = saved.map_or(&store(cx).settings, |p| &p.options);
+        let keepalive = options.ssh_keepalive.parse().unwrap_or(0);
+        let name = saved.map_or_else(|| target.address(), |p| p.name.clone());
+        then(name, Login { host, port, user, password, keepalive }, cx);
+    };
+    match known_password(&target, cx) {
+        Some(password) => cx.defer(move |cx| finish(target, password, cx)),
+        None => dialogs::login(target, window, cx, finish),
+    }
+}
+
 impl Live {
     pub fn protocol(&self) -> Protocol {
         self.target.protocol()
@@ -148,9 +188,12 @@ impl Live {
         self.since = Instant::now();
 
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let (share, shared) = mpsc::unbounded_channel();
+        self.shared = Some(shared);
+        let hooks = Hooks { trust: store(cx).trust.clone(), ssh: Some(share) };
         let mut stream = {
             let _runtime = self.rt.enter();
-            topos_protocols::connect(self.id, request, &self.options)
+            topos_protocols::connect(self.id, request, &self.options, hooks)
         };
         let worker = self.rt.spawn(async move {
             while let Some(event) = stream.next().await {
@@ -216,10 +259,15 @@ impl Live {
             ConnectionEvent::Connected(_) => {
                 self.link = Link::Connected;
                 self.since = Instant::now();
+                self.verified = true;
+                self.ssh = self.shared.as_mut().and_then(|s| s.try_recv().ok());
             }
             ConnectionEvent::Disconnected if self.is_open() => self.link = Link::Ended(None),
             ConnectionEvent::Error(e) => self.link = Link::Ended(Some(e.clone())),
             _ => {}
+        }
+        if !self.is_open() {
+            self.ssh = None;
         }
         let frames = matches!(event, ConnectionEvent::Frames(_));
         self.session.handle_event(event);
@@ -238,6 +286,7 @@ impl Live {
     fn stop(&mut self) {
         let connected = self.is_connected();
         self.link = Link::Ended(None);
+        self.ssh = None;
         self.pressed.clear();
         self._events = Task::ready(());
         self.session.shutdown();
