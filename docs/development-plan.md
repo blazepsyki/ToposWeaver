@@ -52,7 +52,7 @@ Windows에서 MobaXterm을 대체하기 위한 기능 격차, 개발 순서, 완
 | 12 | 저장 세션·폴더·최근 접속 | 미구현 | sidebar는 새 SSH 버튼뿐이며 `Session`은 실행 중 상태입니다. JSON에는 연결 프로필이 없습니다. [view](../src/ui/view.rs), [settings_persistence](../src/app/settings_persistence.rs) |
 | 13 | 세션 가져오기·내보내기·공유 | 미구현 | 프로필 schema와 import/export 경로가 없습니다. |
 | 14 | 전역 설정 저장·복원 | 기본 구현 | 실행 파일 옆 JSON 저장·로드와 테스트가 있습니다. 모든 설정의 실제 적용을 뜻하지는 않습니다. [settings_persistence](../src/app/settings_persistence.rs) |
-| 15 | SSH 비밀번호 연결·PTY | 부분 구현 | password 인증, shell, keepalive, resize가 있습니다. 서버 키 신뢰와 종료 처리가 부족합니다. [ssh](../src/connection/ssh.rs) |
+| 15 | SSH 비밀번호 연결·PTY | 부분 구현 | password 인증, shell, keepalive, resize가 있습니다. 서버 키 신뢰가 부족합니다. [ssh](../src/connection/ssh.rs) |
 | 16 | SSH 개인키·passphrase·MFA | 미구현 | `authenticate_password`만 사용합니다. 개인키·keyboard-interactive UI가 없습니다. [ssh](../src/connection/ssh.rs) |
 | 17 | SSH agent 인증·forwarding | 미구현 | forwarding 설정은 저장되지만 연결에서 읽지 않습니다. agent 인증 구현도 없습니다. |
 | 18 | SSH known_hosts·자격 증명 보관 | 미구현 | 서버 키를 항상 허용하고 credential vault는 없습니다. 비밀번호 마스킹은 있습니다. [ssh](../src/connection/ssh.rs), [state](../src/app/state.rs) |
@@ -132,7 +132,7 @@ Windows에서 MobaXterm을 대체하기 위한 기능 격차, 개발 순서, 완
 
 우선 수정의 근거는 [확인된 문제](architecture.md#확인된-문제)의 SEC·TERM·LIFE·RDP·VNC·CFG·PERF·INPUT 항목입니다. K06의 우선순위를 기존 P1에서 P0로 올린 이유는 화면 누락·잘못된 입력이 기존 연결 기능의 정확도 문제이기 때문입니다. 실제 발생 빈도·성능 영향은 미측정입니다. CI를 마지막에 추가하지 않고 K01부터 각 수정과 함께 검증합니다.
 
-K18은 다른 P1 기능의 완료를 기다리지 않고 P1 초반부터 조사합니다. K01·K17의 검증은 이후 모든 작업에 계속 적용합니다. 현재 의존성의 russh·picky-krb pin은 [업그레이드 제약](#최신-버전-적용-예외)을 유지하며, 신규 SSH 기능에 필요한 API가 없으면 해당 작업에서 호환성을 재검토합니다. 업그레이드 자체를 기능 구현 완료로 처리하지 않습니다.
+K18은 다른 P1 기능의 완료를 기다리지 않고 P1 초반부터 조사합니다. K01·K17의 검증은 이후 모든 작업에 계속 적용합니다. russh·picky-krb의 버전 고정은 [2026-12-23 업데이트](#2026-12-23-russhironrdp-업데이트)에서 해제했습니다. 업그레이드 자체를 기능 구현 완료로 처리하지 않습니다.
 
 ### 기능 비교표와 작업의 대응
 
@@ -271,7 +271,33 @@ UI는 GPUI로 교체하고, 연결·세션 모듈은 UI에서 분리해 계속 �
 | 사용하지 않는 선언 | russh-keys와 직접 async-trait를 제거했습니다. async-trait는 필요한 crate의 간접 의존성으로 남아 있습니다. |
 | 새 직접 의존성 | ironrdp-egfx 0.3.0은 이동된 GFX PDU 타입을 사용하기 위해 추가했습니다. picky-krb는 아래 호환성 제약을 위해 직접 선언합니다. |
 
+### 2026-12-23 russh·IronRDP 업데이트
+
+두 버전 고정을 해제하고 관련 crate를 최신으로 올렸습니다. 의존성 충돌은 IronRDP 0.19가 암호화 crate의 안정 버전을 사용하면서 없어졌습니다. 전체 버전은 [직접 의존성](architecture.md#직접-의존성)에 있습니다.
+
+| 항목 | 적용 내용 |
+|---|---|
+| russh | 0.55.0 → 0.66.2입니다. |
+| IronRDP | 0.17.0 → 0.19.0과 관련 crate입니다. 새 설정 필드에는 이전 버전이 보내던 값을 넣어 접속 정보를 유지했습니다. |
+| picky-krb | 직접 선언을 제거했습니다. |
+| RDP worker | 새 `connect_finalize`를 `tokio::spawn`에 넘길 수 없어 세션별 전용 스레드에서 실행합니다. |
+| RDP 서버 이동 요청 | 지원하지 않으므로 오류를 표시하고 연결을 끝냅니다. |
+| SSH 멈춤 수정 | 이전 버전부터 있던 문제입니다. 출력을 읽지 않는 채널 버퍼가 차서 수신 메시지가 100개 정도 쌓이면 연결이 멈췄습니다. 채널에서 직접 읽고, 보내기는 별도 작업으로 나눴습니다. |
+
+| 검증 | 결과 |
+|---|---|
+| `cargo test --locked` | 22 passed·0 failed입니다. ignored 7건은 terminal 1건과 실서버 시험 6건입니다. |
+| 선별 lint·릴리즈 빌드·license | 통과했습니다. |
+| `cargo deny check advisories` | 취약점이 26건에서 0건이 됐습니다. 마지막 7건은 rustls-webpki 0.103.17, libz-sys 1.1.33, url 2.5.9, serde_json 1.0.157로 올려 해결했습니다. chrono를 포함해 유지보수가 중단된 패키지 알림 8건은 남아 있습니다. |
+| 실서버 시험 6건 | 통과했습니다. OpenSSH의 6MB 출력·3MB 붙여넣기·로그인 실패, xrdp·TigerVNC의 화면과 입력, xrdp 연속 5회 접속, NLA 시험 서버의 로그인·실패입니다. 갱신 전 버전은 SSH 대량 출력만 실패했습니다. |
+| 미확인 | Windows RDP 서버, 소리, 클립보드, RDP 재활성화, 제품 창에서의 실행입니다. |
+
+실서버 시험 방법은 [시제품 안내](../prototypes/README.md#제품-연결-코드-시험)에 있습니다.
+
 ### 최신 버전 적용 예외
+
+**2026-12-23에 해제했습니다.** 아래는 2026-10-06 당시의 기록입니다.
+
 
 **모든 crate를 무조건 최신으로 적용한 상태는 아닙니다.** 다음 두 제약은 실제 Cargo resolution·컴파일 실패로 확인했습니다. Cargo.toml에서 exact version으로 고정하여 이후 cargo update에서도 같은 실패 조합을 다시 선택하지 않게 했습니다.
 

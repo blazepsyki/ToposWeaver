@@ -50,7 +50,7 @@ flowchart LR
 
 `ConnectionEvent`는 Connected·Data·Frames·Disconnected·Error이고, `ConnectionInput`은 Data·Resize·RemoteInput·SyncKeyboardIndicators·ReleaseAllModifiers·Shutdown입니다. terminal은 바이트를, 원격 화면은 scancode·Unicode·mouse 입력을 주로 사용합니다. Resize의 cols/rows는 terminal에서 문자 수, 원격 화면에서 pixel 크기입니다.
 
-연결 이벤트는 `Task::run`의 stream으로 앱에 전달됩니다. SSH·Telnet·Serial·PTY는 unfold 기반 상태를, RDP/VNC는 Tokio worker와 채널을 사용합니다. 구조가 같다고 종료·재시도 정책도 같지는 않습니다.
+연결 이벤트는 `Task::run`의 stream으로 앱에 전달됩니다. SSH·Telnet·Serial·PTY는 unfold 기반 상태를, RDP/VNC는 worker와 채널을 사용합니다. VNC worker는 앱의 Tokio runtime에서, RDP worker는 세션별 전용 스레드에서 실행합니다. 구조가 같다고 종료·재시도 정책도 같지는 않습니다.
 
 ### terminal 경로
 
@@ -73,7 +73,7 @@ Renderer는 full 또는 dirty rectangle을 texture에 업로드하고 WGSL에서
 
 | 프로토콜 | 현재 구현 | 누락·검증 상태 |
 |---|---|---|
-| [SSH](../src/connection/ssh.rs) | `russh` password 인증, PTY/shell, keepalive, window change입니다. | 서버 키 무조건 수락, 개인키·agent·MFA·파일 전송·forwarding 없음, EOF/close 처리 부족입니다. |
+| [SSH](../src/connection/ssh.rs) | `russh` password 인증, PTY/shell, keepalive, window change입니다. | 서버 키 무조건 수락, 개인키·agent·MFA·파일 전송·forwarding 없음입니다. 채널이 닫히면 연결 종료로 처리합니다. |
 | [Telnet](../src/connection/telnet.rs) | `nectar` codec, TCP 송수신, IAC escape, NAWS 전송입니다. | 옵션 이벤트를 대부분 무시하고 echo·line ending 설정이 반영되지 않습니다. 평문 통신입니다. |
 | [Serial](../src/connection/serial.rs) | 비동기 read/write split, data bits·stop bits·parity·hardware flow control입니다. | 실물 검증, 포트 탐색·break·신호 제어가 남아 있습니다. |
 | 로컬 PTY | 탐지한 CMD·PowerShell·Bash 실행, reader thread, 입력·resize입니다. | 셸 설정 적용·자식 종료 확인·EOF 전파가 부족하며 자체 Unix runtime은 없습니다. |
@@ -115,13 +115,13 @@ Renderer는 full 또는 dirty rectangle을 texture에 업로드하고 WGSL에서
 | ID | 확인한 사실 | 영향·추론 |
 |---|---|---|
 | SEC-01 | `ssh.rs:18`의 check_server_key가 공개키를 사용하지 않고 Ok(true)를 반환합니다. | known_hosts·최초 신뢰·변경 키 차단이 필요합니다. 실제 공격은 재현하지 않았습니다. |
-| SEC-02 | `rdp.rs`의 connect가 사용하는 ironrdp-tls 0.2.2 rustls backend가 인증서·TLS signature 성공 assertion을 반환합니다. | NLA와 TLS 신뢰는 별개입니다. 정상 검증·사설 CA·pinning이 필요합니다. |
+| SEC-02 | `rdp.rs`의 connect가 사용하는 ironrdp-tls의 `upgrade`는 기본값이 모든 인증서를 받아들이는 것입니다. | NLA와 TLS 신뢰는 별개입니다. 정상 검증·사설 CA·pinning이 필요합니다. 0.3.2부터 검증 정책(`CertificateValidation::Strict`)과 실패 시 사용자에게 물을 수 있는 콜백이 있으므로 K03에서 사용합니다. |
 | SEC-03 | 수정 전 VNC Text 본문이 Data → update info 로그 → 파일로 전달되었습니다. K02에서 해당 경로를 제거하고 byte 길이만 debug 로그에 남깁니다. | 본문·개행을 포함한 clipboard 입력의 진단 로그 제외 회귀가 통과했습니다. OS clipboard 연동은 아직 없습니다. |
 | TERM-01~04 | 아래 최초 분석에서 4건을 재현했습니다. K02 후 TERM-01·02·04 자동 회귀는 통과했고 TERM-03은 ignored로 남아 있습니다. | 공통 terminal의 해당 재현은 수정했으나 전체 TUI·ConPTY 호환성을 보장하지 않습니다. |
 | LIFE-01 | `rdp.rs`의 handle_rdp_input에서 Shutdown은 Ok(())만 반환하고 worker 루프를 종료하지 않습니다. | 종료가 지연될 수 있습니다. 실제 누수는 미측정입니다. |
 | LIFE-02 | 연결 전 sender가 없고 VNC handshake·retry sleep은 취소·전체 timeout이 부족합니다. | 연결 중 탭 닫기·인증 대기에서 취소가 지연될 수 있습니다. |
-| LIFE-03 | Telnet·Serial 오류 후 초기 상태로 돌아갑니다. SSH EOF는 상태를 바꾸지 않고 PTY kill/wait는 명시적으로 관리하지 않습니다. | 재시도·상태 불일치·프로세스 종료 문제의 빈도와 누수는 미측정입니다. |
-| RDP-01 | encode_resize 호출은 있으나 DisplayControlClient 등록이 없습니다. | ironrdp-session 0.11.0은 채널이 없으면 None을 반환합니다. 동적 resize가 미완입니다. |
+| LIFE-03 | Telnet·Serial 오류 후 초기 상태로 돌아갑니다. SSH는 2026-12-23부터 채널이 닫히면 종료 상태로 바꿉니다. PTY kill/wait는 명시적으로 관리하지 않습니다. | 재시도·상태 불일치·프로세스 종료 문제의 빈도와 누수는 미측정입니다. |
+| RDP-01 | encode_resize 호출은 있으나 DisplayControlClient 등록이 없습니다. | ironrdp-session 0.15.0은 채널이 없으면 None을 반환합니다. 동적 resize가 미완입니다. |
 | RDP-02 | GFX capability 광고보다 codec·명령 처리가 좁습니다. | 서버별 화면 누락 가능성을 검증하고 협상·fallback을 보완해야 합니다. |
 | VNC-01 | Tight 협상 후 `vnc.rs`의 JpegImage를 무시합니다. | JPEG 영역 갱신이 누락될 수 있습니다. 모든 Tight 접속 실패를 뜻하지는 않습니다. |
 | CFG-01 | 일부 저장 설정을 연결·layout에서 읽지 않습니다. | UI와 실제 동작이 다릅니다. |
@@ -153,7 +153,7 @@ ConPTY의 기존 CUP/ECH 보정은 K02에서 Windows Local 세션에만 적용�
 
 ### 직접 의존성
 
-다음 명령의 resolve graph로 2026-10-06 Windows x64 직접 의존성을 확인했습니다. 요구 범위가 아니라 lockfile에서 선택한 버전입니다.
+다음 명령의 resolve graph로 2026-12-23 Windows x64 직접 의존성을 확인했습니다. 요구 범위가 아니라 lockfile에서 선택한 버전입니다.
 
 ```powershell
 cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc-windows-msvc
@@ -167,33 +167,32 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | env_logger | 0.11.11 | MIT OR Apache-2.0 |
 | futures | 0.3.34 | MIT OR Apache-2.0 |
 | iced | 0.14.0 | MIT |
-| ironrdp | 0.17.0 | MIT OR Apache-2.0 |
-| ironrdp-cliprdr | 0.7.0 | MIT OR Apache-2.0 |
-| ironrdp-cliprdr-native | 0.7.0 | MIT OR Apache-2.0 |
-| ironrdp-core | 0.2.1 | MIT OR Apache-2.0 |
-| ironrdp-dvc | 0.8.0 | MIT OR Apache-2.0 |
-| ironrdp-egfx | 0.3.0 | MIT OR Apache-2.0 |
-| ironrdp-input | 0.7.0 | MIT OR Apache-2.0 |
-| ironrdp-rdpsnd | 0.9.0 | MIT OR Apache-2.0 |
-| ironrdp-rdpsnd-native | 0.7.0 | MIT OR Apache-2.0 |
-| ironrdp-tls | 0.2.2 | MIT OR Apache-2.0 |
-| ironrdp-tokio | 0.10.0 | MIT OR Apache-2.0 |
+| ironrdp | 0.19.0 | MIT OR Apache-2.0 |
+| ironrdp-cliprdr | 0.10.0 | MIT OR Apache-2.0 |
+| ironrdp-cliprdr-native | 0.10.0 | MIT OR Apache-2.0 |
+| ironrdp-core | 0.3.1 | MIT OR Apache-2.0 |
+| ironrdp-dvc | 0.11.0 | MIT OR Apache-2.0 |
+| ironrdp-egfx | 0.6.0 | MIT OR Apache-2.0 |
+| ironrdp-input | 0.10.0 | MIT OR Apache-2.0 |
+| ironrdp-rdpsnd | 0.12.0 | MIT OR Apache-2.0 |
+| ironrdp-rdpsnd-native | 0.10.0 | MIT OR Apache-2.0 |
+| ironrdp-tls | 0.3.2 | MIT OR Apache-2.0 |
+| ironrdp-tokio | 0.14.0 | MIT OR Apache-2.0 |
 | log | 0.4.34 | MIT OR Apache-2.0 |
 | nectar | 0.4.0 | MIT OR Apache-2.0 |
-| picky-krb | 0.12.4 | MIT OR Apache-2.0 |
 | portable-pty | 0.9.0 | MIT |
-| russh | 0.55.0 | Apache-2.0 |
+| russh | 0.66.2 | Apache-2.0 |
 | serde | 1.0.229 | MIT OR Apache-2.0 |
-| serde_json | 1.0.151 | MIT OR Apache-2.0 |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 |
 | tokio | 1.53.2 | MIT |
 | tokio-serial | 5.5.0 | MIT |
 | tokio-util | 0.7.19 | MIT |
 | unicode-width | 0.2.2 | MIT OR Apache-2.0 |
-| vnc-rs | 0.6.0 | MIT OR Apache-2.0 |
+| vnc-rs | 0.6.1 | MIT OR Apache-2.0 |
 | vte | 0.15.0 | Apache-2.0 OR MIT |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 |
 
-역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 이동된 GFX PDU 타입을 사용하기 위해 추가했으며 OpenH264 feature는 켜지 않았습니다. picky-krb는 sspi와의 호환성을 유지하는 직접 버전 제약입니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 적용 예외는 [업그레이드 기록](development-plan.md#의존성-업그레이드-기록)에 있습니다.
+역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 이동된 GFX PDU 타입을 사용하기 위해 추가했으며 OpenH264 feature는 켜지 않았습니다. picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 적용 예외는 [업그레이드 기록](development-plan.md#의존성-업그레이드-기록)에 있습니다.
 
 ### MPL-2.0과 간접 의존성
 
@@ -211,6 +210,6 @@ MPL 코드를 변경하지 않고 직접 컴파일하여 외부 배포하는 경
 
 ## 근거와 갱신 원칙
 
-source 행 번호는 기준 commit입니다. 업그레이드 후 TLS는 Cargo registry의 `ironrdp-tls-0.2.2/src/rustls.rs`, resize는 `ironrdp-session-0.11.0/src/active_stage.rs`, Serial 간접 의존성은 metadata에서 재확인했습니다. 최초 분석의 source 행 번호는 API 변경으로 달라질 수 있습니다.
+source 행 번호는 기준 commit입니다. 업그레이드 후 TLS는 Cargo registry의 `ironrdp-tls-0.3.2/src/rustls.rs`, resize는 `ironrdp-session-0.15.0/src/active_stage.rs`, Serial 간접 의존성은 metadata에서 재확인했습니다. 최초 분석의 source 행 번호는 API 변경으로 달라질 수 있습니다.
 
 기능 변경 시 이 문서의 구현·제약과 개발 계획의 검증 결과를 함께 갱신하셔야 합니다. 코드 구현만으로 실서버 검증까지 완료 처리하지 않으셔야 합니다. 이번 업그레이드에서 ironrdp-egfx 0.3.0 게시와 PDU 이동을 확인했습니다. codec 추가 기능은 활성화하지 않았으며 과거 “게시 대기” 기록을 현재 사실로 사용하지 않습니다.
