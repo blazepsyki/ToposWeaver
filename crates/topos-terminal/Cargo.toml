@@ -1,0 +1,9 @@
+[package]
+name = "topos-terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# UI 라이브러리를 추가하지 않습니다. CI에서 검사합니다.
+[dependencies]
+alacritty_terminal = { version = "0.26.0", default-features = false }

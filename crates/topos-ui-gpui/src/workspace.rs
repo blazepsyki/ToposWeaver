@@ -1,0 +1,775 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! 주 창입니다. 양쪽 아이콘 줄, 접을 수 있는 옆 패널, 자유롭게 나누는 가운데 탭 영역으로 이루어집니다.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{prelude::*, *};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::dock::*;
+use gpui_component::{
+    ActiveTheme as _, Icon, Placement, Root, Selectable as _, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex,
+};
+use gpui_kit_assets::IconName;
+use topos_core::profile::{Profile, Target};
+use topos_core::settings::SettingsData;
+
+use crate::home::Home;
+use crate::info::Info;
+use crate::live::{self, Live, Open};
+use crate::session_panel::{Copy, Paste, SessionPanel};
+use crate::settings_view::SettingsView;
+use crate::sidebar::Sidebar;
+use crate::store::{LeftPanel, Store, change_prefs, store};
+use crate::{dialogs, editor, paint, quick_open, theme};
+
+actions!(
+    workspace,
+    [QuickOpen, NewSession, CloseTab, SplitRight, SplitDown, ToggleBroadcast, ToggleOverview, NextTab, PreviousTab]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-shift-p", QuickOpen, None),
+        KeyBinding::new("ctrl-shift-n", NewSession, None),
+        KeyBinding::new("ctrl-shift-w", CloseTab, None),
+        KeyBinding::new("ctrl-shift-e", SplitRight, None),
+        KeyBinding::new("ctrl-shift-o", SplitDown, None),
+        KeyBinding::new("ctrl-shift-b", ToggleBroadcast, None),
+        KeyBinding::new("ctrl-shift-a", ToggleOverview, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new("ctrl-shift-c", Copy, Some("Session")),
+        KeyBinding::new("ctrl-shift-v", Paste, Some("Session")),
+        KeyBinding::new("shift-insert", Paste, Some("Session")),
+    ]);
+}
+
+#[derive(Clone, Copy)]
+pub enum Arrange {
+    Tabs,
+    Columns,
+    Rows,
+    Grid,
+}
+
+pub struct Workspace {
+    dock: Entity<DockArea>,
+    _skin: Rc<DockSkin>,
+    sidebar: Entity<Sidebar>,
+    info: Entity<Info>,
+    focus: FocusHandle,
+    overview: bool,
+    _tick: Task<()>,
+}
+
+/// 작업 공간의 창에서 `f`를 실행합니다. 별도 창에서 주 창을 바꿀 때 씁니다.
+pub fn with_workspace(cx: &mut App, f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)) {
+    let Some((workspace, window)) = store(cx).workspace.clone() else { return };
+    let _ = window.update(cx, |_, window, cx| workspace.update(cx, |workspace, cx| f(workspace, window, cx)));
+}
+
+// ── 세션 열기와 닫기 ────────────────────────────────────────────────────
+
+/// 저장한 세션을 엽니다. 필요하면 로그인 정보를 먼저 묻습니다.
+pub fn open_profile(id: u64, window: &mut Window, cx: &mut App) {
+    let Some(p) = store(cx).profiles.get(id).cloned() else { return };
+    let Profile { name, target, options, .. } = p;
+    start(Open { name, target, profile: Some(id), options, password: String::new() }, window, cx);
+}
+
+/// 저장하지 않은 주소를 엽니다.
+pub fn open_target(target: Target, window: &mut Window, cx: &mut App) {
+    open_named(target.address(), target, window, cx);
+}
+
+pub fn open_named(name: String, target: Target, window: &mut Window, cx: &mut App) {
+    let options: SettingsData = store(cx).settings.clone();
+    start(Open { name, target, profile: None, options, password: String::new() }, window, cx);
+}
+
+fn start(open: Open, window: &mut Window, cx: &mut App) {
+    if open.target.needs_login() {
+        dialogs::login(open, window, cx);
+    } else {
+        cx.defer(move |cx| launch(open, cx));
+    }
+}
+
+pub fn launch(open: Open, cx: &mut App) {
+    if let Some(id) = open.profile {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        if let Err(e) = cx.global_mut::<Store>().profiles.update(id, |p| p.last_used = Some(now)) {
+            log::warn!("최근 접속 시각을 저장하지 못했습니다: {e}");
+        }
+    }
+    with_workspace(cx, |workspace, window, cx| {
+        workspace.set_overview(false, window, cx);
+        let viewport = workspace.remote_viewport(window, cx);
+        let beside = store(cx).active;
+        let live = live::open(open, viewport, cx);
+        workspace.add_session(live, beside, window, cx);
+    });
+}
+
+/// 연결 중인 세션이면 확인을 받고 닫습니다.
+pub fn request_close(id: u64, window: &mut Window, cx: &mut App) {
+    let Some(live) = store(cx).live(id).cloned() else { return };
+    let live = live.read(cx);
+    if !live.is_open() || !store(cx).prefs.confirm_close {
+        return cx.defer(move |cx| close_now(id, cx));
+    }
+    let name = live.name.clone();
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        alert
+            .confirm()
+            .title(format!("'{name}' 연결을 끊고 닫겠습니까?"))
+            .description("실행 중인 프로그램이 종료될 수 있습니다. 설정에서 이 확인을 끌 수 있습니다.")
+            .ok_text("끊고 닫기")
+            .cancel_text("취소")
+            .on_ok(move |_, _, cx| {
+                cx.defer(move |cx| close_now(id, cx));
+                true
+            })
+    });
+}
+
+pub fn close_now(id: u64, cx: &mut App) {
+    let detached = cx.global_mut::<Store>().detached.remove(&id);
+    if let Some(window) = detached {
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+    }
+    with_workspace(cx, |workspace, window, cx| {
+        workspace.remove_session(id, window, cx);
+        live::close(id, cx);
+        workspace.keep_home(window, cx);
+    });
+}
+
+/// 열린 세션을 앞으로 가져옵니다.
+pub fn reveal(id: u64, cx: &mut App) {
+    if let Some(window) = store(cx).detached.get(&id).copied() {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
+    with_workspace(cx, |workspace, window, cx| {
+        workspace.set_overview(false, window, cx);
+        if let Some(panel) = workspace.session(id, cx) {
+            let focus = panel.read(cx).focus_handle(cx);
+            workspace.dock.update(cx, |dock, cx| dock.select_panel(panel.entity_id().into(), window, cx));
+            window.focus(&focus, cx);
+        }
+    });
+}
+
+// ── 별도 창 ─────────────────────────────────────────────────────────────
+
+struct Detached(Entity<SessionPanel>);
+
+impl Render for Detached {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().bg(cx.theme().background).text_color(cx.theme().foreground).child(self.0.clone())
+    }
+}
+
+/// 탭을 별도 창으로 옮깁니다. 연결은 그대로이며, 창을 닫으면 탭으로 돌아옵니다.
+pub fn detach(id: u64, cx: &mut App) {
+    if store(cx).detached.contains_key(&id) {
+        return;
+    }
+    let Some(live) = store(cx).live(id).cloned() else { return };
+    with_workspace(cx, |workspace, window, cx| {
+        workspace.remove_session(id, window, cx);
+        workspace.keep_home(window, cx);
+    });
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1000.), px(680.)), cx))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(format!("{} - ToposWeaver", live.read(cx).name).into()),
+            ..Default::default()
+        }),
+        focus: !store(cx).background,
+        inactive_frame_interval: None,
+        ..Default::default()
+    };
+    cx.open_window(options, move |window, cx| {
+        let panel = cx.new(|cx| SessionPanel::new(live, true, window, cx));
+        cx.global_mut::<Store>().detached.insert(id, Window::window_handle(window));
+        window.focus(&panel.read(cx).focus_handle(cx), cx);
+        window.on_window_should_close(cx, move |_, cx| {
+            cx.defer(move |cx| attach(id, cx));
+            false
+        });
+        let view = cx.new(|_| Detached(panel));
+        cx.new(|cx| Root::new(view, window, cx))
+    })
+    .detach();
+}
+
+/// 별도 창의 세션을 탭으로 되돌립니다.
+pub fn attach(id: u64, cx: &mut App) {
+    let Some(old) = cx.global_mut::<Store>().detached.remove(&id) else { return };
+    let _ = old.update(cx, |_, window, _| window.remove_window());
+    let Some(live) = store(cx).live(id).cloned() else { return };
+    with_workspace(cx, |workspace, window, cx| workspace.add_session(live, None, window, cx));
+}
+
+// ── 작업 공간 ───────────────────────────────────────────────────────────
+
+pub fn tab_close<F>(id: u64, close: F, cx: &App) -> impl IntoElement + use<F>
+where
+    F: Fn(&mut Window, &mut App) + 'static,
+{
+    let hover = cx.theme().secondary_active;
+    div()
+        .id(("close-tab", id))
+        .flex_none()
+        .p_0p5()
+        .rounded_sm()
+        .hover(move |s| s.bg(hover))
+        .child(Icon::new(IconName::X).xsmall())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            close(window, cx);
+        })
+}
+
+/// 시작 화면과 설정 탭의 닫기 단추입니다.
+pub fn view_close<P: Panel>(cx: &mut Context<P>) -> impl IntoElement + use<P> {
+    let panel = cx.entity();
+    let id = panel.entity_id().as_u64();
+    let close = move |_: &mut Window, cx: &mut App| {
+        let panel = panel.clone();
+        cx.defer(move |cx| with_workspace(cx, |workspace, window, cx| workspace.close_view(panel, window, cx)));
+    };
+    tab_close(id, close, cx)
+}
+
+impl Workspace {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (dock, skin) = DockSkin::dock_area("main", None, window, cx);
+        skin.set_panel_style(PanelStyle::TabBar, cx);
+        skin.set_toggle_button_visible(false, cx);
+        dock.update(cx, |dock, cx| dock.set_center_emptiable(true, window, cx));
+        cx.global_mut::<Store>().workspace = Some((cx.weak_entity(), Window::window_handle(window)));
+        // 연결 시간과 미리보기를 갱신합니다.
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let refresh = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.info.update(cx, |_, cx| cx.notify());
+                    if this.overview {
+                        cx.notify();
+                    }
+                };
+                if this.update(cx, refresh).is_err() {
+                    break;
+                }
+            }
+        });
+        cx.observe_global::<Store>(|_, cx| cx.notify()).detach();
+        let this = Self {
+            dock,
+            _skin: skin,
+            sidebar: cx.new(|cx| Sidebar::new(window, cx)),
+            info: cx.new(Info::new),
+            focus: cx.focus_handle(),
+            overview: false,
+            _tick: tick,
+        };
+        this.keep_home(window, cx);
+        window.focus(&this.focus, cx);
+        window.on_window_should_close(cx, confirm_quit);
+        this
+    }
+
+    fn panels(&self, cx: &App) -> Vec<Arc<dyn gpui_component::dock::BasePanelView>> {
+        let dock = self.dock.read(cx);
+        let ids = dock.layout(DockPlacement::Center).into_iter().flat_map(|tree| tree.panels());
+        ids.filter_map(|id| dock.panel(id).cloned()).collect()
+    }
+
+    fn sessions(&self, cx: &App) -> Vec<Entity<SessionPanel>> {
+        self.panels(cx).into_iter().filter_map(|p| p.view().downcast().ok()).collect()
+    }
+
+    fn session(&self, id: u64, cx: &App) -> Option<Entity<SessionPanel>> {
+        self.sessions(cx).into_iter().find(|p| p.read(cx).id == id)
+    }
+
+    /// 마지막으로 쓴 세션의 탭입니다.
+    fn active(&self, cx: &App) -> Option<Entity<SessionPanel>> {
+        self.session(store(cx).active?, cx)
+    }
+
+    /// 새 원격 화면이 들어갈 자리의 픽셀 크기입니다.
+    fn remote_viewport(&self, window: &Window, cx: &App) -> (u16, u16) {
+        const TAB_AND_BAR: f32 = 60.;
+        let area = self.dock.read(cx).bounds().size;
+        let device = |v: f32| (v * window.scale_factor()).clamp(640., 8192.) as u16;
+        (device(f32::from(area.width)), device(f32::from(area.height) - TAB_AND_BAR))
+    }
+
+    /// `beside` 세션이 있는 탭 묶음에 넣고, 없으면 첫 묶음에 넣습니다.
+    fn add_session(&mut self, live: Entity<Live>, beside: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let node = beside.and_then(|id| self.session(id, cx)).and_then(|p| self.node_of(p.entity_id(), cx));
+        let panel = cx.new(|cx| SessionPanel::new(live, false, window, cx));
+        let focus = panel.read(cx).focus_handle(cx);
+        self.dock.update(cx, |dock, cx| {
+            let id: PanelId = panel.entity_id().into();
+            dock.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx);
+            if let Some(node) = node {
+                dock.move_panel(id, InsertTarget::Tabs { node, ix: None, activate: true }, window, cx);
+            }
+            dock.select_panel(id, window, cx);
+        });
+        window.focus(&focus, cx);
+    }
+
+    fn node_of(&self, panel: EntityId, cx: &App) -> Option<NodeId> {
+        self.dock.read(cx).layout(DockPlacement::Center)?.find_panel_node(panel.into())
+    }
+
+    fn remove_session(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = self.session(id, cx) {
+            self.dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
+        }
+    }
+
+    /// 탭이 하나도 없으면 시작 화면을 보여 줍니다.
+    fn keep_home(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panels(cx).is_empty() {
+            self.show(Home::new, window, cx);
+        }
+    }
+
+    /// 시작 화면이나 설정처럼 하나만 있는 탭을 보여 주고, 없으면 만듭니다.
+    fn show<P: Panel>(
+        &self,
+        create: impl FnOnce(&mut Window, &mut Context<P>) -> P,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self.panels(cx).into_iter().find_map(|p| p.view().downcast::<P>().ok());
+        let panel = found.unwrap_or_else(|| cx.new(|cx| create(window, cx)));
+        self.dock.update(cx, |dock, cx| {
+            let id: PanelId = panel.entity_id().into();
+            dock.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx);
+            dock.select_panel(id, window, cx);
+        });
+    }
+
+    fn close_view<P: Panel>(&mut self, panel: Entity<P>, window: &mut Window, cx: &mut Context<Self>) {
+        self.dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
+        self.keep_home(window, cx);
+    }
+
+    fn split(&mut self, placement: Placement, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.active(cx) else { return };
+        let Some(node) = self.node_of(panel.entity_id(), cx) else { return };
+        self.dock.update(cx, |dock, cx| dock.split_at(node, panel.entity_id().into(), placement, window, cx));
+    }
+
+    /// 활성 탭을 옆으로 나눌 수 있는지입니다. 묶음에 탭이 둘 이상 있어야 합니다.
+    fn can_split(&self, cx: &App) -> bool {
+        let count = || {
+            let node = self.node_of(self.active(cx)?.entity_id(), cx)?;
+            let tree = self.dock.read(cx).layout(DockPlacement::Center)?;
+            match tree.find_node(node)?.kind() {
+                PaneRef::Tabs { panels, .. } => Some(panels.len()),
+                PaneRef::Split { .. } => None,
+            }
+        };
+        count().is_some_and(|n| n > 1)
+    }
+
+    /// 열린 세션을 한 번에 배치합니다. 시작 화면과 설정은 첫 묶음에 함께 둡니다.
+    pub fn arrange(&mut self, how: Arrange, window: &mut Window, cx: &mut Context<Self>) {
+        let panels = self.panels(cx);
+        let (sessions, others): (Vec<_>, Vec<_>) =
+            panels.into_iter().partition(|p| p.view().downcast::<SessionPanel>().is_ok());
+        if sessions.is_empty() {
+            return;
+        }
+        let per_row = match how {
+            Arrange::Tabs => 0,
+            Arrange::Columns => sessions.len(),
+            Arrange::Rows => 1,
+            Arrange::Grid => (sessions.len() as f32).sqrt().ceil() as usize,
+        };
+        let mut others = Some(others);
+        let mut group = |sessions: &[Arc<dyn gpui_component::dock::BasePanelView>], cx: &App| {
+            let mut tabs = DockLayout::tabs();
+            for panel in sessions.iter().chain(others.take().iter().flatten()) {
+                tabs = tabs.panel_view(panel.clone(), cx);
+            }
+            tabs
+        };
+        let center = if per_row == 0 {
+            DockLayout::h_split().child(group(&sessions, cx), None)
+        } else {
+            sessions.chunks(per_row).fold(DockLayout::v_split(), |rows, row| {
+                let columns = row.iter().fold(DockLayout::h_split(), |columns, one| {
+                    columns.child(group(std::slice::from_ref(one), cx), None)
+                });
+                rows.child(columns, None)
+            })
+        };
+        self.dock.update(cx, |dock, cx| dock.set_center(center, window, cx));
+        self.set_overview(false, window, cx);
+        cx.notify();
+    }
+
+    fn cycle(&mut self, step: isize, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = store(cx).lives.iter().map(|(id, _)| *id).collect();
+        let Some(at) = ids.iter().position(|id| Some(*id) == store(cx).active) else { return };
+        let next = ids[(at as isize + step).rem_euclid(ids.len() as isize) as usize];
+        cx.defer(move |cx| reveal(next, cx));
+    }
+
+    fn set_overview(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overview != on {
+            self.overview = on;
+            if on {
+                // 가려진 원격 화면으로 키가 가지 않게 합니다.
+                window.focus(&self.focus, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn open_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_overview(false, window, cx);
+        self.show(Home::new, window, cx);
+    }
+
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_overview(false, window, cx);
+        self.show(SettingsView::new, window, cx);
+    }
+
+    pub fn toggle_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = !self.overview && !store(cx).lives.is_empty();
+        self.set_overview(on, window, cx);
+    }
+
+    // ── 그리기 ──────────────────────────────────────────────────────────
+
+    fn left_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let left = store(cx).prefs.left_panel;
+        let dark = cx.theme().is_dark();
+        strip(cx)
+            .border_r_1()
+            .child(strip_button("home", IconName::House, "시작 화면", Placement::Right).on_click(
+                cx.listener(|this, _, window, cx| this.open_home(window, cx)),
+            ))
+            .child(
+                strip_button("sessions", IconName::Server, "세션 목록", Placement::Right)
+                    .selected(left == Some(LeftPanel::Sessions))
+                    .on_click(|_, window, cx| {
+                        let result = change_prefs(cx, |p| {
+                            p.left_panel = if p.left_panel.is_some() { None } else { Some(LeftPanel::Sessions) };
+                        });
+                        dialogs::report(result, window, cx);
+                    }),
+            )
+            .child(strip_button("new", IconName::Plus, "새 세션 (Ctrl+Shift+N)", Placement::Right).on_click(
+                |_, window, cx| editor::open(None, window, cx),
+            ))
+            .child(strip_button("import", IconName::FileInput, "MobaXterm 세션 가져오기", Placement::Right).on_click(
+                |_, window, cx| dialogs::import_sessions(window, cx),
+            ))
+            .child(div().flex_1())
+            .child(
+                strip_button(
+                    "theme",
+                    if dark { IconName::Sun } else { IconName::Moon },
+                    if dark { "밝은 테마로 바꾸기" } else { "어두운 테마로 바꾸기" },
+                    Placement::Right,
+                )
+                .on_click(move |_, window, cx| {
+                    let name = if dark { theme::LIGHT } else { theme::DARK };
+                    let result = change_prefs(cx, |p| p.theme = name.into());
+                    dialogs::report(result, window, cx);
+                    crate::apply_look(cx);
+                }),
+            )
+            .child(strip_button("settings", IconName::Settings, "설정", Placement::Right).on_click(
+                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+            ))
+    }
+
+    fn right_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let any = !store(cx).lives.is_empty();
+        let split = self.can_split(cx);
+        let terminals = store(cx).lives.iter().any(|(_, live)| live.read(cx).is_terminal());
+        let tool = |name, icon, tip, enabled: bool| {
+            use gpui_component::Disableable as _;
+            strip_button(name, icon, tip, Placement::Left).disabled(!enabled)
+        };
+        strip(cx)
+            .border_l_1()
+            .child(tool("info", IconName::Info, "세션 정보", true).selected(store(cx).prefs.right_panel).on_click(
+                |_, window, cx| {
+                    let result = change_prefs(cx, |p| p.right_panel = !p.right_panel);
+                    dialogs::report(result, window, cx);
+                },
+            ))
+            .child(tool("right", IconName::Columns2, "현재 탭을 오른쪽에 나란히 (Ctrl+Shift+E)", split).on_click(
+                cx.listener(|this, _, window, cx| this.split(Placement::Right, window, cx)),
+            ))
+            .child(tool("down", IconName::Rows2, "현재 탭을 아래에 나란히 (Ctrl+Shift+O)", split).on_click(
+                cx.listener(|this, _, window, cx| this.split(Placement::Bottom, window, cx)),
+            ))
+            .child(
+                tool("overview", IconName::LayoutGrid, "열린 세션 전체 보기 (Ctrl+Shift+A)", any)
+                    .selected(self.overview)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_overview(window, cx))),
+            )
+            .child(
+                tool("broadcast", IconName::RadioTower, "여러 터미널에 동시 입력 (Ctrl+Shift+B)", terminals)
+                    .selected(store(cx).broadcast.is_some())
+                    .on_click(|_, _, cx| toggle_broadcast(cx)),
+            )
+    }
+
+    /// 열린 세션을 모두 작은 화면으로 보여 줍니다.
+    fn overview(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let lives: Vec<_> = store(cx).lives.iter().map(|(_, live)| live.clone()).collect();
+        let arrange = |name, icon, label, how| {
+            Button::new(name).small().icon(icon).label(label).on_click(
+                cx.listener(move |this: &mut Self, _, window, cx| this.arrange(how, window, cx)),
+            )
+        };
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .p_3()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(div().flex_1().child(format!("열린 세션 {}개", lives.len())))
+                    .child(arrange("tabs", IconName::PanelTop, "한 묶음으로", Arrange::Tabs))
+                    .child(arrange("columns", IconName::Columns2, "가로로 나란히", Arrange::Columns))
+                    .child(arrange("rows", IconName::Rows2, "세로로 나란히", Arrange::Rows))
+                    .child(arrange("grid", IconName::LayoutGrid, "바둑판", Arrange::Grid))
+                    .child(Button::new("back").small().ghost().icon(IconName::X).tooltip("닫기 (Esc)").on_click(
+                        cx.listener(|this, _, window, cx| this.set_overview(false, window, cx)),
+                    )),
+            )
+            .child(
+                div().id("overview").flex_1().min_h_0().overflow_y_scroll().p_4().child(
+                    h_flex().flex_wrap().items_start().gap_4().children(lives.into_iter().map(|live| live_card(live, px(320.), px(200.), cx))),
+                ),
+            )
+    }
+}
+
+/// 열린 세션의 미리보기 카드입니다. 누르면 그 세션으로 갑니다.
+pub fn live_card(entity: Entity<Live>, width: Pixels, height: Pixels, cx: &App) -> impl IntoElement + use<> {
+    let live = entity.read(cx);
+    let id = live.id;
+    let active = store(cx).active == Some(id);
+    let hover = cx.theme().ring;
+    v_flex()
+        .id(("card", id))
+        .group("card")
+        .flex_none()
+        .w(width)
+        .rounded(cx.theme().radius_lg)
+        .overflow_hidden()
+        .border_1()
+        .border_color(if active { cx.theme().ring } else { cx.theme().border })
+        .bg(cx.theme().sidebar)
+        .cursor_pointer()
+        .hover(move |s| s.border_color(hover))
+        .on_click(move |_, _, cx| cx.defer(move |cx| reveal(id, cx)))
+        .child(
+            div()
+                .h(height)
+                .w_full()
+                .p_1()
+                .bg(if live.is_terminal() { cx.theme().background } else { black() })
+                .child(paint::preview(entity.clone())),
+        )
+        .child(
+            h_flex()
+                .p_2()
+                .gap_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(
+                    Icon::new(theme::protocol_icon(live.protocol()))
+                        .small()
+                        .text_color(theme::protocol_color(live.protocol(), cx)),
+                )
+                .child(paint::two_lines(live.name.clone(), live.target.address(), cx))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(paint::status_text(live)))
+                .child(paint::status_dot(live, cx))
+                .child(tab_close(id, move |window, cx| request_close(id, window, cx), cx)),
+        )
+}
+
+fn strip(cx: &App) -> Div {
+    v_flex().flex_none().w_11().h_full().py_2().gap_1().items_center().bg(cx.theme().tab_bar).border_color(cx.theme().border)
+}
+
+fn strip_button(name: &'static str, icon: IconName, tip: &'static str, side: Placement) -> Button {
+    Button::new(name).ghost().icon(Icon::new(icon).size_5()).tooltip(tip).tooltip_placement(side)
+}
+
+pub fn toggle_broadcast(cx: &mut App) {
+    let store = cx.global_mut::<Store>();
+    store.broadcast = if store.broadcast.is_some() { None } else { Some(Default::default()) };
+}
+
+/// 연결 중인 세션이 있으면 확인을 받고 앱을 끝냅니다.
+fn confirm_quit(window: &mut Window, cx: &mut App) -> bool {
+    let open = store(cx).lives.iter().filter(|(_, live)| live.read(cx).is_open()).count();
+    if open == 0 || !store(cx).prefs.confirm_close {
+        cx.quit();
+        return true;
+    }
+    if !window.has_active_dialog(cx) {
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .confirm()
+                .title(format!("연결 {open}개를 끊고 종료하겠습니까?"))
+                .description("실행 중인 프로그램이 종료될 수 있습니다.")
+                .ok_text("종료")
+                .cancel_text("취소")
+                .on_ok(|_, _, cx| {
+                    cx.quit();
+                    true
+                })
+        });
+    }
+    false
+}
+
+/// 너비를 바꿀 수 있는 양쪽 패널입니다.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Left,
+    Right,
+}
+
+const STRIP_WIDTH: f32 = 38.;
+const SIDE_WIDTHS: std::ops::RangeInclusive<f32> = 180.0..=480.0;
+
+impl Workspace {
+    /// 다른 패널을 여닫거나 창 크기를 바꿔도 너비가 그대로인 옆 패널입니다.
+    fn side(&self, side: Side, content: AnyView, cx: &App) -> Div {
+        let prefs = &store(cx).prefs;
+        let width = if side == Side::Left { prefs.left_width } else { prefs.right_width };
+        let ring = cx.theme().ring;
+        div()
+            .relative()
+            .flex_none()
+            .h_full()
+            .w(px(width.clamp(*SIDE_WIDTHS.start(), *SIDE_WIDTHS.end())))
+            .border_color(cx.theme().border)
+            .map(|d| if side == Side::Left { d.border_r_1() } else { d.border_l_1() })
+            .child(content)
+            .child(
+                div()
+                    .id("handle")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(5.))
+                    .map(|d| if side == Side::Left { d.right_0() } else { d.left_0() })
+                    .occlude()
+                    .cursor_col_resize()
+                    .hover(move |s| s.bg(ring.opacity(0.5)))
+                    .on_drag(side, |_, _, _, cx| cx.new(|_| Empty)),
+            )
+    }
+
+    fn resize_side(&mut self, e: &DragMoveEvent<Side>, _: &mut Window, cx: &mut Context<Self>) {
+        let x = e.event.position.x;
+        let side = *e.drag(cx);
+        let width = if side == Side::Left { x - e.bounds.left() } else { e.bounds.right() - x };
+        let width = (f32::from(width) - STRIP_WIDTH).clamp(*SIDE_WIDTHS.start(), *SIDE_WIDTHS.end());
+        let prefs = &mut cx.global_mut::<Store>().prefs;
+        *(if side == Side::Left { &mut prefs.left_width } else { &mut prefs.right_width }) = width;
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let prefs = &store(cx).prefs;
+        let (left, right) = (prefs.left_panel.is_some(), prefs.right_panel);
+        let center = if self.overview { self.overview(cx).into_any_element() } else { self.dock.clone().into_any_element() };
+        v_flex()
+            .size_full()
+            .track_focus(&self.focus)
+            .key_context("Workspace")
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .on_action(cx.listener(|_, _: &QuickOpen, window, cx| quick_open::open(window, cx)))
+            .on_action(cx.listener(|_, _: &NewSession, window, cx| editor::open(None, window, cx)))
+            .on_action(cx.listener(|_, _: &CloseTab, window, cx| {
+                if let Some(id) = store(cx).active {
+                    request_close(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                if this.can_split(cx) {
+                    this.split(Placement::Right, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
+                if this.can_split(cx) {
+                    this.split(Placement::Bottom, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|_, _: &ToggleBroadcast, _, cx| toggle_broadcast(cx)))
+            .on_action(cx.listener(|this, _: &ToggleOverview, window, cx| this.toggle_overview(window, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.cycle(-1, cx)))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if this.overview && e.keystroke.key == "escape" {
+                    this.set_overview(false, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                TitleBar::new().child(
+                    h_flex()
+                        .w_full()
+                        .gap_4()
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("ToposWeaver"))
+                        .child(
+                            Button::new("quick-open")
+                                .small()
+                                .outline()
+                                .icon(IconName::Search)
+                                .label("세션 찾기와 빠른 실행   Ctrl+Shift+P")
+                                .on_click(|_, window, cx| quick_open::open(window, cx)),
+                        ),
+                ),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .on_drag_move(cx.listener(Self::resize_side))
+                    .on_drop(cx.listener(|_, _: &Side, window, cx| {
+                        let result = change_prefs(cx, |_| ());
+                        dialogs::report(result, window, cx);
+                    }))
+                    .child(self.left_strip(cx))
+                    .when(left, |row| row.child(self.side(Side::Left, self.sidebar.clone().into(), cx)))
+                    .child(div().flex_1().min_w_0().h_full().child(center))
+                    .when(right, |row| row.child(self.side(Side::Right, self.info.clone().into(), cx)))
+                    .child(self.right_strip(cx)),
+            )
+    }
+}

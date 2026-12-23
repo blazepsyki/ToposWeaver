@@ -10,17 +10,15 @@ use super::remote_keys::{
     route_key_released, RoutedKeyEvent,
 };
 
-use super::{Message, SessionKind, State};
+use super::terminal_keys::terminal_key;
+use super::{Message, State, TabKind};
 
 pub fn subscription(state: &State) -> Subscription<Message> {
-    let active_kind = state.sessions.get(state.active_index).map(|s| &s.kind);
-    let is_welcome = matches!(active_kind, Some(SessionKind::Welcome));
-    let is_terminal = matches!(active_kind, Some(SessionKind::Terminal));
-    let remote_supports_secure_attention = state
-        .sessions
-        .get(state.active_index)
-        .map(|session| session.is_rdp_display())
-        .unwrap_or(false);
+    let active_tab = state.tabs.get(state.active_index);
+    let is_welcome = matches!(active_tab.map(|tab| &tab.kind), Some(TabKind::Welcome));
+    let session = state.active_session();
+    let is_terminal = session.is_some_and(|session| session.terminal().is_some());
+    let remote_supports_secure_attention = session.is_some_and(|session| session.is_rdp());
 
     let mouse_sub = event::listen_with(|event, _status, _window| match event {
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -29,10 +27,8 @@ pub fn subscription(state: &State) -> Subscription<Message> {
         iced::Event::Window(window::Event::Resized(size)) => {
             Some(Message::WindowSizeChanged(size.width, size.height))
         }
-        iced::Event::Window(window::Event::Focused) => {
-            Some(Message::SyncRemoteKeyboardIndicators)
-        }
-        iced::Event::Window(window::Event::Unfocused) => Some(Message::ReleaseRemoteModifiers),
+        iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocused(true)),
+        iced::Event::Window(window::Event::Unfocused) => Some(Message::WindowFocused(false)),
         _ => None,
     });
 
@@ -77,89 +73,13 @@ pub fn subscription(state: &State) -> Subscription<Message> {
             },
             iced::Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
-                text: key_text,
+                text,
+                physical_key,
                 location,
                 modifiers,
                 ..
-            }) => {
-                let ctrl = modifiers.control();
-
-                if ctrl
-                    && matches!(key, keyboard::Key::Character(ref c) if c == "c" || c == "C" || c == "v" || c == "V")
-                {
-                    return Some(Message::TryHandleKey(key.clone(), modifiers));
-                }
-                if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
-                    return Some(Message::TryHandleKey(key.clone(), modifiers));
-                }
-
-                let mut bytes = Vec::new();
-                let is_numpad = matches!(location, keyboard::Location::Numpad);
-                let numpad_text = if is_numpad {
-                    key_text.as_deref().filter(|s| {
-                        !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || ".-+*/".contains(c))
-                    })
-                } else {
-                    None
-                };
-
-                if let Some(s) = numpad_text {
-                    bytes.extend_from_slice(s.as_bytes());
-                } else {
-                    match &key {
-                        keyboard::Key::Named(keyboard::key::Named::Enter) => {
-                            bytes.extend_from_slice(b"\r")
-                        }
-                        keyboard::Key::Named(keyboard::key::Named::Backspace) => bytes.push(b'\x7f'),
-                        keyboard::Key::Named(keyboard::key::Named::Tab) => bytes.extend_from_slice(b"\t"),
-                        keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
-                            bytes.extend_from_slice(b"\x1b[A")
-                        }
-                        keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
-                            bytes.extend_from_slice(b"\x1b[B")
-                        }
-                        keyboard::Key::Named(keyboard::key::Named::ArrowRight) => {
-                            bytes.extend_from_slice(b"\x1b[C")
-                        }
-                        keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
-                            bytes.extend_from_slice(b"\x1b[D")
-                        }
-                        keyboard::Key::Named(keyboard::key::Named::Home) => {
-                            bytes.extend_from_slice(b"\x1b[H")
-                        }
-                        keyboard::Key::Named(keyboard::key::Named::End) => {
-                            bytes.extend_from_slice(b"\x1b[F")
-                        }
-                        keyboard::Key::Named(keyboard::key::Named::Delete) => {
-                            bytes.extend_from_slice(b"\x1b[3~")
-                        }
-                        keyboard::Key::Named(keyboard::key::Named::PageUp) => {
-                            bytes.extend_from_slice(b"\x1b[5~")
-                        }
-                        keyboard::Key::Named(keyboard::key::Named::PageDown) => {
-                            bytes.extend_from_slice(b"\x1b[6~")
-                        }
-                        keyboard::Key::Named(keyboard::key::Named::Escape) => {
-                            bytes.extend_from_slice(b"\x1b")
-                        }
-                        _ => {}
-                    }
-                    if bytes.is_empty() {
-                        if let Some(t) = key_text {
-                            let s = t.as_str();
-                            if s.is_ascii() {
-                                bytes.extend_from_slice(s.as_bytes());
-                            }
-                        }
-                    }
-                }
-
-                if !bytes.is_empty() {
-                    Some(Message::TerminalInput(bytes))
-                } else {
-                    None
-                }
-            }
+            }) => terminal_key(&key, text.as_deref(), physical_key, location, modifiers)
+                .map(|key| Message::TerminalKey(key, crate::terminal::modifiers(modifiers))),
             _ => None,
         });
 

@@ -6,7 +6,9 @@ use iced::widget::{
 };
 use iced::{Background, Color, Element, Font, Length, font::Weight, mouse, window};
 
-use crate::app::{Message, ProtocolMode, SessionKind, SettingsTabKind, State};
+use topos_core::session::Screen;
+
+use crate::app::{Message, ProtocolMode, SettingsTabKind, State, TabKind};
 use crate::remote_display;
 use crate::terminal::TerminalView;
 
@@ -38,9 +40,9 @@ fn vr() -> Element<'static, Message> {
 
 pub fn view(state: &State) -> Element<'_, Message> {
     let active_session_name = state
-        .sessions
+        .tabs
         .get(state.active_index)
-        .map(|s| s.name.clone())
+        .map(|tab| tab.title().to_string())
         .unwrap_or_else(|| "ToposWeaver".to_string());
     let menu_bar = row![
         button(text("Session ▾").size(12))
@@ -128,7 +130,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
     });
 
     let mut tab_bar = row![].spacing(0).padding(0);
-    for (i, session) in state.sessions.iter().enumerate() {
+    for (i, tab) in state.tabs.iter().enumerate() {
         let is_active = i == state.active_index;
         let tab_height = 30.0;
         let tab_bg = if is_active {
@@ -143,7 +145,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
         };
 
         let label_btn = button(
-            container(text(session.name.clone()).size(12))
+            container(text(tab.title()).size(12))
                 .height(Length::Fill)
                 .center_y(Length::Fill),
         )
@@ -160,7 +162,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
         })
         .on_press(Message::TabSelected(i));
 
-        let tab_item: Element<'_, Message> = if state.sessions.len() > 1 {
+        let tab_item: Element<'_, Message> = if state.tabs.len() > 1 {
             let close_btn = button(
                 container(text("×").size(13))
                     .width(Length::Fill)
@@ -261,9 +263,9 @@ pub fn view(state: &State) -> Element<'_, Message> {
         ..Default::default()
     });
 
-    let tab_content: Element<'_, Message> = if let Some(session) = state.sessions.get(state.active_index) {
-        match session.kind {
-            SessionKind::Welcome => {
+    let tab_content: Element<'_, Message> = if let Some(tab) = state.tabs.get(state.active_index) {
+        match &tab.kind {
+            TabKind::Welcome => {
                 let protocol_btn = |mode: ProtocolMode, label: &str, current: &ProtocolMode| {
                     let is_active = mode == *current;
                     button(container(text(label.to_string()).size(15)).center_x(Length::Fill))
@@ -396,25 +398,18 @@ pub fn view(state: &State) -> Element<'_, Message> {
                     ].align_x(iced::alignment::Horizontal::Center)
                 )).center(Length::Fill).into()
             }
-            SessionKind::Terminal => {
-                let hist_len = session.terminal.history.len();
-                let offset = session.terminal.display_offset;
-                row![
-                    container(TerminalView::new(
-                        &session.terminal,
-                        Message::TerminalScroll,
-                        Message::TerminalResize,
-                        Message::SelectionStart,
-                        Message::SelectionUpdate,
-                        || Message::CopyCurrentSelection,
-                    ))
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-                    container(vertical_slider(0.0..=(hist_len as f32).max(1.0), offset as f32, |v| Message::TerminalScrollTo(v as usize)).step(1.0).style(|_, _| iced::widget::slider::Style { rail: iced::widget::slider::Rail { backgrounds: (iced::Background::Color(Color::from_rgb(0.1, 0.1, 0.1)), iced::Background::Color(Color::from_rgb(0.1, 0.1, 0.1))), width: 4.0, border: Default::default() }, handle: iced::widget::slider::Handle { shape: iced::widget::slider::HandleShape::Rectangle { width: 10, border_radius: 2.0f32.into() }, background: iced::Background::Color(Color::from_rgb(0.4, 0.4, 0.4)), border_width: 0.0, border_color: Color::TRANSPARENT } })).width(Length::Fixed(12.0)).height(Length::Fill).padding(2)
-                ].into()
-            }
-            SessionKind::RemoteDisplay => {
-                if let Some(display) = &session.remote_display {
+            TabKind::Session { session, ui } => match session.screen() {
+                Screen::Terminal(terminal) => {
+                    let hist_len = terminal.history_len();
+                    let offset = terminal.scroll_offset();
+                    row![
+                        container(TerminalView::new(terminal, ui, Message::Terminal))
+                            .width(Length::Fill)
+                            .height(Length::Fill),
+                        container(vertical_slider(0.0..=(hist_len as f32).max(1.0), offset as f32, |v| Message::TerminalScrollTo(v as usize)).step(1.0).style(|_, _| iced::widget::slider::Style { rail: iced::widget::slider::Rail { backgrounds: (iced::Background::Color(Color::from_rgb(0.1, 0.1, 0.1)), iced::Background::Color(Color::from_rgb(0.1, 0.1, 0.1))), width: 4.0, border: Default::default() }, handle: iced::widget::slider::Handle { shape: iced::widget::slider::HandleShape::Rectangle { width: 10, border_radius: 2.0f32.into() }, background: iced::Background::Color(Color::from_rgb(0.4, 0.4, 0.4)), border_width: 0.0, border_color: Color::TRANSPARENT } })).width(Length::Fixed(12.0)).height(Length::Fill).padding(2)
+                    ].into()
+                }
+                Screen::Remote { display, .. } => {
                     if let Some(ref msg) = display.status_message {
                         scrollable(
                             container(
@@ -455,28 +450,18 @@ pub fn view(state: &State) -> Element<'_, Message> {
                         .center(Length::Fill)
                         .into()
                     }
-                } else {
-                    container(text("Remote display state is not initialized"))
-                        .center(Length::Fill)
-                        .into()
                 }
-            }
-            SessionKind::Settings => {
-                if let Some(tab_kind) = session.settings_tab_kind {
-                    row![
-                        super::settings::render_settings_sidebar(tab_kind, state.settings_selected_category),
-                        vr(),
-                        container(super::settings::render_settings_panel(state, tab_kind, state.settings_selected_category))
-                            .width(Length::Fill)
-                            .height(Length::Fill),
-                    ]
-                    .height(Length::Fill)
-                    .into()
-                } else {
-                    container(text("Settings protocol not selected"))
-                        .center(Length::Fill)
-                        .into()
-                }
+            },
+            TabKind::Settings(tab_kind) => {
+                row![
+                    super::settings::render_settings_sidebar(*tab_kind, state.settings_selected_category),
+                    vr(),
+                    container(super::settings::render_settings_panel(state, *tab_kind, state.settings_selected_category))
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                ]
+                .height(Length::Fill)
+                .into()
             }
         }
     } else {

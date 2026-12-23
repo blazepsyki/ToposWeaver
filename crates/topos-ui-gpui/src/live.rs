@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! 열린 세션 하나입니다. 연결을 소유하므로 탭을 옮기거나 창을 나눠도 연결이 유지됩니다.
+
+use std::time::{Duration, Instant};
+
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::{FutureExt as _, StreamExt as _};
+use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Entity, Task};
+use tokio::runtime::Handle;
+use tokio::task::AbortHandle;
+use topos_core::connection::{ConnectionEvent, RemoteInput, RemoteMouseButton};
+use topos_core::profile::{Protocol, Target};
+use topos_core::session::{Screen, Session};
+use topos_core::settings::SettingsData;
+use topos_protocols::clipboard;
+
+use crate::keyhook::HookKey;
+use crate::remote::Tiles;
+use crate::store::{Store, store};
+use crate::theme;
+
+/// 한 번에 이 시간까지만 받은 데이터를 처리하고 화면과 입력에 차례를 넘깁니다.
+const BATCH: Duration = Duration::from_millis(6);
+/// 연결을 정상 종료할 시간입니다. 지나면 작업을 중단합니다.
+const SHUTDOWN: Duration = Duration::from_secs(2);
+
+#[derive(Clone, PartialEq)]
+pub enum Link {
+    Connecting,
+    Connected,
+    /// 오류로 끝났으면 이유가 있습니다.
+    Ended(Option<String>),
+}
+
+pub struct Live {
+    pub id: u64,
+    pub name: String,
+    pub target: Target,
+    pub profile: Option<u64>,
+    pub session: Session,
+    pub link: Link,
+    /// 연결을 시작했거나 연결에 성공한 시각입니다.
+    pub since: Instant,
+    pub tiles: Tiles,
+    pub keys: UnboundedSender<HookKey>,
+    options: SettingsData,
+    /// 다시 연결할 때만 쓰며 저장하지 않습니다.
+    password: String,
+    viewport: (u16, u16),
+    pressed: Vec<(u8, bool)>,
+    rt: Handle,
+    worker: Option<AbortHandle>,
+    _events: Task<()>,
+    _keys: Task<()>,
+}
+
+pub struct Open {
+    pub name: String,
+    pub target: Target,
+    pub profile: Option<u64>,
+    pub options: SettingsData,
+    pub password: String,
+}
+
+/// 연결을 시작하고 열린 세션 목록에 넣습니다. RDP 클립보드 때문에 화면 스레드에서 불러야 합니다.
+pub fn open(open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> {
+    let rt = store(cx).rt.handle().clone();
+    let id = cx.update_global::<Store, _>(|store, _| {
+        store.next_id += 1;
+        store.next_id - 1
+    });
+    let live = cx.new(|cx: &mut Context<Live>| {
+        let (keys, received) = unbounded();
+        let request = open.target.request(String::new(), viewport);
+        let mut live = Live {
+            id,
+            name: open.name,
+            target: open.target,
+            profile: open.profile,
+            session: Session::new(id, &request, viewport),
+            link: Link::Connecting,
+            since: Instant::now(),
+            tiles: Tiles::default(),
+            keys,
+            options: open.options,
+            password: open.password,
+            viewport,
+            pressed: Vec::new(),
+            rt,
+            worker: None,
+            _events: Task::ready(()),
+            _keys: Live::forward_keys(received, cx),
+        };
+        live.connect(cx);
+        live
+    });
+    cx.update_global::<Store, _>(|store, _| {
+        store.lives.push((id, live.clone()));
+        store.active = Some(id);
+    });
+    live
+}
+
+/// 연결을 끝내고 목록에서 뺍니다. 탭은 호출한 쪽에서 먼저 없앱니다.
+pub fn close(id: u64, cx: &mut App) {
+    let Some(live) = store(cx).live(id).cloned() else { return };
+    live.update(cx, |live, cx| {
+        live.stop();
+        live.tiles.clear(cx);
+    });
+    cx.update_global::<Store, _>(|store, _| {
+        store.lives.retain(|(live, _)| *live != id);
+        if store.active == Some(id) {
+            store.active = store.lives.last().map(|(id, _)| *id);
+        }
+        if let Some(excluded) = &mut store.broadcast {
+            excluded.remove(&id);
+        }
+    });
+}
+
+impl Live {
+    pub fn protocol(&self) -> Protocol {
+        self.target.protocol()
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        self.session.terminal().is_some()
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.link == Link::Connected
+    }
+
+    /// 닫을 때 확인이 필요한지입니다.
+    pub fn is_open(&self) -> bool {
+        !matches!(self.link, Link::Ended(_))
+    }
+
+    /// 새로 연결합니다. 이전 연결이 남아 있으면 먼저 끝냅니다.
+    pub fn connect(&mut self, cx: &mut Context<Self>) {
+        self.stop();
+        let request = self.target.request(self.password.clone(), self.viewport);
+        self.session = Session::new(self.id, &request, self.viewport);
+        self.set_palette(cx);
+        self.link = Link::Connecting;
+        self.since = Instant::now();
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let mut stream = {
+            let _runtime = self.rt.enter();
+            topos_protocols::connect(self.id, request, &self.options)
+        };
+        let worker = self.rt.spawn(async move {
+            while let Some(event) = stream.next().await {
+                if tx.send(event).await.is_err() {
+                    break;
+                }
+            }
+        });
+        self.worker = Some(worker.abort_handle());
+        self._events = cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(deadline) = this.read_with(cx, |live, _| live.session.sync_deadline()) else { return };
+                let event = match deadline {
+                    None => rx.recv().await,
+                    Some(at) => {
+                        let timer = cx.background_executor().timer(at.saturating_duration_since(Instant::now()));
+                        futures::select_biased! {
+                            event = rx.recv().fuse() => event,
+                            _ = timer.fuse() => {
+                                let flush = |live: &mut Live, cx: &mut Context<Live>| {
+                                    live.session.flush_expired_sync();
+                                    cx.notify();
+                                };
+                                if this.update(cx, flush).is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                };
+                let ended = event.is_none();
+                let batch = this.update(cx, |live, cx| {
+                    let start = Instant::now();
+                    match event {
+                        Some(event) => live.receive(event),
+                        None if live.is_open() => live.receive(ConnectionEvent::Disconnected),
+                        None => {}
+                    }
+                    let mut more = true;
+                    while more && start.elapsed() < BATCH {
+                        match rx.try_recv() {
+                            Ok(event) => live.receive(event),
+                            Err(_) => more = false,
+                        }
+                    }
+                    cx.notify();
+                    more
+                });
+                match batch {
+                    Ok(_) if ended => return,
+                    Ok(true) => cx.background_executor().timer(Duration::from_millis(1)).await,
+                    Ok(false) => {}
+                    Err(_) => return,
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    fn receive(&mut self, event: ConnectionEvent) {
+        match &event {
+            ConnectionEvent::Connected(_) => {
+                self.link = Link::Connected;
+                self.since = Instant::now();
+            }
+            ConnectionEvent::Disconnected if self.is_open() => self.link = Link::Ended(None),
+            ConnectionEvent::Error(e) => self.link = Link::Ended(Some(e.clone())),
+            _ => {}
+        }
+        let frames = matches!(event, ConnectionEvent::Frames(_));
+        self.session.handle_event(event);
+        if frames && let Screen::Remote { display, .. } = self.session.screen() {
+            self.tiles.mark(display);
+        }
+    }
+
+    /// 연결만 끊고 마지막 화면은 남깁니다.
+    pub fn disconnect(&mut self, cx: &mut Context<Self>) {
+        self.stop();
+        self.session.handle_event(ConnectionEvent::Disconnected);
+        cx.notify();
+    }
+
+    fn stop(&mut self) {
+        let connected = self.is_connected();
+        self.link = Link::Ended(None);
+        self.pressed.clear();
+        self._events = Task::ready(());
+        self.session.shutdown();
+        if self.protocol() == Protocol::Rdp {
+            clipboard::remove_clipboard_for_session(self.id);
+        }
+        if let Some(worker) = self.worker.take() {
+            if connected {
+                self.rt.spawn(async move {
+                    tokio::time::sleep(SHUTDOWN).await;
+                    worker.abort();
+                });
+            } else {
+                worker.abort();
+            }
+        }
+    }
+
+    pub fn set_palette(&mut self, cx: &App) {
+        if let Some(terminal) = self.session.terminal_mut() {
+            terminal.set_palette(theme::terminal_palette(cx));
+        }
+    }
+
+    // ── 원격 화면 입력 ──────────────────────────────────────────────────
+
+    fn forward_keys(mut keys: UnboundedReceiver<HookKey>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Some(key) = keys.next().await {
+                if this.update(cx, |live, _| live.hook_key(key)).is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn hook_key(&mut self, key: HookKey) {
+        const VK_CAPITAL: u16 = 0x14;
+        const VK_HANGUL: u16 = 0x15;
+        const VK_HANJA: u16 = 0x19;
+        const VK_END: u16 = 0x23;
+        const VK_NUMLOCK: u16 = 0x90;
+        const VK_SCROLL: u16 = 0x91;
+        let HookKey::Key { code, extended, vk, down } = key else {
+            return self.release_keys();
+        };
+        match vk {
+            // 잠금 키는 누른 사실이 아니라 바뀐 상태를 서버에 맞춥니다.
+            VK_CAPITAL | VK_NUMLOCK | VK_SCROLL => {
+                if !down {
+                    self.session.sync_keyboard_indicators();
+                }
+            }
+            // VNC에는 scancode가 없으므로 한/영과 한자의 X11 keysym을 보냅니다.
+            VK_HANGUL | VK_HANJA if self.protocol() == Protocol::Vnc => {
+                let codepoint = if vk == VK_HANGUL { 0xff31 } else { 0xff34 };
+                self.session.remote_input(RemoteInput::KeyboardUnicode { codepoint, down });
+            }
+            // Ctrl+Alt+Del은 Windows가 가져가므로 Ctrl+Alt+End를 대신 씁니다.
+            VK_END if self.holds_ctrl_alt() => self.key(0x53, true, down),
+            _ => self.key(code, extended, down),
+        }
+    }
+
+    fn holds_ctrl_alt(&self) -> bool {
+        let held = |code| self.pressed.iter().any(|(c, _)| *c == code);
+        held(0x1d) && held(0x38)
+    }
+
+    fn key(&mut self, code: u8, extended: bool, down: bool) {
+        self.pressed.retain(|key| *key != (code, extended));
+        if down {
+            self.pressed.push((code, extended));
+        }
+        self.session.remote_input(RemoteInput::KeyboardScancode { code, extended, down });
+    }
+
+    pub fn release_keys(&mut self) {
+        for (code, extended) in std::mem::take(&mut self.pressed) {
+            self.session.remote_input(RemoteInput::KeyboardScancode { code, extended, down: false });
+        }
+    }
+
+    pub fn ctrl_alt_del(&mut self) {
+        const KEYS: [(u8, bool); 3] = [(0x1d, false), (0x38, false), (0x53, true)];
+        for (code, extended) in KEYS {
+            self.key(code, extended, true);
+        }
+        for (code, extended) in KEYS.into_iter().rev() {
+            self.key(code, extended, false);
+        }
+    }
+
+    pub fn pointer(&mut self, x: u16, y: u16, button: Option<(RemoteMouseButton, bool)>) {
+        self.session.remote_input(RemoteInput::MouseMove { x, y });
+        if let Some((button, down)) = button {
+            self.session.remote_input(RemoteInput::MouseButton { button, down });
+        }
+    }
+}

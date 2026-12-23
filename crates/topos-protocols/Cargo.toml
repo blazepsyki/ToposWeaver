@@ -28,3 +28,9 @@ russh = "0.66.2"
 tokio-serial = "5.5.0"
 tokio-util = { version = "0.7.19", features = ["codec"] }
 vnc-rs = "0.6.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_TextServices"] }
+
+[dev-dependencies]
+topos-terminal.workspace = true

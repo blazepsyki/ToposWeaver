@@ -1,0 +1,776 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! 열린 세션 하나를 보여 주는 탭입니다. 연결은 [`Live`]가 갖습니다.
+
+use std::ops::Range;
+
+use gpui::{prelude::*, *};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit_assets::IconName;
+use topos_core::connection::RemoteMouseButton;
+use topos_core::profile::Protocol;
+use topos_core::session::Screen;
+use topos_terminal::input::{Key, Modifiers as TermModifiers, MouseAction, MouseButton as TermButton};
+
+use crate::live::{Link, Live};
+use crate::paint::{self, Metrics};
+use crate::remote::Fit;
+use crate::store::{Store, store};
+use crate::{keyhook, theme, workspace};
+
+actions!(terminal, [Copy, Paste]);
+
+const SCROLLBAR: Pixels = px(10.);
+
+pub struct SessionPanel {
+    pub live: Entity<Live>,
+    pub id: u64,
+    focus: FocusHandle,
+    /// 별도 창에 있으면 창 분리 단추 대신 되돌리기 단추를 보여 줍니다.
+    detached: bool,
+    /// 조합 중인 글자입니다. 완성되기 전에는 보내지 않습니다.
+    marked: Option<String>,
+    /// 터미널이나 원격 화면을 그린 자리입니다.
+    area: Bounds<Pixels>,
+    metrics: Option<Metrics>,
+    selecting: bool,
+    scrolling: bool,
+    wheel: f32,
+    hwnd: isize,
+    _subs: Vec<Subscription>,
+}
+
+impl Drop for SessionPanel {
+    fn drop(&mut self) {
+        keyhook::clear_target(self.hwnd, self.id);
+    }
+}
+
+fn hwnd(window: &Window) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+        _ => 0,
+    }
+}
+
+fn modifiers(m: Modifiers) -> TermModifiers {
+    TermModifiers { shift: m.shift, ctrl: m.control, alt: m.alt }
+}
+
+/// 터미널로 직접 보낼 키입니다. 일반 글자는 IME를 거쳐 따로 오므로 `None`입니다.
+fn terminal_key(event: &KeyDownEvent) -> Option<Key> {
+    let stroke = &event.keystroke;
+    let mods = stroke.modifiers;
+    Some(match stroke.key.as_str() {
+        "enter" => Key::Enter,
+        "backspace" => Key::Backspace,
+        "tab" => Key::Tab,
+        "escape" => Key::Escape,
+        "up" => Key::Up,
+        "down" => Key::Down,
+        "right" => Key::Right,
+        "left" => Key::Left,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "insert" => Key::Insert,
+        "delete" => Key::Delete,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        key => {
+            if let Some(n) = key.strip_prefix('f').and_then(|n| n.parse().ok()) {
+                return Some(Key::F(n));
+            }
+            // AltGr로 입력한 글자도 Ctrl+Alt로 보이므로 글자 입력으로 둡니다.
+            if !(mods.control || mods.alt) || event.prefer_character_input {
+                return None;
+            }
+            let key = if key == "space" { ' ' } else { Some(key).filter(|k| k.chars().count() == 1)?.chars().next()? };
+            Key::Char { key, text: None }
+        }
+    })
+}
+
+impl SessionPanel {
+    pub fn new(live: Entity<Live>, detached: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        let id = live.read(cx).id;
+        let subs = vec![
+            cx.observe(&live, |_, _, cx| cx.notify()),
+            cx.observe_global::<Store>(|_, cx| cx.notify()),
+            cx.on_focus(&focus, window, |this, _, cx| {
+                this.live.update(cx, |live, _| live.session.set_focus(true));
+                if store(cx).active != Some(this.id) {
+                    cx.global_mut::<Store>().active = Some(this.id);
+                }
+                cx.notify();
+            }),
+            cx.on_blur(&focus, window, |this, window, cx| {
+                keyhook::clear_target(hwnd(window), this.id);
+                this.marked = None;
+                this.live.update(cx, |live, _| live.session.set_focus(false));
+                cx.notify();
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if this.focus.is_focused(window) {
+                    let active = window.is_window_active();
+                    this.live.update(cx, |live, _| {
+                        if !active {
+                            live.release_keys();
+                        }
+                        live.session.set_focus(active);
+                    });
+                }
+            }),
+        ];
+        Self {
+            live,
+            id,
+            focus,
+            detached,
+            marked: None,
+            area: Bounds::default(),
+            metrics: None,
+            selecting: false,
+            scrolling: false,
+            wheel: 0.,
+            hwnd: 0,
+            _subs: subs,
+        }
+    }
+
+    // ── 터미널 입력 ─────────────────────────────────────────────────────
+
+    /// 이 세션이 동시 입력 대상이면 모든 대상을, 아니면 이 세션만 반환합니다.
+    fn targets(&self, cx: &App) -> Vec<Entity<Live>> {
+        let store = store(cx);
+        let Some(excluded) = store.broadcast.as_ref().filter(|e| !e.contains(&self.id)) else {
+            return vec![self.live.clone()];
+        };
+        let targets = store.lives.iter().filter(|(id, live)| !excluded.contains(id) && live.read(cx).is_terminal());
+        targets.map(|(_, live)| live.clone()).collect()
+    }
+
+    fn type_into(&mut self, cx: &mut Context<Self>, input: impl Fn(&mut Live)) {
+        for live in self.targets(cx) {
+            live.update(cx, |live, cx| {
+                input(live);
+                cx.notify();
+            });
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.live.read(cx).is_terminal() {
+            return;
+        }
+        let plain = !event.keystroke.modifiers.modified();
+        if plain && event.keystroke.key == "escape" && self.broadcasting(cx) {
+            cx.global_mut::<Store>().broadcast = None;
+            cx.stop_propagation();
+            return;
+        }
+        if plain && event.keystroke.key == "enter" && matches!(self.live.read(cx).link, Link::Ended(_)) {
+            self.live.update(cx, |live, cx| live.connect(cx));
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(key) = terminal_key(event) {
+            let mods = modifiers(event.keystroke.modifiers);
+            self.type_into(cx, |live| live.session.key(&key, mods));
+            cx.stop_propagation();
+        }
+    }
+
+    fn broadcasting(&self, cx: &App) -> bool {
+        store(cx).broadcast.as_ref().is_some_and(|excluded| !excluded.contains(&self.id))
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        let text = self.live.read(cx).session.terminal().and_then(|t| t.selected_text());
+        if let Some(text) = text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.type_into(cx, |live| live.session.paste(&text));
+        }
+    }
+
+    // ── 마우스 ──────────────────────────────────────────────────────────
+
+    /// 위치에 있는 칸과, 그 칸의 오른쪽 절반인지를 반환합니다.
+    fn cell_at(&self, position: Point<Pixels>) -> Option<(usize, usize, bool)> {
+        let m = self.metrics.as_ref()?;
+        let col = (position.x - self.area.origin.x).max(px(0.)) / m.cell.width;
+        let row = (position.y - self.area.origin.y).max(px(0.)) / m.cell.height;
+        Some((row as usize, col as usize, col.fract() > 0.5))
+    }
+
+    fn scroll_to(&mut self, y: Pixels, cx: &mut Context<Self>) {
+        let ratio = ((y - self.area.origin.y) / self.area.size.height).clamp(0., 1.);
+        self.live.update(cx, |live, cx| {
+            if let Some(t) = live.session.terminal_mut() {
+                let total = (t.history_len() + t.rows()) as f32;
+                let top = (ratio * total - t.rows() as f32 / 2.).max(0.) as usize;
+                t.scroll_to(t.history_len().saturating_sub(top));
+                cx.notify();
+            }
+        });
+    }
+
+    fn mouse(&mut self, button: MouseButton, down: bool, event: (Point<Pixels>, Modifiers), cx: &mut Context<Self>) {
+        let (position, mods) = event;
+        if !self.live.read(cx).is_terminal() {
+            let button = match button {
+                MouseButton::Left => RemoteMouseButton::Left,
+                MouseButton::Middle => RemoteMouseButton::Middle,
+                MouseButton::Right => RemoteMouseButton::Right,
+                _ => return,
+            };
+            return self.remote_pointer(position, Some((button, down)), cx);
+        }
+        let Some((row, col, right_half)) = self.cell_at(position) else { return };
+        let was_scrolling = std::mem::replace(&mut self.scrolling, false);
+        if button == MouseButton::Left && down && position.x > self.area.right() - SCROLLBAR {
+            self.scrolling = true;
+            return self.scroll_to(position.y, cx);
+        }
+        if was_scrolling {
+            return;
+        }
+        let wants_mouse = self.live.read(cx).session.terminal().is_some_and(|t| t.wants_mouse());
+        self.live.update(cx, |live, cx| {
+            if wants_mouse && !mods.shift && !self.selecting {
+                let button = match button {
+                    MouseButton::Left => TermButton::Left,
+                    MouseButton::Middle => TermButton::Middle,
+                    MouseButton::Right => TermButton::Right,
+                    _ => return,
+                };
+                let action = if down { MouseAction::Press(button) } else { MouseAction::Release(button) };
+                live.session.mouse(action, row, col, modifiers(mods));
+            } else if button == MouseButton::Left {
+                self.selecting = down;
+                if down && let Some(t) = live.session.terminal_mut() {
+                    t.select_start(row, col, right_half);
+                }
+            }
+            cx.notify();
+        });
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.live.read(cx).is_terminal() {
+            return self.remote_pointer(event.position, None, cx);
+        }
+        if self.scrolling && event.pressed_button == Some(MouseButton::Left) {
+            return self.scroll_to(event.position.y, cx);
+        }
+        let Some((row, col, right_half)) = self.cell_at(event.position) else { return };
+        let selecting = self.selecting && event.pressed_button == Some(MouseButton::Left);
+        self.live.update(cx, |live, cx| {
+            if selecting {
+                if let Some(t) = live.session.terminal_mut() {
+                    t.select_update(row, col, right_half);
+                    cx.notify();
+                }
+            } else {
+                let button = match event.pressed_button {
+                    Some(MouseButton::Left) => Some(TermButton::Left),
+                    Some(MouseButton::Middle) => Some(TermButton::Middle),
+                    Some(MouseButton::Right) => Some(TermButton::Right),
+                    _ => None,
+                };
+                live.session.mouse(MouseAction::Move(button), row, col, modifiers(event.modifiers));
+            }
+        });
+    }
+
+    fn remote_pointer(&mut self, at: Point<Pixels>, button: Option<(RemoteMouseButton, bool)>, cx: &mut Context<Self>) {
+        let area = self.area;
+        self.live.update(cx, |live, _| {
+            let Screen::Remote { display, .. } = live.session.screen() else { return };
+            let (width, height) = (display.width, display.height);
+            let (x, y) = Fit::new(area, width as usize, height as usize).to_remote(at, width, height);
+            live.pointer(x, y, button);
+        });
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        const LINES_PER_NOTCH: f32 = 3.;
+        let line = self.metrics.as_ref().map_or(px(18.), |m| m.cell.height);
+        self.wheel += f32::from(event.delta.pixel_delta(line).y) / f32::from(line) / LINES_PER_NOTCH;
+        let notches = self.wheel.trunc();
+        self.wheel -= notches;
+        if notches == 0. {
+            return;
+        }
+        let up = notches > 0.;
+        let (row, col, _) = self.cell_at(event.position).unwrap_or_default();
+        self.live.update(cx, |live, cx| {
+            if live.is_terminal() {
+                for _ in 0..notches.abs() as usize {
+                    live.session.wheel(up, row, col, modifiers(event.modifiers));
+                }
+                cx.notify();
+            } else {
+                let delta = (notches * 120.).clamp(-1200., 1200.) as i16;
+                live.session.remote_input(topos_core::connection::RemoteInput::MouseWheel { delta });
+            }
+        });
+    }
+
+    // ── 그리기 ──────────────────────────────────────────────────────────
+
+    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.area = bounds;
+        self.hwnd = hwnd(window);
+        let focused = self.focus.is_focused(window);
+        let is_terminal = self.live.read(cx).is_terminal();
+        // GPUI의 포커스 이벤트는 창이 활성일 때만 오므로, 그릴 때의 상태로 키를 받을 세션을 정합니다.
+        if focused && !is_terminal && self.live.read(cx).is_connected() {
+            keyhook::set_target(self.hwnd, self.id, &self.live.read(cx).keys);
+        } else {
+            keyhook::clear_target(self.hwnd, self.id);
+        }
+        if is_terminal {
+            self.paint_terminal(bounds, focused, window, cx);
+            window.handle_input(&self.focus, ElementInputHandler::new(bounds, cx.entity()), cx);
+        } else {
+            self.live.update(cx, |live, cx| {
+                let Screen::Remote { display, .. } = live.session.screen() else { return };
+                let fit = Fit::new(bounds, display.width as usize, display.height as usize);
+                live.tiles.paint(display, fit, window, cx);
+            });
+        }
+    }
+
+    fn paint_terminal(&mut self, bounds: Bounds<Pixels>, focused: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let m = Metrics::new(px(store(cx).prefs.terminal_font_size), window);
+        let (rows, cols) = m.grid(size(bounds.size.width - SCROLLBAR, bounds.size.height));
+        let marked = self.marked.clone();
+        self.live.update(cx, |live, cx| {
+            live.session.resize_terminal(rows, cols);
+            let Some(t) = live.session.terminal() else { return };
+            paint::terminal(t, bounds.origin, &m, window, cx);
+            if let (Some(text), Some(at)) = (&marked, t.cursor()) {
+                Self::paint_marked(text, m.at(bounds.origin, at.row, at.col), &m, window, cx);
+            } else if live.is_open() {
+                paint::cursor(t, bounds.origin, &m, focused, window);
+            }
+            if t.history_len() > 0 {
+                let total = (t.history_len() + t.rows()) as f32;
+                let part = |lines: usize| bounds.size.height * (lines as f32 / total);
+                let top = part(t.history_len() - t.scroll_offset());
+                let thumb = Bounds::new(
+                    point(bounds.right() - SCROLLBAR + px(3.), bounds.top() + top),
+                    size(SCROLLBAR - px(5.), part(t.rows()).max(px(16.))),
+                );
+                let strength = if t.scroll_offset() > 0 { 0.6 } else { 0.25 };
+                window.paint_quad(fill(thumb, cx.theme().muted_foreground.opacity(strength)).corner_radii(px(3.)));
+            }
+        });
+        self.metrics = Some(m);
+    }
+
+    /// 조합 중인 글자를 커서 자리에 겹쳐 그립니다.
+    fn paint_marked(text: &str, at: Point<Pixels>, m: &Metrics, window: &mut Window, cx: &mut App) {
+        let fg = cx.theme().foreground;
+        let run = TextRun {
+            len: text.len(),
+            font: m.font.clone(),
+            color: fg,
+            background_color: None,
+            underline: Some(UnderlineStyle { thickness: px(1.), color: Some(fg), wavy: false }),
+            strikethrough: None,
+        };
+        let step = m.cell.width * 2.;
+        window.paint_quad(fill(Bounds::new(at, size(step * text.chars().count() as f32, m.cell.height)), cx.theme().secondary));
+        let line = window.text_system().shape_line(text.to_owned().into(), m.size, &[run], Some(step));
+        let _ = line.paint(at, m.cell.height, TextAlign::Left, None, window, cx);
+    }
+
+    /// RDP와 VNC 화면 위에 고정된 도구 띠입니다.
+    fn remote_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let live = self.live.read(cx);
+        let protocol = live.protocol();
+        let connected = live.is_connected();
+        let id = self.id;
+        let size = match live.session.screen() {
+            Screen::Remote { display, .. } if connected => format!("{}×{}", display.width, display.height),
+            _ => String::new(),
+        };
+        h_flex()
+            .flex_none()
+            .h_9()
+            .px_3()
+            .gap_2()
+            .bg(cx.theme().sidebar)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(Icon::new(theme::protocol_icon(protocol)).small().text_color(theme::protocol_color(protocol, cx)))
+            .child(div().text_sm().child(live.target.address()))
+            .child(div().flex_1().text_xs().text_color(cx.theme().muted_foreground).child(size))
+            .when(connected, |bar| {
+                bar.child(Button::new("cad").small().ghost().icon(IconName::Keyboard).label("Ctrl+Alt+Del").on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.live.update(cx, |live, _| live.ctrl_alt_del());
+                        window.focus(&this.focus, cx);
+                    }),
+                ))
+            })
+            .child(self.window_button().label(if self.detached { "탭으로 되돌리기" } else { "별도 창" }))
+            .map(|bar| {
+                if live.is_open() {
+                    bar.child(Button::new("stop").small().danger().icon(IconName::Unplug).label("끊기").on_click(
+                        cx.listener(|this, _, _, cx| this.live.update(cx, |live, cx| live.disconnect(cx))),
+                    ))
+                } else {
+                    bar.child(Button::new("again").small().primary().icon(IconName::RefreshCw).label("다시 연결").on_click(
+                        cx.listener(|this, _, _, cx| this.live.update(cx, |live, cx| live.connect(cx))),
+                    ))
+                    .child(
+                        Button::new("close").small().ghost().icon(IconName::X).label("닫기").on_click(
+                            move |_, window, cx| workspace::request_close(id, window, cx),
+                        ),
+                    )
+                }
+            })
+    }
+
+    fn window_button(&self) -> Button {
+        let id = self.id;
+        if self.detached {
+            Button::new("attach").small().ghost().icon(IconName::PanelTop).tooltip("탭으로 되돌리기").on_click(
+                move |_, _, cx| cx.defer(move |cx| workspace::attach(id, cx)),
+            )
+        } else {
+            Button::new("detach").small().ghost().icon(IconName::ExternalLink).tooltip("별도 창으로 분리").on_click(
+                move |_, _, cx| cx.defer(move |cx| workspace::detach(id, cx)),
+            )
+        }
+    }
+
+    /// 동시 입력 중임을 알리는 띠입니다.
+    fn broadcast_band(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let excluded = store(cx).broadcast.as_ref()?;
+        if !self.live.read(cx).is_terminal() {
+            return None;
+        }
+        let included = !excluded.contains(&self.id);
+        let count = store(cx).lives.iter().filter(|(id, l)| !excluded.contains(id) && l.read(cx).is_terminal()).count();
+        let id = self.id;
+        let theme = cx.theme();
+        let (bg, fg) = if included { (theme.danger, theme.danger_foreground) } else { (theme.muted, theme.muted_foreground) };
+        let text = if included {
+            format!("터미널 {count}개에 동시 입력 중 (Esc: 중지)")
+        } else {
+            "동시 입력에서 제외한 터미널입니다.".into()
+        };
+        let toggle = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            if let Some(excluded) = &mut cx.global_mut::<Store>().broadcast
+                && !excluded.remove(&id)
+            {
+                excluded.insert(id);
+            }
+        };
+        let link = |name: &'static str, label: &'static str| {
+            div().id(name).px_2().rounded_sm().border_1().border_color(fg.opacity(0.6)).cursor_pointer().child(label)
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .text_xs()
+                .bg(bg)
+                .text_color(fg)
+                .child(Icon::new(IconName::RadioTower).xsmall())
+                .child(div().flex_1().min_w_0().truncate().child(text))
+                .child(link("target", if included { "이 터미널 제외" } else { "이 터미널 포함" }).on_click(toggle))
+                .child(link("stop-broadcast", "모두 중지").on_click(|_, _, cx| cx.global_mut::<Store>().broadcast = None)),
+        )
+    }
+
+    /// 연결 중이거나 끊겼을 때의 안내입니다.
+    fn notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let live = self.live.read(cx);
+        let (title, detail) = match &live.link {
+            Link::Connected => return None,
+            Link::Connecting => (format!("{}에 연결하고 있습니다.", live.target.address()), None),
+            Link::Ended(None) => ("연결이 끝났습니다.".to_owned(), None),
+            Link::Ended(Some(reason)) => ("연결하지 못했거나 연결이 끊겼습니다.".to_owned(), Some(reason.clone())),
+        };
+        let ended = !live.is_open();
+        let id = self.id;
+        let is_terminal = live.is_terminal();
+        Some(
+            h_flex().absolute().bottom_3().left_0().right_0().justify_center().child(
+                v_flex()
+                    .occlude()
+                    .max_w(relative(0.9))
+                    .p_3()
+                    .gap_2()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().popover)
+                    .text_color(cx.theme().popover_foreground)
+                    .shadow_lg()
+                    .child(div().text_sm().child(title))
+                    .children(detail.map(|d| div().text_xs().text_color(cx.theme().muted_foreground).child(d)))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .when(ended, |row| {
+                                row.child(
+                                    Button::new("reconnect")
+                                        .small()
+                                        .primary()
+                                        .label(if is_terminal { "다시 연결 (Enter)" } else { "다시 연결" })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.live.update(cx, |live, cx| live.connect(cx));
+                                            window.focus(&this.focus, cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("dismiss")
+                                    .small()
+                                    .label(if ended { "탭 닫기" } else { "취소" })
+                                    .on_click(move |_, _, cx| cx.defer(move |cx| workspace::close_now(id, cx))),
+                            ),
+                    ),
+            ),
+        )
+    }
+}
+
+impl EntityInputHandler for SessionPanel {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let text: Vec<u16> = self.marked.as_deref().unwrap_or_default().encode_utf16().collect();
+        let range = range.start.min(text.len())..range.end.min(text.len());
+        actual.replace(range.clone());
+        Some(String::from_utf16_lossy(&text[range]))
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        let end = self.marked.as_deref().map_or(0, |m| m.encode_utf16().count());
+        Some(UTF16Selection { range: end..end, reversed: false })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.as_ref().map(|m| 0..m.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = None;
+        if !text.is_empty() {
+            self.type_into(cx, |live| live.session.text(text));
+        }
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = (!text.is_empty()).then(|| text.to_owned());
+        cx.notify();
+    }
+
+    /// 조합 창과 후보 창이 커서 자리에 뜨게 합니다. 조합 중인 글자는 두 칸을 씁니다.
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let m = self.metrics.as_ref()?;
+        let cursor = self.live.read(cx).session.terminal()?.cursor()?;
+        Some(Bounds::new(m.at(self.area.origin, cursor.row, cursor.col + range.start * 2), m.cell))
+    }
+
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+
+    /// 원격 화면에서는 로컬 IME를 끕니다. 한/영과 한자는 원격에서 처리합니다.
+    fn accepts_text_input(&self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.live.read(cx).is_terminal()
+    }
+}
+
+impl EventEmitter<PanelEvent> for SessionPanel {}
+
+impl Focusable for SessionPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl BasePanel for SessionPanel {
+    fn panel_name(&self) -> &'static str {
+        "session"
+    }
+
+    /// 탭의 닫기 단추는 확인을 거치도록 직접 그립니다.
+    fn closable(&self, _: &App) -> bool {
+        false
+    }
+
+    fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if active {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    fn dump(&self, _: &App) -> PanelState {
+        let mut state = PanelState::new(self.panel_name());
+        state.info = PanelInfo::panel(serde_json::json!({ "session": self.id }));
+        state
+    }
+}
+
+impl Panel for SessionPanel {
+    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let live = self.live.read(cx);
+        let protocol = live.protocol();
+        let id = self.id;
+        h_flex()
+            .id(("tab", id))
+            .gap_2()
+            .child(paint::status_dot(live, cx))
+            .child(Icon::new(theme::protocol_icon(protocol)).xsmall().text_color(theme::protocol_color(protocol, cx)))
+            .child(div().max_w_48().truncate().child(live.name.clone()))
+            .child(workspace::tab_close(id, move |window, cx| workspace::request_close(id, window, cx), cx))
+            .on_mouse_down(MouseButton::Middle, move |_, window, cx| workspace::request_close(id, window, cx))
+    }
+
+    fn inner_padding(&self, _: &App) -> bool {
+        false
+    }
+
+    fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
+        self.live.read(cx).is_terminal().then(|| vec![self.window_button()])
+    }
+}
+
+impl Render for SessionPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let is_terminal = self.live.read(cx).is_terminal();
+        let wants_mouse = self.live.read(cx).session.terminal().is_some_and(|t| t.wants_mouse());
+        let selected = self.live.read(cx).session.terminal().is_some_and(|t| t.selected_text().is_some());
+        let focused = self.focus.is_focused(window);
+        let on = |down: bool, button: MouseButton| (down, button);
+        let release = |(_, button): (bool, MouseButton)| {
+            cx.listener(move |this: &mut Self, e: &MouseUpEvent, _, cx| {
+                this.mouse(button, false, (e.position, e.modifiers), cx)
+            })
+        };
+        let screen = div()
+            .id("screen")
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .on_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                window.focus(&this.focus, cx);
+                this.mouse(e.button, true, (e.position, e.modifiers), cx);
+            }))
+            .on_mouse_up(MouseButton::Left, release(on(false, MouseButton::Left)))
+            .on_mouse_up(MouseButton::Middle, release(on(false, MouseButton::Middle)))
+            .on_mouse_up(MouseButton::Right, release(on(false, MouseButton::Right)))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseUpEvent, _, cx| {
+                    if this.selecting || this.scrolling {
+                        this.mouse(MouseButton::Left, false, (e.position, e.modifiers), cx);
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_scroll(cx.listener(Self::scroll))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                            this.update(cx, |this, cx| this.paint(bounds, window, cx));
+                        });
+                    },
+                )
+                .size_full(),
+            );
+        // 프로그램이 마우스를 직접 쓰면 오른쪽 단추도 프로그램에 보냅니다.
+        let screen = if is_terminal && !wants_mouse {
+            let focus = self.focus.clone();
+            screen
+                .context_menu(move |menu, _, _| {
+                    menu.action_context(focus.clone())
+                        .item(PopupMenuItem::new("복사").action(Box::new(Copy)).disabled(!selected))
+                        .item(PopupMenuItem::new("붙여넣기").action(Box::new(Paste)))
+                })
+                .into_any_element()
+        } else {
+            screen.into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .relative()
+            .track_focus(&self.focus)
+            .key_context("Session")
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::paste))
+            .on_key_down(cx.listener(Self::key_down))
+            .bg(if is_terminal { cx.theme().background } else { black() })
+            .border_1()
+            .border_color(if focused { cx.theme().ring.opacity(0.5) } else { transparent_black() })
+            .children(self.broadcast_band(cx))
+            .when(!is_terminal, |panel| panel.child(self.remote_bar(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .when(is_terminal, |area| area.children(paint::backdrop(cx)))
+                    .child(div().size_full().when(is_terminal, |d| d.pl_1()).child(screen))
+                    .children(self.notice(cx)),
+            )
+    }
+}
+
+/// 연결 방식의 이름과 색을 함께 보여 줍니다.
+pub fn protocol_badge(protocol: Protocol, cx: &App) -> Div {
+    let tint = theme::protocol_color(protocol, cx);
+    div().flex_none().px_1p5().rounded_sm().text_xs().text_color(tint).bg(tint.opacity(0.14)).child(protocol.label())
+}

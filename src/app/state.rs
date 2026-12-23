@@ -4,13 +4,14 @@ use iced::widget::Id;
 use iced::window;
 
 use topos_core::local_shell::{detect_local_shells, LocalShellOption};
+use topos_core::session::Session;
 use topos_core::settings::SettingsData;
 
-use super::model::{ProtocolMode, Session};
+use super::model::{ProtocolMode, Tab, TabKind};
 
 pub struct State {
-    pub sessions: Vec<Session>,
-    pub next_session_id: u64,
+    pub tabs: Vec<Tab>,
+    pub next_tab_id: u64,
     pub active_index: usize,
     pub welcome_protocol: ProtocolMode,
     pub ssh_host: String,
@@ -59,8 +60,8 @@ impl Default for State {
         let local_shells = detect_local_shells();
 
         Self {
-            sessions: vec![Session::welcome(0)],
-            next_session_id: 1,
+            tabs: vec![Tab { id: 0, kind: TabKind::Welcome }],
+            next_tab_id: 1,
             active_index: 0,
             welcome_protocol: ProtocolMode::Ssh,
             ssh_host: "".to_string(),
@@ -107,6 +108,29 @@ impl Default for State {
 }
 
 impl State {
+    pub fn active_session(&self) -> Option<&Session> {
+        self.tabs.get(self.active_index)?.session()
+    }
+
+    pub fn active_session_mut(&mut self) -> Option<&mut Session> {
+        self.tabs.get_mut(self.active_index)?.session_mut()
+    }
+
+    pub fn active_kind_mut(&mut self) -> Option<&mut TabKind> {
+        self.tabs.get_mut(self.active_index).map(|tab| &mut tab.kind)
+    }
+
+    pub fn session_mut(&mut self, id: u64) -> Option<&mut Session> {
+        self.tabs.iter_mut().find(|tab| tab.id == id)?.session_mut()
+    }
+
+    /// 새 탭을 열고 그 탭으로 이동합니다.
+    pub fn open_tab(&mut self, kind: TabKind) {
+        self.tabs.push(Tab { id: self.next_tab_id, kind });
+        self.next_tab_id += 1;
+        self.active_index = self.tabs.len() - 1;
+    }
+
     pub fn current_field_ids(&self) -> Vec<Id> {
         match self.welcome_protocol {
             ProtocolMode::Ssh => vec![

@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+//! GPUI로 만든 ToposWeaver 화면입니다.
+//!
+//! - `--data-dir 폴더`: 설정과 세션 목록을 둘 폴더를 정합니다. 기본값은 실행 파일이 있는 폴더입니다.
+//! - `--background`: 창을 띄울 때 다른 프로그램의 포커스를 가져오지 않습니다.
+
+mod dialogs;
+mod editor;
+mod home;
+mod info;
+mod keyhook;
+mod live;
+mod options;
+mod paint;
+mod quick_open;
+mod remote;
+mod session_panel;
+mod settings_view;
+mod sidebar;
+mod store;
+mod theme;
+mod workspace;
+
+use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui_component::{Root, TitleBar};
+
+use crate::store::{Store, store};
+use crate::workspace::Workspace;
+
+/// 테마와 글자 설정을 화면과 열린 터미널에 적용합니다.
+fn apply_look(cx: &mut App) {
+    let name = store(cx).prefs.theme.clone();
+    theme::apply(&name, cx);
+    let lives: Vec<_> = store(cx).lives.iter().map(|(_, live)| live.clone()).collect();
+    for live in lives {
+        live.update(cx, |live, cx| {
+            live.set_palette(cx);
+            cx.notify();
+        });
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(dir) = args.iter().position(|a| a == "--data-dir").and_then(|i| args.get(i + 1)) {
+        topos_core::files::set_data_dir(dir.into());
+    }
+    let background = args.iter().any(|a| a == "--background");
+    topos_core::logging::init();
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+
+    gpui_platform::application().with_assets(gpui_kit_assets::AllAssets).run(move |cx| {
+        gpui_component::init(cx);
+        gpui_component::set_locale("ko");
+        let font = include_bytes!("../../../assets/fonts/D2Coding.ttf").as_slice();
+        if let Err(e) = cx.text_system().add_fonts(vec![font.into()]) {
+            log::error!("터미널 글꼴을 불러오지 못했습니다: {e:#}");
+        }
+        theme::init(cx);
+        keyhook::install();
+        workspace::bind_keys(cx);
+        cx.set_global(Store::load(rt, background));
+        apply_look(cx);
+
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1320.), px(840.)), cx))),
+            window_min_size: Some(size(px(760.), px(480.))),
+            focus: !background,
+            // 기본값은 비활성 창을 약 30fps로 제한해 옆에 띄워 둔 원격 화면이 끊깁니다.
+            inactive_frame_interval: None,
+            ..TitleBar::window_options()
+        };
+        let window = cx.open_window(options, |window, cx| {
+            window.set_window_title("ToposWeaver");
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
+        });
+        cx.spawn(async move |_| {
+            if let Err(e) = window.await {
+                log::error!("창을 열지 못했습니다: {e:#}");
+                std::process::exit(1);
+            }
+        })
+        .detach();
+    });
+    Ok(())
+}

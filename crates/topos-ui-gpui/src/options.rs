@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! 연결 설정 입력란입니다. 세션 편집 창의 고급 설정과 설정 화면이 함께 씁니다.
+//! 실제로 연결에 반영되는 항목만 넣습니다.
+
+use gpui::{prelude::*, *};
+use gpui_component::button::Button;
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::switch::Switch;
+use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use topos_core::profile::Protocol;
+use topos_core::settings::{SettingsData, SettingsTextKey as Text, SettingsToggleKey as Toggle};
+
+pub enum Kind {
+    Toggle(Toggle),
+    Choice(Text, &'static [&'static str]),
+    Number(Text, u32, u32),
+    Free(Text),
+}
+
+pub struct Field {
+    pub protocol: Protocol,
+    pub kind: Kind,
+    pub label: &'static str,
+    pub help: &'static str,
+    /// 성능 조정용 항목입니다. 설정 화면에서만 따로 묶어 보여 줍니다.
+    pub tuning: bool,
+}
+
+const fn field(protocol: Protocol, kind: Kind, label: &'static str, help: &'static str) -> Field {
+    Field { protocol, kind, label, help, tuning: false }
+}
+
+const fn tuning(key: Text, max: u32, label: &'static str, help: &'static str) -> Field {
+    Field { protocol: Protocol::Vnc, kind: Kind::Number(key, 1, max), label, help, tuning: true }
+}
+
+pub const FIELDS: &[Field] = &[
+    field(Protocol::Ssh, Kind::Number(Text::SshKeepAliveInterval, 0, 3600), "연결 유지 신호 간격(초)", "0이면 보내지 않습니다."),
+    field(Protocol::Ssh, Kind::Free(Text::SshTerminalType), "터미널 종류", "서버의 TERM 값입니다."),
+    field(Protocol::Rdp, Kind::Toggle(Toggle::RdpNla), "네트워크 수준 인증(NLA)", "로그인을 확인한 뒤 화면을 엽니다."),
+    field(Protocol::Rdp, Kind::Choice(Text::RdpColorDepth, &["16", "24", "32"]), "색 품질(비트)", ""),
+    field(Protocol::Rdp, Kind::Toggle(Toggle::RdpEnableAudio), "소리 재생", "서버의 소리를 이 PC에서 재생합니다."),
+    field(Protocol::Rdp, Kind::Toggle(Toggle::RdpFontSmoothing), "글꼴 다듬기", ""),
+    field(Protocol::Rdp, Kind::Toggle(Toggle::RdpDesktopComposition), "창 효과", ""),
+    field(Protocol::Vnc, Kind::Toggle(Toggle::VncViewOnly), "보기만 하기", "키와 마우스를 보내지 않습니다."),
+    field(Protocol::Vnc, Kind::Toggle(Toggle::VncSharedSession), "다른 접속과 함께 쓰기", "끄면 서버가 기존 접속을 끊을 수 있습니다."),
+    field(Protocol::Vnc, Kind::Toggle(Toggle::VncRemoteCursor), "마우스 커서를 PC에서 그리기", ""),
+    field(Protocol::Vnc, Kind::Toggle(Toggle::VncUseCopyRect), "화면 복사 명령(CopyRect) 사용", ""),
+    field(Protocol::Vnc, Kind::Number(Text::VncTimeout, 1, 600), "연결 제한 시간(초)", ""),
+    field(Protocol::Vnc, Kind::Toggle(Toggle::AutoReconnect), "끊기면 자동으로 다시 연결", ""),
+    field(Protocol::Serial, Kind::Choice(Text::SerialDataBits, &["5", "6", "7", "8"]), "데이터 비트", ""),
+    field(Protocol::Serial, Kind::Choice(Text::SerialStopBits, &["1", "2"]), "정지 비트", ""),
+    field(Protocol::Serial, Kind::Choice(Text::SerialParity, &["None", "Odd", "Even"]), "패리티", ""),
+    field(Protocol::Serial, Kind::Toggle(Toggle::HardwareFlowControl), "하드웨어 흐름 제어(RTS/CTS)", ""),
+    tuning(Text::VncRectCollapseThresholdDefault, 4096, "합쳐서 갱신할 영역 수", "기본 방식"),
+    tuning(Text::VncMaxEventsPerTickDefault, 8192, "한 번에 처리할 갱신 수", "기본 방식"),
+    tuning(Text::VncEventBudgetMsDefault, 100, "한 번에 쓸 시간(ms)", "기본 방식"),
+    tuning(Text::VncRectCollapseThresholdRemoteCursor, 4096, "합쳐서 갱신할 영역 수", "커서를 PC에서 그릴 때"),
+    tuning(Text::VncMaxEventsPerTickRemoteCursor, 8192, "한 번에 처리할 갱신 수", "커서를 PC에서 그릴 때"),
+    tuning(Text::VncEventBudgetMsRemoteCursor, 100, "한 번에 쓸 시간(ms)", "커서를 PC에서 그릴 때"),
+    tuning(Text::VncRectCollapseThresholdRemoteCursorCopyRect, 4096, "합쳐서 갱신할 영역 수", "커서와 CopyRect를 함께 쓸 때"),
+    tuning(Text::VncMaxEventsPerTickRemoteCursorCopyRect, 8192, "한 번에 처리할 갱신 수", "커서와 CopyRect를 함께 쓸 때"),
+    tuning(Text::VncEventBudgetMsRemoteCursorCopyRect, 100, "한 번에 쓸 시간(ms)", "커서와 CopyRect를 함께 쓸 때"),
+];
+
+/// 값이 바뀌었을 때 보냅니다. 올바르지 않은 값으로는 보내지 않습니다.
+pub struct Changed;
+
+pub struct OptionsForm {
+    pub data: SettingsData,
+    /// [`FIELDS`]와 같은 순서이며 직접 입력하는 항목에만 있습니다.
+    inputs: Vec<Option<Entity<InputState>>>,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<Changed> for OptionsForm {}
+
+fn valid(kind: &Kind, value: &str) -> bool {
+    match kind {
+        Kind::Number(_, min, max) => value.parse().is_ok_and(|n: u32| (*min..=*max).contains(&n)),
+        Kind::Free(_) => !value.is_empty() && value.chars().all(|c| c.is_ascii_graphic()),
+        Kind::Toggle(_) | Kind::Choice(..) => true,
+    }
+}
+
+impl OptionsForm {
+    pub fn new(data: SettingsData, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut subs = Vec::new();
+        let inputs = FIELDS
+            .iter()
+            .map(|field| {
+                let (Kind::Number(key, ..) | Kind::Free(key)) = field.kind else { return None };
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(data.text(key).to_owned()));
+                subs.push(cx.subscribe(&input, move |this: &mut Self, input, event: &InputEvent, cx| {
+                    if let InputEvent::Change = event {
+                        let value = input.read(cx).value().trim().to_owned();
+                        if valid(&field.kind, &value) && this.data.text(key) != value {
+                            this.data.set_text(key, value);
+                            cx.emit(Changed);
+                        }
+                        cx.notify();
+                    }
+                }));
+                Some(input)
+            })
+            .collect();
+        Self { data, inputs, _subs: subs }
+    }
+
+    /// 잘못 입력한 항목의 이름입니다.
+    pub fn invalid(&self, protocol: Protocol, cx: &App) -> Option<&'static str> {
+        let wrong = |(field, input): &(&Field, &Option<Entity<InputState>>)| {
+            let input = input.as_ref().map(|i| i.read(cx).value());
+            field.protocol == protocol && input.is_some_and(|v| !valid(&field.kind, v.trim()))
+        };
+        FIELDS.iter().zip(&self.inputs).find(wrong).map(|(field, _)| field.label)
+    }
+
+    /// 항목 하나를 바꾸는 부분입니다.
+    pub fn control(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        match &FIELDS[index].kind {
+            Kind::Toggle(key) => {
+                let key = *key;
+                Switch::new(("toggle", index))
+                    .checked(self.data.toggle_value(key))
+                    .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                        this.data.toggle(key);
+                        cx.emit(Changed);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            Kind::Choice(key, values) => {
+                let key = *key;
+                let current = self.data.text(key).to_owned();
+                h_flex()
+                    .gap_1()
+                    .children(values.iter().enumerate().map(|(i, value)| {
+                        let label = if *value == "None" { "없음" } else { value };
+                        Button::new(("choice", index * 100 + i)).small().label(label).selected(current == *value).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.data.set_text(key, value.to_string());
+                                cx.emit(Changed);
+                                cx.notify();
+                            }),
+                        )
+                    }))
+                    .into_any_element()
+            }
+            kind @ (Kind::Number(..) | Kind::Free(_)) => {
+                let Some(input) = &self.inputs[index] else { return div().into_any_element() };
+                let ok = valid(kind, input.read(cx).value().trim());
+                let hint = match kind {
+                    _ if ok => None,
+                    Kind::Number(_, min, max) => Some(format!("{min}~{max} 사이의 숫자를 입력하십시오.")),
+                    _ => Some("영문, 숫자, 기호로 입력하십시오.".to_owned()),
+                };
+                v_flex()
+                    .w_40()
+                    .child(Input::new(input).small())
+                    .children(hint.map(|h| div().text_xs().text_color(cx.theme().danger).child(h)))
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+/// 이름과 설명을 왼쪽에, 바꾸는 부분을 오른쪽에 둡니다.
+pub fn setting_row(label: impl IntoElement, help: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
+    let help = help.into();
+    // 자리가 좁으면 바꾸는 부분이 다음 줄로 내려갑니다.
+    h_flex()
+        .flex_wrap()
+        .py_2p5()
+        .gap_x_4()
+        .gap_y_2()
+        .items_center()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(px(220.))
+                .child(div().text_sm().child(label))
+                .when(!help.is_empty(), |d| {
+                    d.child(div().text_xs().text_color(cx.theme().muted_foreground).child(help))
+                }),
+        )
+        .child(div().max_w_full().child(control))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FIELDS, Kind, SettingsData, Text, valid};
+
+    #[test]
+    fn defaults_are_valid_and_selectable() {
+        let data = SettingsData::default();
+        for field in FIELDS {
+            match &field.kind {
+                Kind::Number(key, ..) | Kind::Free(key) => assert!(valid(&field.kind, data.text(*key)), "{}", field.label),
+                Kind::Choice(key, values) => assert!(values.contains(&data.text(*key)), "{}", field.label),
+                Kind::Toggle(_) => {}
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_values_out_of_range() {
+        let kind = Kind::Number(Text::VncTimeout, 1, 600);
+        assert!(valid(&kind, "600"));
+        for value in ["", "0", "601", "-1", "a"] {
+            assert!(!valid(&kind, value), "{value}");
+        }
+        assert!(!valid(&Kind::Free(Text::SshTerminalType), "한글"));
+    }
+}

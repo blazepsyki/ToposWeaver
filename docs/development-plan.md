@@ -39,9 +39,9 @@ Windows에서 MobaXterm을 대체하기 위한 기능 격차, 개발 순서, 완
 | 번호 | 비교 항목 | 판정 | 현재 상태와 근거 |
 |---:|---|---|---|
 | 01 | 다중 탭 생성·선택·닫기 | 기본 구현 | `Session`, `TabSelected`, `CloseTab`이 있습니다. 순서 변경·복제·창 분리는 없습니다. [model](../src/app/model.rs), [update](../src/app/update.rs) |
-| 02 | 기본 terminal 출력·스크롤·색상 | 부분 구현 | CSI·SGR, 최대 10,000줄 history가 있습니다. K02에서 ECH와 경계 panic 회귀를 수정했으며 실제 TUI·장시간 검증은 남아 있습니다. [terminal](../src/terminal.rs) |
-| 03 | TUI·terminal mode 호환성 | 부분 구현 | 일부 CSI만 처리하며 alternate screen·DEC private mode·application cursor mode 등이 빠져 있습니다. [terminal](../src/terminal.rs) |
-| 04 | 한글·IME·문자폭·reflow | 부분 구현 | IME preedit/commit과 문자폭 처리가 있습니다. K02에서 continuation cell 중복 계산과 resize cursor 회귀를 수정했습니다. grapheme 단위 저장과 GUI 검증은 남아 있습니다. [terminal](../src/terminal.rs), [subscription](../src/app/subscription.rs) |
+| 02 | 기본 terminal 출력·스크롤·색상 | 부분 구현 | K05에서 `alacritty_terminal`로 교체했습니다. history는 최대 10,000줄입니다. 장시간 사용은 확인하지 않았습니다. [topos-terminal](../crates/topos-terminal/src/lib.rs) |
+| 03 | TUI·terminal mode 호환성 | 부분 구현 | alternate screen·cursor/keypad mode·마우스·bracketed paste가 동작합니다. vim·less·top·tmux를 확인했습니다. 탭 제목·bell·OSC 52는 처리하지 않습니다. [topos-terminal](../crates/topos-terminal/src/lib.rs) |
+| 04 | 한글·IME·문자폭·reflow | 부분 구현 | 한글 폭·reflow·결합 문자와 IME 조합·확정을 처리합니다. 새 terminal에서 실제 키보드로 IME를 확인하는 일이 남아 있습니다. [topos-terminal](../crates/topos-terminal/src/lib.rs), [위젯](../src/terminal.rs) |
 | 05 | 기본 선택·복사·붙여넣기 | 기본 구현 | 선택과 clipboard 읽기·쓰기가 연결되어 있습니다. 다중 행 확인·붙여넣기 지연·bracketed paste는 없습니다. [update](../src/app/update.rs) |
 | 06 | terminal 검색·URL 열기 | 미구현 | 검색 상태·메시지와 링크 탐지·실행 경로가 없습니다. |
 | 07 | 폰트·색상·인코딩 사용자 설정 | 미구현 | D2Coding과 셀 크기가 고정되어 있습니다. Theme의 폰트·색상은 readonly placeholder입니다. [settings](../src/ui/settings.rs) |
@@ -77,7 +77,7 @@ Windows에서 MobaXterm을 대체하기 위한 기능 격차, 개발 순서, 완
 | 37 | FTP·FTPS 독립 세션 | 미구현 | `ProtocolMode`와 connection 모듈에 FTP/FTPS가 없습니다. [model](../src/app/model.rs), [connection](../crates/topos-core/src/connection.rs) |
 | 38 | Mosh 세션 | 미구현 | 프로토콜 선택·SSH bootstrap·UDP 세션 경로가 없습니다. |
 | 39 | Rlogin·Rsh 연결 | 미구현 | 해당 연결 backend와 세션 설정이 없습니다. |
-| 40 | terminal 키워드·구문 강조 | 미구현 | SGR 색상 처리는 있지만 사용자 강조 규칙·규칙 편집·저장 모델은 없습니다. [terminal](../src/terminal.rs) |
+| 40 | terminal 키워드·구문 강조 | 미구현 | SGR 색상 처리는 있지만 사용자 강조 규칙·규칙 편집·저장 모델은 없습니다. [topos-terminal](../crates/topos-terminal/src/lib.rs) |
 | 41 | CLI·바로가기에서 저장 세션 실행 | 미구현 | 저장 profile과 이를 선택하는 CLI 인자 처리 경로가 없습니다. [main](../src/main.rs) |
 | 42 | 세션 그룹 실행·시작 명령·지속 home | 미구현 | 그룹 실행과 시작 스크립트·home 관리가 제품에 통합되어 있지 않습니다. Bash 탐지와 구분합니다. |
 | 43 | 사용자 키보드 단축키 설정 | 미구현 | 키 이벤트 처리는 있지만 사용자 keymap 편집·저장·충돌 검증 경로는 없습니다. [subscription](../src/app/subscription.rs) |
@@ -104,7 +104,7 @@ Windows에서 MobaXterm을 대체하기 위한 기능 격차, 개발 순서, 완
 | K02 | P0·수정 | 행 끝 panic·ECH·한글 reflow·로그 노출 | `terminal.rs`, `topos-protocols/vnc.rs`, `app/update.rs`; K01 | S~M | TERM-01·02·04가 통과하고 clipboard 본문·CSI별 무조건 파일 쓰기가 제거됩니다. |
 | K03 | P0·수정·추가 | SSH known_hosts·RDP TLS 정책 | `topos-protocols/ssh.rs`, `topos-protocols/rdp.rs`, TLS adapter | M~L | 신규 키 확인·일치·변경 거부와 인증서 chain/hostname/signature·사설 CA 정책을 검증합니다. |
 | K04 | P0·수정 | 연결 전 취소·종료·오류 상태 | `app/model.rs`, `app/update.rs`, 모든 worker·PTY | M~L | 연결 시작부터 cancel handle이 있고 인증·handshake·retry 중 닫기와 EOF에서 task/socket/child 종료를 확인합니다. |
-| K05 | P0·수정·추가 | terminal mode·입력·붙여넣기 | `terminal.rs`, `app/subscription.rs`; K01·K02 | L | TERM-03, vim/less/top/tmux, alternate screen·cursor/keypad mode·Ctrl/Alt/F-key·bracketed paste·IME가 동작합니다. |
+| K05 | P0·수정·추가 | terminal mode·입력·붙여넣기 | `topos-terminal`, `topos-core/session.rs`, `terminal.rs`; K01·K02 | L | TERM-03, vim/less/top/tmux, alternate screen·cursor/keypad mode·Ctrl/Alt/F-key·bracketed paste·IME가 동작합니다. |
 | K06 | P0·수정 | 원격 화면 누락·입력 라우팅 | `topos-protocols/rdp.rs`, `topos-protocols/vnc.rs`, `app/subscription.rs`; K04 | M~L | 미처리 GFX/JPEG를 협상에서 제외하거나 처리하고 viewport 밖 입력·focus 이동 후 눌린 키가 남지 않는지 검증합니다. 제한은 UI에 표시합니다. |
 | K07 | P0·수정 | 설정 적용·저장 실패 처리 | `ui/settings.rs`, `app/update.rs`, `topos-core/settings.rs` | M | 미구현 옵션을 비활성화·명시하고 숫자 검증·atomic save·쓰기 실패 안내·설치/portable 저장 위치를 검증합니다. |
 | K08 | P1·추가 | 저장 profile·폴더·최근 접속 | 새 `app/profile_persistence.rs`, `app/model.rs`, `ui/view.rs`; K04·K07 | M | 전역 설정과 실행 Session을 분리하고 profile CRUD·복제·검색·재접속·schema 복원을 검증합니다. 비밀번호는 저장하지 않습니다. |
@@ -113,7 +113,7 @@ Windows에서 MobaXterm을 대체하기 위한 기능 격차, 개발 순서, 완
 | K11 | P1·추가 | SSH service·SFTP browser·전송 | 새 SSH service·SFTP 모듈; K03·K04·K08·K09 | L | SSH 탭 연동·독립 SFTP, drag/drop·목록·업/다운로드·취소·진행률·충돌·권한·symlink·단절 후 파일 상태를 검증합니다. |
 | K12 | P1·추가 | SSH gateway·proxy transport | 새 transport 모듈, SSH service; K09·K11의 channel 소유 경계 | L | gateway·대상 서버 각각을 인증·신뢰 검증하고 SSH/SFTP/Telnet/RDP/VNC 경유 연결·단절·취소를 검증합니다. |
 | K13 | P1·추가 | local·remote·dynamic 터널 | 새 tunnel 모델·관리 UI; K04·K08·K09, gateway 조합은 K12 | L | listener·SOCKS·포트 충돌·종료·재시작·profile 저장을 검증하고 shell 없이도 터널을 관리합니다. |
-| K14 | P1·추가 | 검색·출력 저장·URL·폰트·인코딩 | `terminal.rs`, profile 설정; K05·K08 | M~L | history 검색·UTF-8/선택 인코딩·세션별 출력 파일·URL 열기·폰트/크기/색상·다중 행 paste 확인이 동작합니다. |
+| K14 | P1·추가 | 검색·출력 저장·URL·폰트·인코딩 | `terminal.rs`, profile 설정; K05·K08 | M~L | history 검색·UTF-8/선택 인코딩·세션별 출력 파일·URL 열기·폰트/크기/색상·다중 행 paste 확인이 동작합니다. OSC 52의 clipboard 변경을 허용할지 정합니다. |
 | K15 | P1·수정·추가 | RDP/VNC 기본 업무 완성 | 두 connection·remote_display; K03·K04·K06 | L | RDP domain·DisplayControl·audio, VNC OS clipboard·SetDesktopSize·전체 handshake timeout을 구현하고 서버 matrix를 검증합니다. |
 | K16 | P1·수정·추가 | Telnet·Serial·로컬 셸 완성 | `topos-protocols`·`topos-core/local_shell.rs`; K04·K05·K07 | M~L | Telnet 협상/line ending/echo, Serial 탐색/break/신호/분리, 셸 인자·login mode·WSL 선택·kill/wait를 실제 환경에서 검증합니다. |
 | K17 | P1·수정·검증 | queue·성능·배포 smoke | 공통 connection·renderer·release workflow; K04·K06·K07 | M~L | bounded queue와 frame 순서를 검증하고 대량 출력·다중 세션·고해상도 측정, 고지 포함 artifact 실행 결과를 기록합니다. |
@@ -170,7 +170,7 @@ K18은 다른 P1 기능의 완료를 기다리지 않고 P1 초반부터 조사�
 
 이 범위는 저장 세션·SFTP·X11을 한 변경에 넣지 않습니다. 이미 재현된 오류부터 고쳐 공통 terminal을 사용하는 SSH/Telnet/Serial/Local의 기반을 확보한다는 판단입니다. terminal core를 교체할지는 K05에서 호환성·라이선스·변경 범위를 비교해 결정하며, 기존 설계의 부분 수정으로 해결할 수 있는 경계 오류는 먼저 처리합니다.
 
-2026-11-09의 [Alacritty 구성요소 재사용과 terminal 교체 검토](alacritty-integration-review.md)에 K05의 후보·교체 경계·검증 조건을 정리했습니다. `alacritty_terminal` core 재사용을 우선 검증하는 제안이며, 의존성 도입이나 K05 구현 완료를 의미하지 않습니다.
+2026-11-09의 [Alacritty 구성요소 재사용과 terminal 교체 검토](alacritty-integration-review.md)에 K05의 후보·교체 경계·검증 조건을 정리했습니다. 2026-12-23에 이 방안대로 교체했습니다. 결과는 [K05 기록](#k05-terminal-교체-기록)에 있습니다.
 
 ### K01·K02 첫 구현 기록
 
@@ -193,7 +193,63 @@ K18은 다른 P1 기능의 완료를 기다리지 않고 P1 초반부터 조사�
 | 릴리즈 빌드 | `cargo build --release --locked --offline`: Windows x64 빌드가 통과했습니다. 실행 파일의 GUI·실서버 smoke는 수행하지 않았습니다. |
 | 전체 formatting | `cargo fmt --all -- --check`: 실패했습니다. 기존 formatting 차이와 Telnet/PTY 파일의 trailing whitespace 오류가 있으며, 이번 변경에서 전체 소스를 일괄 재포맷하지 않았습니다. formatting을 새 CI의 완료 조건으로 추가하지 않았습니다. |
 
-자동 테스트가 통과한 재현과 실서버·GUI 검증을 구분합니다. 다음 착수 대상은 K03의 SSH known_hosts·RDP TLS 정책이며, 연결 전 신뢰 확인을 취소할 수 있도록 K04와 입력·상태 계약을 맞추어야 합니다. K05의 alternate screen과 전체 terminal mode는 아직 구현하지 않았습니다.
+자동 테스트가 통과한 재현과 실서버·GUI 검증을 구분합니다. 다음 착수 대상은 K03의 SSH known_hosts·RDP TLS 정책이며, 연결 전 신뢰 확인을 취소할 수 있도록 K04와 입력·상태 계약을 맞추어야 합니다. K05의 alternate screen과 전체 terminal mode는 당시 구현하지 않았습니다.
+
+### K05 terminal 교체 기록
+
+2026-12-23에 직접 만든 terminal을 `alacritty_terminal 0.26.0`으로 바꾸고 실행 중인 `Session`을 `topos-core`로 옮겼습니다. 새 terminal의 동작과 제약은 [구조 문서](architecture.md#terminal-경로)에 있습니다. K05의 완료 조건 중 실제 키보드를 사용한 IME 확인이 남아 있습니다.
+
+함께 수정한 문제: 보고 있는 탭보다 앞에 있는 탭을 닫으면 다른 탭으로 바뀌던 오류입니다.
+
+| 검증 | 결과 |
+|---|---|
+| `cargo test --locked` | 41 passed·0 failed·12 ignored입니다. |
+| 선별 lint·릴리즈 빌드·license·UI 의존성 검사 | 통과했습니다. |
+| 실서버 시험 | 기존 6건과 OpenSSH의 vim·less·top·tmux, 붙여넣기·긴 한글 줄 지우기 4건이 통과했습니다. |
+| 로컬 셸 시험 | PowerShell 7의 한글 잔상과 CMD의 한글 편집 2건이 통과했습니다. |
+| 앱 화면 | 창을 띄우지 않고 앱 화면을 이미지로 그려 한글·색·속성·emoji·선택·스크롤·조합 중인 글자를 확인했습니다. |
+| 미확인 | 제품 창에서의 실제 키보드·IME 조작, 원격 Windows의 OpenSSH 서버, Telnet·Serial 실서버, 다중 세션 성능입니다. |
+
+출력 처리 속도입니다. release 빌드, 50행 160열에서 화면 그리기를 빼고 측정했습니다. 단위는 MB/s입니다.
+
+| 출력 | 이전 | 새 terminal |
+|---|---|---|
+| 영문 | 67 | 63 |
+| 한글 | 113 | 94 |
+| 색상 | 63 | 93 |
+| 전체 화면 프로그램 | 157 | 101 |
+
+일부 출력은 느려졌지만 시제품에서 잰 최대 출력 속도인 초당 약 16MB보다 빠릅니다.
+
+### GPUI 화면 구현 기록
+
+2026-12-23에 [확정한 화면 구성](ui-and-oss-review.md#확정한-화면-구성)대로 새 앱을 `crates/topos-ui-gpui`에 만들었습니다. 저장 세션(K08), MobaXterm 가져오기(K10), 분할·창 분리(K19), 동시 입력(K23)의 일부를 포함합니다.
+
+| 확인 | 결과 |
+|---|---|
+| `cargo test --locked` | 54 passed·0 failed·12 ignored입니다. |
+| 선별 lint·릴리즈 빌드·license·UI 의존성 검사 | 통과했습니다. |
+| 실서버 시험 | 12건 모두 통과했습니다. |
+| 세션 | 저장, 편집 창, 가져오기 미리보기와 추가, 로그인 창, 끊김 안내, 다시 연결을 확인했습니다. |
+| 접속 | 새 앱으로 WSL의 OpenSSH, xrdp, TigerVNC와 로컬 PowerShell·CMD에 접속했습니다. |
+| 한글 | xrdp에서 한/영 전환과 한자 변환, TigerVNC에서 한/영 전환을 확인했습니다. |
+| 화면 | 바둑판 배치, 별도 창과 되돌리기, 전체 보기, 동시 입력, 빠른 실행, 설정, 두 테마, 배경 이미지, 종료 확인을 확인했습니다. |
+| 대량 출력 | release 빌드의 SSH에서 `seq 1 3000000`이 1.9초에 끝났고, 출력 중에 패널을 여닫을 수 있었습니다. |
+
+창에 키와 마우스 메시지를 보내 자동으로 확인했습니다. 다음은 아직 확인하지 않았습니다.
+
+- 실제 키보드를 사용한 IME, 단축키, 붙여넣기입니다.
+- 탭을 끌어 옮기는 조작, 가져오기의 파일 선택 창, 서로 다른 배율의 모니터입니다.
+- Windows RDP 서버, 소리, clipboard, Telnet·Serial 실서버입니다.
+- 많은 세션을 오래 열어 둔 상태입니다.
+
+다음 선택 항목은 화면에 넣지 않았습니다. 기능을 만들 때 함께 추가합니다.
+
+| 항목 | 필요한 작업 |
+|---|---|
+| 원격 파일 패널과 두 칸 전송 탭, RDP·VNC 띠의 파일 보내기 | K11, K15 |
+| 터널 관리 패널 | K13 |
+| 서버 상태 감시 | SSH에서 명령을 따로 실행하는 기능(K11의 SSH service) |
 
 ### 신규 구현의 선행 관계
 
@@ -220,7 +276,7 @@ K18은 다른 P1 기능의 완료를 기다리지 않고 P1 초반부터 조사�
 
 UI는 GPUI로 교체하고, 연결·세션 모듈은 UI에서 분리해 계속 사용합니다.
 
-2026-12-23에 `iced`에서 GPUI로 전환하기로 결정했습니다. 의존성 갱신, 연결·세션 분리, 화면 이식 순서로 진행합니다. Windows RDP 서버의 한/영 전환과 한자 변환은 화면 이식 전에 확인합니다. 근거는 [UI 결정](ui-and-oss-review.md#ui-결정), 측정값과 남은 항목은 [시제품 결과](ui-and-oss-review.md#시제품-결과)에 있습니다.
+2026-12-23에 `iced`에서 GPUI로 전환하기로 결정했습니다. 의존성 갱신, 연결·세션 분리, 화면 이식 순서로 진행했습니다. Windows RDP 서버의 한/영 전환과 한자 변환은 새 앱으로 확인합니다. 근거는 [UI 결정](ui-and-oss-review.md#ui-결정), 측정값과 남은 항목은 [시제품 결과](ui-and-oss-review.md#시제품-결과)에 있습니다.
 
 | 영역 | 제안 | 완료 기준 |
 |---|---|---|
@@ -228,7 +284,7 @@ UI는 GPUI로 교체하고, 연결·세션 모듈은 UI에서 분리해 계속 �
 | form·설정 | Welcome draft를 session별로 두고 전역 기본값 → profile override → 실행 중 값 순서로 적용합니다. 숫자·열거 입력을 검증합니다. | 탭 간 입력이 섞이지 않고 invalid 입력을 조용히 기본값으로 바꾸지 않습니다. |
 | 연결 정책 | worker를 유지하고 timeout·retry·cancellation·trust를 공통 타입으로 전달합니다. 오류는 문자열 검색 대신 구조화합니다. | 연결 시작 즉시 취소할 수 있고 종료 확인·retry 제한·jitter·인증 실패 중단이 일관됩니다. |
 | SSH service | terminal·SFTP·forwarding이 channel을 생성하도록 handle 소유·인증·종료 경계를 설계합니다. gateway는 transport로 재사용합니다. | UI가 내부 library handle에 직접 의존하지 않고 여러 기능이 같은 신뢰 정책을 사용합니다. |
-| terminal | 재현 4건을 회귀로 고정하고 cursor bounds·wrap pending·wide cell 불변식을 정리합니다. ConPTY 보정은 backend별로 제한합니다. | 실제 TUI·IME·grapheme를 검증합니다. 직접 보완과 검증된 core 도입을 비교한 뒤 결정합니다. |
+| terminal | K05에서 core를 교체했습니다. GPUI 화면은 `topos-terminal`을 그대로 사용합니다. | 실제 IME와 장시간 사용을 검증합니다. |
 | 원격 화면 | clipboard·resize·audio·file transfer capability를 UI에 전달하고 viewport·focus를 명시합니다. | 미지원 옵션이 명확하고 pane별 좌표·IME·modifier release가 맞습니다. |
 | 성능·저장 | bounded queue·backpressure·mouse 병합·frame 병합·설정 debounce/atomic replace를 적용합니다. | 부분 frame의 의존 순서를 보존하고 출력·입력 지연과 메모리를 측정합니다. |
 | credential | Windows Credential Manager/DPAPI 등 OS 보관을 우선 검토합니다. agent 인증과 forwarding 동의 범위를 구분합니다. | profile JSON·export·진단 로그에 비밀번호·passphrase·토큰이 포함되지 않습니다. |
@@ -301,7 +357,7 @@ UI는 GPUI로 교체하고, 연결·세션 모듈은 UI에서 분리해 계속 �
 - 프로토콜별로 흩어져 있던 연결 시작 코드를 `ConnectRequest`와 `topos_protocols::connect`로 모았습니다.
 - 앱 상태에 따로 두던 설정 값을 `SettingsData` 하나로 합쳤습니다. 설정 파일의 이름·위치·형식은 같습니다.
 - 로그에 표시되는 모듈 이름이 바뀌었습니다. 예: `topos_weaver::connection::rdp` → `topos_protocols::rdp`.
-- 실행 중인 `Session`은 `iced` 타입을 쓰는 terminal을 포함하므로 아직 앱에 있습니다. K05에서 terminal을 나눈 뒤 옮깁니다.
+- 실행 중인 `Session`은 이때 앱에 남겼고, [K05](#k05-terminal-교체-기록)에서 옮겼습니다.
 
 | 검증 | 결과 |
 |---|---|

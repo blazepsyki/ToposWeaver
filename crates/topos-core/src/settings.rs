@@ -340,14 +340,9 @@ impl SettingsData {
 
 // ── File I/O ─────────────────────────────────────────────────────────────
 
-/// Return the path to the settings JSON file (next to the executable).
+/// Return the path to the settings JSON file (in the data directory).
 pub fn settings_path() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            return dir.join("topos_weaver_settings.json");
-        }
-    }
-    PathBuf::from("topos_weaver_settings.json")
+    crate::files::data_dir().join("topos_weaver_settings.json")
 }
 
 /// Load settings from disk. Returns `SettingsData::default()` if the file

@@ -1,19 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use tokio::sync::mpsc;
+use topos_core::session::Session;
 
-use topos_core::connection;
-use topos_core::display::RemoteDisplayState;
-
-use crate::terminal::TerminalEmulator;
-
-#[derive(Debug)]
-pub enum SessionKind {
-    Welcome,
-    Terminal,
-    RemoteDisplay,
-    Settings,
-}
+use crate::terminal::TerminalUi;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolMode {
@@ -26,96 +15,44 @@ pub enum ProtocolMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RemoteDisplayProtocol {
-    Rdp,
-    Vnc,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTabKind {
     Preferences,
     Theme,
 }
 
-pub struct Session {
-    pub id: u64,
-    pub name: String,
-    pub kind: SessionKind,
-    pub terminal: TerminalEmulator,
-    pub remote_display: Option<RemoteDisplayState>,
-    pub remote_display_protocol: Option<RemoteDisplayProtocol>,
-    pub sender: Option<mpsc::UnboundedSender<connection::ConnectionInput>>,
-    pub settings_tab_kind: Option<SettingsTabKind>,
+pub enum TabKind {
+    Welcome,
+    Settings(SettingsTabKind),
+    Session { session: Session, ui: TerminalUi },
 }
 
-impl Session {
-    pub fn welcome(id: u64) -> Self {
-        Self {
-            id,
-            name: "Welcome".to_string(),
-            kind: SessionKind::Welcome,
-            terminal: TerminalEmulator::new(24, 80),
-            remote_display: None,
-            remote_display_protocol: None,
-            sender: None,
-            settings_tab_kind: None,
+/// 탭 하나입니다. 세션 탭의 ID는 그 세션의 ID와 같습니다.
+pub struct Tab {
+    pub id: u64,
+    pub kind: TabKind,
+}
+
+impl Tab {
+    pub fn title(&self) -> &str {
+        match &self.kind {
+            TabKind::Welcome => "Welcome",
+            TabKind::Settings(SettingsTabKind::Preferences) => "Settings",
+            TabKind::Settings(SettingsTabKind::Theme) => "Theme",
+            TabKind::Session { session, .. } => session.title(),
         }
     }
 
-    pub fn new_terminal(id: u64, name: String, rows: usize, cols: usize) -> Self {
-        Self {
-            id,
-            name,
-            kind: SessionKind::Terminal,
-            terminal: TerminalEmulator::new(rows, cols),
-            remote_display: None,
-            remote_display_protocol: None,
-            sender: None,
-            settings_tab_kind: None,
+    pub fn session(&self) -> Option<&Session> {
+        match &self.kind {
+            TabKind::Session { session, .. } => Some(session),
+            _ => None,
         }
     }
 
-    pub fn new_remote_display(
-        id: u64,
-        name: String,
-        width: u16,
-        height: u16,
-        remote_display_protocol: RemoteDisplayProtocol,
-    ) -> Self {
-        Self {
-            id,
-            name,
-            kind: SessionKind::RemoteDisplay,
-            terminal: TerminalEmulator::new(24, 80),
-            remote_display: Some(RemoteDisplayState::new(width, height)),
-            remote_display_protocol: Some(remote_display_protocol),
-            sender: None,
-            settings_tab_kind: None,
-        }
-    }
-
-    pub fn is_rdp_display(&self) -> bool {
-        matches!(
-            self.remote_display_protocol.as_ref(),
-            Some(RemoteDisplayProtocol::Rdp)
-        )
-    }
-
-    pub fn new_settings(id: u64, tab_kind: SettingsTabKind) -> Self {
-        let name = match tab_kind {
-            SettingsTabKind::Preferences => "Settings".to_string(),
-            SettingsTabKind::Theme => "Theme".to_string(),
-        };
-
-        Self {
-            id,
-            name,
-            kind: SessionKind::Settings,
-            terminal: TerminalEmulator::new(24, 80),
-            remote_display: None,
-            remote_display_protocol: None,
-            sender: None,
-            settings_tab_kind: Some(tab_kind),
+    pub fn session_mut(&mut self) -> Option<&mut Session> {
+        match &mut self.kind {
+            TabKind::Session { session, .. } => Some(session),
+            _ => None,
         }
     }
 }

@@ -11,6 +11,8 @@ pub mod telnet;
 pub mod vnc;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod terminal_live_tests;
 
 use std::time::Duration;
 

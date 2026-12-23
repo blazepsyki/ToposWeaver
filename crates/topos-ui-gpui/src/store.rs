@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! 앱 전체가 함께 쓰는 상태입니다. 연결은 여기서 갖고, 화면은 세션 ID나 `Entity<Live>`로 참조합니다.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+
+use gpui::{AnyWindowHandle, App, BorrowAppContext as _, Entity, Global, WeakEntity};
+use serde::{Deserialize, Serialize};
+use topos_core::files;
+use topos_core::profile::ProfileStore;
+use topos_core::settings::{self, SettingsData};
+
+use crate::live::Live;
+use crate::theme;
+use crate::workspace::Workspace;
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LeftPanel {
+    Sessions,
+}
+
+/// 화면 설정입니다. 연결 설정([`SettingsData`])과 따로 저장합니다.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub theme: String,
+    pub terminal_font_size: f32,
+    pub background_image: Option<PathBuf>,
+    /// 배경 이미지의 진하기(%)입니다.
+    pub background_strength: u8,
+    pub confirm_close: bool,
+    pub left_panel: Option<LeftPanel>,
+    pub right_panel: bool,
+    pub left_width: f32,
+    pub right_width: f32,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            theme: theme::DARK.into(),
+            terminal_font_size: 14.,
+            background_image: None,
+            background_strength: 20,
+            confirm_close: true,
+            left_panel: Some(LeftPanel::Sessions),
+            right_panel: false,
+            left_width: 260.,
+            right_width: 260.,
+        }
+    }
+}
+
+impl Prefs {
+    fn path() -> PathBuf {
+        files::data_dir().join("topos_weaver_ui.json")
+    }
+}
+
+pub struct Store {
+    pub rt: tokio::runtime::Runtime,
+    pub settings: SettingsData,
+    pub prefs: Prefs,
+    pub profiles: ProfileStore,
+    /// 열린 세션을 연 순서대로 둡니다.
+    pub lives: Vec<(u64, Entity<Live>)>,
+    pub next_id: u64,
+    /// 마지막으로 쓴 세션입니다. 정보 패널과 빠른 실행이 사용합니다.
+    pub active: Option<u64>,
+    /// 동시 입력 중이면 값이 있고, 그 안에는 제외한 세션이 들어 있습니다.
+    pub broadcast: Option<HashSet<u64>>,
+    pub workspace: Option<(WeakEntity<Workspace>, AnyWindowHandle)>,
+    pub detached: BTreeMap<u64, AnyWindowHandle>,
+    /// 새 창이 다른 프로그램의 포커스를 가져오지 않게 합니다. 자동 시험에서 씁니다.
+    pub background: bool,
+}
+
+impl Global for Store {}
+
+impl Store {
+    pub fn load(rt: tokio::runtime::Runtime, background: bool) -> Self {
+        Self {
+            rt,
+            settings: settings::load_settings(),
+            prefs: files::load_json(&Prefs::path()).unwrap_or_else(|e| {
+                log::error!("화면 설정을 읽지 못해 기본값을 씁니다: {e}");
+                Prefs::default()
+            }),
+            profiles: ProfileStore::load(ProfileStore::default_path()),
+            lives: Vec::new(),
+            next_id: 1,
+            active: None,
+            broadcast: None,
+            workspace: None,
+            detached: BTreeMap::new(),
+            background,
+        }
+    }
+
+    pub fn live(&self, id: u64) -> Option<&Entity<Live>> {
+        self.lives.iter().find(|(live, _)| *live == id).map(|(_, live)| live)
+    }
+}
+
+pub fn store(cx: &App) -> &Store {
+    cx.global()
+}
+
+/// 화면 설정을 바꾸고 저장합니다. 저장하지 못한 이유를 반환합니다.
+pub fn change_prefs(cx: &mut App, change: impl FnOnce(&mut Prefs)) -> Result<(), String> {
+    cx.update_global::<Store, _>(|store, _| {
+        change(&mut store.prefs);
+        files::save_json(&Prefs::path(), &store.prefs)
+    })
+}

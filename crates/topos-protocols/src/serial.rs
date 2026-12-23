@@ -162,3 +162,10 @@ pub fn connect_and_subscribe(
         },
     ).boxed()
 }
+
+/// 지금 PC에 연결된 Serial 포트 이름입니다.
+pub fn available_ports() -> Vec<String> {
+    let mut names: Vec<_> = tokio_serial::available_ports().unwrap_or_default().into_iter().map(|p| p.port_name).collect();
+    names.sort_by_key(|name| (name.len(), name.clone()));
+    names
+}

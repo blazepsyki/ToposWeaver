@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! 실행 중인 세션입니다. 화면은 이벤트를 넘기고 상태를 읽어 그리기만 합니다.
+
+use std::time::Instant;
+
+use tokio::sync::mpsc::UnboundedSender;
+use topos_terminal::Terminal;
+use topos_terminal::input::{Key, Modifiers, MouseAction};
+
+use crate::connection::{ConnectRequest, ConnectionEvent, ConnectionInput, RemoteInput};
+use crate::display::RemoteDisplayState;
+use crate::input::{current_keyboard_indicators, remote_secure_attention_inputs, unicode_inputs_for_text};
+use crate::logging::rdp_trace_enabled;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteDisplayProtocol {
+    Rdp,
+    Vnc,
+}
+
+pub enum Screen {
+    Terminal(Terminal),
+    Remote { display: RemoteDisplayState, protocol: RemoteDisplayProtocol },
+}
+
+pub struct Session {
+    id: u64,
+    title: String,
+    screen: Screen,
+    sender: Option<UnboundedSender<ConnectionInput>>,
+    /// 원격 화면을 표시할 영역의 픽셀 크기입니다. 연결되면 서버에 알립니다.
+    viewport: (u16, u16),
+}
+
+impl Session {
+    pub fn new(id: u64, request: &ConnectRequest, viewport: (u16, u16)) -> Self {
+        let remote = |width, height, protocol| Screen::Remote {
+            display: RemoteDisplayState::new(width, height),
+            protocol,
+        };
+        let mut screen = match request {
+            ConnectRequest::Rdp { width, height, .. } => remote(*width, *height, RemoteDisplayProtocol::Rdp),
+            ConnectRequest::Vnc { .. } => remote(1280, 720, RemoteDisplayProtocol::Vnc),
+            _ => Screen::Terminal(Terminal::new(24, 80)),
+        };
+        if let Screen::Remote { display, protocol: RemoteDisplayProtocol::Vnc } = &mut screen {
+            display.status_message = Some("Connecting to VNC server...".to_string());
+        }
+        Self { id, title: request.title(), screen, sender: None, viewport }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn screen(&self) -> &Screen {
+        &self.screen
+    }
+
+    pub fn terminal(&self) -> Option<&Terminal> {
+        match &self.screen {
+            Screen::Terminal(terminal) => Some(terminal),
+            Screen::Remote { .. } => None,
+        }
+    }
+
+    pub fn terminal_mut(&mut self) -> Option<&mut Terminal> {
+        match &mut self.screen {
+            Screen::Terminal(terminal) => Some(terminal),
+            Screen::Remote { .. } => None,
+        }
+    }
+
+    pub fn is_rdp(&self) -> bool {
+        matches!(self.screen, Screen::Remote { protocol: RemoteDisplayProtocol::Rdp, .. })
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.sender.is_some()
+    }
+
+    fn send(&self, input: ConnectionInput) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(input);
+        }
+    }
+
+    fn send_bytes(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            self.send(ConnectionInput::Data(bytes));
+        }
+    }
+
+    // ── 연결 이벤트 ─────────────────────────────────────────────────────
+
+    pub fn handle_event(&mut self, event: ConnectionEvent) {
+        match event {
+            ConnectionEvent::Connected(sender) => {
+                self.sender = Some(sender);
+                self.send_size();
+                if let Screen::Remote { .. } = self.screen {
+                    self.send(ConnectionInput::SyncKeyboardIndicators(current_keyboard_indicators()));
+                }
+            }
+            ConnectionEvent::Data(data) => match &mut self.screen {
+                Screen::Terminal(terminal) => {
+                    let response = terminal.advance(&data);
+                    self.send_bytes(response);
+                }
+                Screen::Remote { .. } => {
+                    let text = String::from_utf8_lossy(&data);
+                    if !text.trim().is_empty() {
+                        log::info!("[REMOTE] {}", text.trim());
+                    }
+                }
+            },
+            ConnectionEvent::Frames(frames) => {
+                let Screen::Remote { display, .. } = &mut self.screen else { return };
+                let count = frames.len();
+                display.status_message = None;
+                let stats = display.apply_batch(frames);
+                if rdp_trace_enabled() {
+                    let id = self.id;
+                    let (full, rect) = (stats.full_count, stats.rect_count);
+                    log::info!("[RDP-UI] session_id={id} frames={count} full={full} rect={rect}");
+                    if let Some(reason) = stats.forced_full_upload_reason {
+                        let reason = reason.as_str();
+                        log::info!("[RDP-UI] force_full_upload session_id={id} reason={reason} rects={rect}");
+                    }
+                }
+            }
+            ConnectionEvent::Disconnected => self.end("Disconnected".to_string()),
+            ConnectionEvent::Error(error) => {
+                log::error!("[Connection Error] {error}");
+                self.end(format!("Error: {error}"));
+            }
+        }
+    }
+
+    fn end(&mut self, message: String) {
+        self.sender = None;
+        match &mut self.screen {
+            Screen::Terminal(terminal) => {
+                // 전체 화면 프로그램 실행 중에 끊겨도 원래 화면과 커서로 돌아와 안내를 표시합니다.
+                let text = format!("\x1b[?1049l\x1b[?25h\x1b[0m\r\n\x1b[31m[{message}]\x1b[0m\r\n");
+                let _ = terminal.advance(text.as_bytes());
+            }
+            Screen::Remote { display, .. } => display.status_message = Some(message),
+        }
+    }
+
+    /// 묶음 갱신을 화면에 반영할 시각입니다. 그 시각에 [`Self::flush_expired_sync`]를 호출합니다.
+    pub fn sync_deadline(&self) -> Option<Instant> {
+        self.terminal()?.sync_deadline()
+    }
+
+    pub fn flush_expired_sync(&mut self) {
+        if let Some(terminal) = self.terminal_mut() {
+            let response = terminal.flush_expired_sync();
+            self.send_bytes(response);
+        }
+    }
+
+    /// 연결을 끝냅니다. 마지막 화면은 그대로 남습니다.
+    pub fn shutdown(&mut self) {
+        self.send(ConnectionInput::Shutdown);
+        self.sender = None;
+    }
+
+    // ── 크기와 포커스 ───────────────────────────────────────────────────
+
+    pub fn resize_terminal(&mut self, rows: usize, cols: usize) {
+        if self.terminal_mut().is_some_and(|terminal| terminal.resize(rows, cols)) {
+            self.send_size();
+        }
+    }
+
+    pub fn resize_viewport(&mut self, width: u16, height: u16) {
+        self.viewport = (width, height);
+        if let Screen::Remote { .. } = self.screen {
+            self.send_size();
+        }
+    }
+
+    fn send_size(&self) {
+        let (cols, rows) = match &self.screen {
+            Screen::Terminal(terminal) => (terminal.cols() as u16, terminal.rows() as u16),
+            Screen::Remote { .. } => self.viewport,
+        };
+        self.send(ConnectionInput::Resize { cols, rows });
+    }
+
+    pub fn set_focus(&mut self, focused: bool) {
+        match &self.screen {
+            Screen::Terminal(terminal) => self.send_bytes(terminal.encode_focus(focused).unwrap_or_default()),
+            Screen::Remote { .. } if focused => self.sync_keyboard_indicators(),
+            Screen::Remote { .. } => self.send(ConnectionInput::ReleaseAllModifiers),
+        }
+    }
+
+    // ── 입력 ────────────────────────────────────────────────────────────
+
+    /// 터미널에 직접 입력한 바이트를 보냅니다. 이전 출력을 보고 있었으면 맨 아래로 돌아옵니다.
+    fn type_bytes(&mut self, bytes: Vec<u8>) {
+        if bytes.is_empty() || !self.is_connected() {
+            return;
+        }
+        if let Some(terminal) = self.terminal_mut() {
+            terminal.scroll_to(0);
+            terminal.clear_selection();
+        }
+        self.send_bytes(bytes);
+    }
+
+    pub fn key(&mut self, key: &Key, mods: Modifiers) {
+        if let Some(terminal) = self.terminal() {
+            self.type_bytes(terminal.encode_key(key, mods));
+        }
+    }
+
+    /// IME가 완성한 글자입니다.
+    pub fn text(&mut self, text: &str) {
+        match &self.screen {
+            Screen::Terminal(_) => self.type_bytes(text.as_bytes().to_vec()),
+            Screen::Remote { .. } => {
+                for input in unicode_inputs_for_text(text) {
+                    self.remote_input(input);
+                }
+            }
+        }
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        if let Some(terminal) = self.terminal() {
+            self.type_bytes(terminal.encode_paste(text));
+        }
+    }
+
+    pub fn mouse(&mut self, action: MouseAction, row: usize, col: usize, mods: Modifiers) {
+        if let Some(terminal) = self.terminal() {
+            self.send_bytes(terminal.encode_mouse(action, row, col, mods).unwrap_or_default());
+        }
+    }
+
+    pub fn wheel(&mut self, up: bool, row: usize, col: usize, mods: Modifiers) {
+        if let Some(terminal) = self.terminal_mut() {
+            let bytes = terminal.wheel(up, row, col, mods).unwrap_or_default();
+            self.send_bytes(bytes);
+        }
+    }
+
+    pub fn remote_input(&self, input: RemoteInput) {
+        if let Screen::Remote { .. } = self.screen {
+            self.send(ConnectionInput::RemoteInput(input));
+        }
+    }
+
+    pub fn sync_keyboard_indicators(&self) {
+        if let Screen::Remote { .. } = self.screen {
+            self.send(ConnectionInput::SyncKeyboardIndicators(current_keyboard_indicators()));
+        }
+    }
+
+    pub fn secure_attention(&self, down: bool) {
+        if self.is_rdp() {
+            for input in remote_secure_attention_inputs(down) {
+                self.remote_input(input);
+            }
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::display::FrameUpdate;
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    fn connected(request: ConnectRequest) -> (Session, UnboundedReceiver<ConnectionInput>) {
+        let mut session = Session::new(7, &request, (800, 600));
+        let (tx, rx) = unbounded_channel();
+        session.handle_event(ConnectionEvent::Connected(tx));
+        (session, rx)
+    }
+
+    fn telnet() -> ConnectRequest {
+        ConnectRequest::Telnet { host: "host".into(), port: 23 }
+    }
+
+    /// 보낸 입력을 한 줄로 나타냅니다.
+    fn sent(rx: &mut UnboundedReceiver<ConnectionInput>) -> String {
+        let mut out = Vec::new();
+        while let Ok(input) = rx.try_recv() {
+            out.push(match input {
+                ConnectionInput::Data(bytes) => format!("{:?}", String::from_utf8_lossy(&bytes)),
+                ConnectionInput::Resize { cols, rows } => format!("{cols}x{rows}"),
+                ConnectionInput::SyncKeyboardIndicators(_) => "sync".into(),
+                ConnectionInput::ReleaseAllModifiers => "release".into(),
+                ConnectionInput::Shutdown => "shutdown".into(),
+                ConnectionInput::RemoteInput(RemoteInput::KeyboardUnicode { codepoint, down }) => {
+                    format!("{codepoint:x}{}", if down { "+" } else { "-" })
+                }
+                ConnectionInput::RemoteInput(_) => "remote".into(),
+            });
+        }
+        out.join(" ")
+    }
+
+    #[test]
+    fn terminal_session_routes_output_input_and_shutdown() {
+        let (mut session, mut rx) = connected(telnet());
+        assert_eq!(sent(&mut rx), "80x24");
+        session.resize_terminal(10, 40);
+        session.resize_terminal(10, 40);
+        assert_eq!(sent(&mut rx), "40x10");
+        session.handle_event(ConnectionEvent::Data(b"hi\x1b[6n\x1b[?1h\x1b[?2004h".to_vec()));
+        assert_eq!(sent(&mut rx), r#""\u{1b}[1;3R""#);
+        session.key(&Key::Up, Modifiers::default());
+        session.text("한");
+        session.paste("a\nb");
+        assert_eq!(sent(&mut rx), r#""\u{1b}OA" "한" "\u{1b}[200~a\rb\u{1b}[201~""#);
+        drop(session);
+        assert_eq!(sent(&mut rx), "shutdown");
+    }
+
+    #[test]
+    fn typing_returns_to_the_bottom_and_clears_selection() {
+        let (mut session, _rx) = connected(telnet());
+        session.resize_terminal(2, 10);
+        session.handle_event(ConnectionEvent::Data(b"1\r\n2\r\n3\r\n4".to_vec()));
+        session.wheel(true, 0, 0, Modifiers::default());
+        let terminal = session.terminal_mut().unwrap();
+        terminal.select_start(0, 0, false);
+        terminal.select_update(0, 0, true);
+        assert!(terminal.scroll_offset() > 0 && terminal.selected_text().is_some());
+        session.key(&Key::Enter, Modifiers::default());
+        let terminal = session.terminal().unwrap();
+        assert_eq!((terminal.scroll_offset(), terminal.selected_text()), (0, None));
+    }
+
+    #[test]
+    fn disconnect_leaves_the_message_on_the_primary_screen() {
+        let (mut session, _rx) = connected(telnet());
+        session.handle_event(ConnectionEvent::Data(b"shell\x1b[?1049h\x1b[?25lfull screen".to_vec()));
+        session.handle_event(ConnectionEvent::Disconnected);
+        assert!(!session.is_connected());
+        let terminal = session.terminal().unwrap();
+        let text = terminal.screen_text();
+        assert!(text.starts_with("shell\n[Disconnected]"), "{text:?}");
+        assert_ne!(terminal.cursor().unwrap().shape, topos_terminal::CursorShape::Hidden);
+    }
+
+    #[test]
+    fn remote_session_uses_viewport_and_remote_input() {
+        let (mut session, mut rx) =
+            connected(ConnectRequest::Vnc { host: "host".into(), port: 5900, password: None });
+        assert_eq!(sent(&mut rx), "800x600 sync");
+        let Screen::Remote { display, .. } = session.screen() else { panic!() };
+        assert!(display.status_message.is_some());
+        session.handle_event(ConnectionEvent::Frames(vec![FrameUpdate::Full { width: 1, height: 1, rgba: vec![0; 4] }]));
+        let Screen::Remote { display, .. } = session.screen() else { panic!() };
+        assert!(display.status_message.is_none() && display.width == 1);
+        session.text("가");
+        session.set_focus(false);
+        session.key(&Key::Enter, Modifiers::default());
+        session.secure_attention(true);
+        assert_eq!(sent(&mut rx), "ac00+ ac00- release");
+    }
+}

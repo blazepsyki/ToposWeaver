@@ -1348,6 +1348,27 @@ async fn connect(
     Ok((connection_result, upgraded_framed))
 }
 
+/// 서버에 알릴 PC 키보드의 종류, 세부 종류, 배열입니다.
+///
+/// 서버는 이 값으로 한/영과 한자 키를 해석합니다. 한국어 101키 A형(3)은 오른쪽 Alt가 한/영,
+/// 오른쪽 Ctrl이 한자입니다. 세부 종류를 알 수 없으면 가장 흔한 A형으로 알립니다.
+fn pc_keyboard() -> (KeyboardType, u32, u32) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardType};
+        const KOREAN: u32 = 0x0412;
+        let (layout, kind, subtype) = unsafe { (GetKeyboardLayout(0) as usize, GetKeyboardType(0), GetKeyboardType(1)) };
+        let layout = (layout & 0xffff) as u32;
+        if layout == KOREAN {
+            let subtype = if kind == 8 && (3..=6).contains(&subtype) { subtype as u32 } else { 3 };
+            return (KeyboardType::KOREAN, subtype, KOREAN);
+        }
+        return (KeyboardType::IBM_ENHANCED, 0, layout);
+    }
+    #[cfg(not(windows))]
+    (KeyboardType::IBM_ENHANCED, 0, 0)
+}
+
 // `enable_audio_playback` is deprecated but still has to be initialized.
 #[allow(deprecated)]
 fn build_config(username: String, password: String, domain: Option<String>, width: u16, height: u16, enable_credssp: bool, enable_audio: bool, color_depth: u32, font_smoothing: bool, desktop_composition: bool) -> connector::Config {
@@ -1359,15 +1380,19 @@ fn build_config(username: String, password: String, domain: Option<String>, widt
         perf_flags |= PerformanceFlags::ENABLE_DESKTOP_COMPOSITION;
     }
 
+    let keyboard = pc_keyboard();
+    // 표시하지 않으면 xrdp는 비밀번호를 받고도 로그인 창을 다시 띄웁니다.
+    let autologon = !password.is_empty();
+
     connector::Config {
         credentials: Credentials::UsernamePassword { username, password: password.into() },
         domain,
         enable_tls: true,
         enable_credssp,
         enable_standard_rdp_security: false,
-        keyboard_type: KeyboardType::IBM_ENHANCED,
-        keyboard_subtype: 0,
-        keyboard_layout: 0,
+        keyboard_type: keyboard.0,
+        keyboard_subtype: keyboard.1,
+        keyboard_layout: keyboard.2,
         keyboard_functional_keys_count: 12,
         connection_type: ConnectionType::Lan,
         ime_file_name: String::new(),
@@ -1422,7 +1447,7 @@ fn build_config(username: String, password: String, domain: Option<String>, widt
         platform: MajorPlatformType::UNIX,
         enable_server_pointer: false,
         request_data: None,
-        autologon: false,
+        autologon,
         enable_audio_playback: enable_audio,
         audio_playback_mode: Some(if enable_audio {
             AudioPlaybackMode::Client

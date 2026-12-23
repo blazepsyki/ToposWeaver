@@ -6,9 +6,28 @@
 - 현재 버전: ToposWeaver 0.1.2입니다(이전 이름: kterm). 분석 출발점은 commit `6f4ec55d3d084746febf14ae2e0815875107c0b0`이며 이후 의존성·API 변경을 반영했습니다.
 - **확인**은 소스·의존성·실행 결과, **기존 기록**은 과거 문서의 검증 기록, **추론**은 예상 영향입니다. 문서 통합 후 의존성을 업그레이드하고 RDP API 호환 코드를 수정했습니다. 현재 검증·예외는 개발 계획에 기록합니다.
 
+## 새 화면(GPUI)
+
+실행 파일은 `topos-weaver-gpui`이며 연결·terminal·저장은 아래의 공통 crate를 사용합니다. 이전 `iced` 앱은 새 앱이 대신할 수 있을 때까지 유지합니다.
+
+| `topos-ui-gpui` | 역할 |
+|---|---|
+| [main.rs](../crates/topos-ui-gpui/src/main.rs) | 인자, 글꼴·테마·단축키 초기화와 주 창입니다. |
+| [store.rs](../crates/topos-ui-gpui/src/store.rs) | 앱 전체 상태입니다. 설정, 화면 설정(`Prefs`), 저장 세션, 열린 세션 목록을 가집니다. |
+| [live.rs](../crates/topos-ui-gpui/src/live.rs) | 열린 세션 하나입니다. `Session`과 연결 작업을 소유하며, 탭·미리보기·별도 창이 함께 참조합니다. |
+| [session_panel.rs](../crates/topos-ui-gpui/src/session_panel.rs), [paint.rs](../crates/topos-ui-gpui/src/paint.rs) | 세션 탭의 입력·IME·선택과 terminal 그리기, 미리보기입니다. |
+| [remote.rs](../crates/topos-ui-gpui/src/remote.rs), [keyhook.rs](../crates/topos-ui-gpui/src/keyhook.rs) | 원격 화면을 조각 이미지로 그리는 부분과 scancode를 읽는 Windows 메시지 훅입니다. |
+| [workspace.rs](../crates/topos-ui-gpui/src/workspace.rs) | 양쪽 아이콘 줄, 탭·분할, 별도 창, 전체 보기, 동시 입력, 닫기·종료 확인입니다. |
+| [home.rs](../crates/topos-ui-gpui/src/home.rs), [sidebar.rs](../crates/topos-ui-gpui/src/sidebar.rs), [info.rs](../crates/topos-ui-gpui/src/info.rs), [quick_open.rs](../crates/topos-ui-gpui/src/quick_open.rs) | 시작 화면, 세션 목록, 세션 정보, 빠른 실행입니다. |
+| [editor.rs](../crates/topos-ui-gpui/src/editor.rs), [options.rs](../crates/topos-ui-gpui/src/options.rs), [settings_view.rs](../crates/topos-ui-gpui/src/settings_view.rs), [dialogs.rs](../crates/topos-ui-gpui/src/dialogs.rs) | 세션 편집, 연결 설정 항목, 설정 탭, 로그인·가져오기·삭제 확인입니다. |
+
+연결 stream은 tokio 작업에서 읽고, 크기를 제한한 채널로 화면 스레드에 넘깁니다. 화면 스레드는 6ms 단위로 처리하고 쉬므로 출력이 많아도 조작할 수 있습니다. 세션을 닫으면 연결에 Shutdown을 보냅니다.
+
+연결에 반영되지 않는 설정은 화면에 표시하지 않습니다. 설정 항목은 `options.rs`의 표 하나에서 정의하며 편집 창과 설정 탭이 함께 사용합니다.
+
 ## 모듈과 데이터 흐름
 
-`iced`의 상태·메시지·update·view 흐름을 사용합니다. 연결 모듈은 공통 이벤트를 발행하고 앱은 세션 ID로 해당 화면에 반영합니다.
+이 절의 그림과 첫 표는 이전 `iced` 앱입니다. `iced`의 상태·메시지·update·view 흐름을 사용합니다. 연결 모듈은 공통 이벤트를 발행하고 앱은 세션 ID로 해당 화면에 반영합니다.
 
 ```mermaid
 flowchart LR
@@ -19,7 +38,7 @@ flowchart LR
     U --> S
     U -->|topos_protocols::connect| C[프로토콜 worker / 로컬 PTY]
     C -->|ConnectionEvent| U
-    U --> T[TerminalEmulator]
+    U --> T[topos_core::Session / topos_terminal]
     U --> R[RemoteDisplayState]
     T --> V
     R --> G[wgpu renderer]
@@ -31,22 +50,26 @@ flowchart LR
 | 위치 | 역할 |
 |---|---|
 | [main.rs](../src/main.rs) | 초기화, 폰트·설정 로드, window와 RDP 해상도 preset입니다. |
-| [model.rs](../src/app/model.rs), [state.rs](../src/app/state.rs), [message.rs](../src/app/message.rs) | `Session`, 프로토콜·설정 종류, 전역 상태와 메시지입니다. |
+| [model.rs](../src/app/model.rs), [state.rs](../src/app/state.rs), [message.rs](../src/app/message.rs) | 탭, 프로토콜·설정 종류, 전역 상태와 메시지입니다. |
 | [update.rs](../src/app/update.rs) | 연결 시작, 세션 ID 라우팅, 입력 송신과 화면·설정·탭 상태 변경입니다. |
 | [subscription.rs](../src/app/subscription.rs) | 화면별 keyboard·mouse·IME·window 이벤트 수집입니다. |
 | [remote_keys.rs](../src/app/remote_keys.rs) | `iced` 키 이벤트를 scancode·Unicode 입력으로 바꿉니다. GPUI는 scancode를 직접 받으므로 전환할 때 제거합니다. |
+| [terminal_keys.rs](../src/app/terminal_keys.rs) | `iced` 키 이벤트를 `topos_terminal::input::Key`로 바꿉니다. |
 | [view.rs](../src/ui/view.rs), [settings.rs](../src/ui/settings.rs) | Welcome·terminal·원격 화면·설정·탭·창 컨트롤입니다. |
-| [terminal.rs](../src/terminal.rs) | `vte` 파싱 후 grid·history·cursor·style·selection·reflow와 Canvas·IME 위젯입니다. |
+| [terminal.rs](../src/terminal.rs) | terminal 화면을 Canvas로 그리고 마우스·IME를 연결하는 위젯입니다. |
 | [remote_display/mod.rs](../src/remote_display/mod.rs), [remote_display.wgsl](../src/remote_display/remote_display.wgsl) | GPU texture 업로드, source·frame 변경 추적과 화면비 유지입니다. |
 
-연결과 설정은 UI 라이브러리에 의존하지 않는 두 crate에 있습니다. [check-backend-deps.ps1](../.github/check-backend-deps.ps1)이 CI에서 이를 검사합니다.
+연결·설정·세션·terminal 상태는 UI 라이브러리에 의존하지 않는 세 crate에 있습니다. [check-backend-deps.ps1](../.github/check-backend-deps.ps1)이 CI에서 이를 검사합니다.
 
 | `topos-core` | 역할 |
 |---|---|
+| [session.rs](../crates/topos-core/src/session.rs) | 실행 중인 `Session`입니다. 연결 이벤트를 화면 상태에 반영하고 키·글자·붙여넣기·마우스를 연결로 보냅니다. |
 | [connection.rs](../crates/topos-core/src/connection.rs) | 연결 요청 `ConnectRequest`, 공통 이벤트·입력 타입입니다. |
 | [display.rs](../crates/topos-core/src/display.rs) | Full/Rect, RGBA 상태와 dirty rectangle·full-upload 판단입니다. |
 | [input.rs](../crates/topos-core/src/input.rs) | lock key 상태, secure attention, 글자를 Unicode 입력으로 바꾸는 함수입니다. |
 | [settings.rs](../crates/topos-core/src/settings.rs) | `SettingsData`와 항목별 읽기·변경, JSON 저장·기본값 처리입니다. |
+| [profile.rs](../crates/topos-core/src/profile.rs), [files.rs](../crates/topos-core/src/files.rs) | 저장 세션과 주소 해석, JSON 파일 읽기·쓰기입니다. 임시 파일에 쓴 뒤 교체하며, 세션 파일을 읽지 못하면 덮어쓰지 않습니다. |
+| [moba_import.rs](../crates/topos-core/src/moba_import.rs) | MobaXterm 세션 파일을 저장 세션으로 바꿉니다. 비밀번호는 읽지 않습니다. |
 | [local_shell.rs](../crates/topos-core/src/local_shell.rs) | COMSPEC·PATH에서 셸을 탐지하고 선택 목록을 구성합니다. |
 | [logging.rs](../crates/topos-core/src/logging.rs) | 로그 파일·콘솔 출력과 RDP 추적 설정입니다. |
 
@@ -56,9 +79,15 @@ flowchart LR
 | [ssh.rs](../crates/topos-protocols/src/ssh.rs), [telnet.rs](../crates/topos-protocols/src/telnet.rs), [serial.rs](../crates/topos-protocols/src/serial.rs), [rdp.rs](../crates/topos-protocols/src/rdp.rs), [vnc.rs](../crates/topos-protocols/src/vnc.rs) | 프로토콜별 연결입니다. |
 | [local.rs](../crates/topos-protocols/src/local.rs), [clipboard.rs](../crates/topos-protocols/src/clipboard.rs) | 로컬 PTY와 Windows RDP clipboard backend입니다. |
 
+| `topos-terminal` | 역할 |
+|---|---|
+| [lib.rs](../crates/topos-terminal/src/lib.rs) | `alacritty_terminal`을 감싼 `Terminal`입니다. 출력 해석, 화면·history·선택·크기 변경을 맡습니다. |
+| [input.rs](../crates/topos-terminal/src/input.rs) | 키·마우스·붙여넣기를 terminal mode에 맞는 바이트로 바꿉니다. |
+| [color.rs](../crates/topos-terminal/src/color.rs) | 색상표와 색상 계산입니다. |
+
 ### 세션과 연결 계약
 
-`SessionKind`는 Welcome·Terminal·RemoteDisplay·Settings입니다. 실행 중 `Session`에는 ID, 이름, terminal, remote display, protocol 표식과 입력 sender가 있습니다. 저장 연결 프로필이나 명시적인 연결 수명주기 상태는 없습니다. Welcome 입력값과 protocol 선택은 전역 `State`에서 공유합니다.
+앱의 탭은 Welcome·Settings·Session 중 하나입니다. `Session`은 ID, 이름, 화면(terminal 또는 원격 화면)과 입력 sender를 가지며, 없어질 때 연결에 Shutdown을 보냅니다. 이전 앱에는 저장 연결 프로필이나 명시적인 연결 수명주기 상태가 없습니다. 새 앱은 저장 세션과 `Link`(연결 중·연결됨·끝남)를 사용합니다. Welcome 입력값과 protocol 선택은 전역 `State`에서 공유합니다.
 
 `ConnectionEvent`는 Connected·Data·Frames·Disconnected·Error이고, `ConnectionInput`은 Data·Resize·RemoteInput·SyncKeyboardIndicators·ReleaseAllModifiers·Shutdown입니다. terminal은 바이트를, 원격 화면은 scancode·Unicode·mouse 입력을 주로 사용합니다. Resize의 cols/rows는 terminal에서 문자 수, 원격 화면에서 pixel 크기입니다.
 
@@ -66,14 +95,21 @@ flowchart LR
 
 ### terminal 경로
 
-1. worker의 Data를 세션 ID로 찾아 `TerminalEmulator::process_bytes`에 전달합니다.
-2. `vte::Parser`가 `TerminalPerformer` callback을 호출해 셀·cursor·style·history를 바꿉니다.
-3. pending terminal 응답을 sender에 돌려보내고 Canvas cache를 무효화합니다.
-4. `TerminalView`가 화면 크기를 행·열로 환산하고 선택·스크롤·IME cursor 위치를 처리합니다.
+1. 앱이 연결 이벤트를 세션 ID로 찾아 `Session::handle_event`에 넘깁니다.
+2. `Session`이 바이트를 `Terminal::advance`에 넣고, 프로그램에 돌려줄 응답을 연결로 보냅니다.
+3. `TerminalView`가 `Terminal::cells`와 `cursor`를 읽어 그립니다. `revision`이 바뀌었을 때만 다시 그립니다.
+4. 키·확정된 글자·붙여넣기·마우스·포커스는 `Session`을 거쳐 현재 terminal mode에 맞는 바이트로 나갑니다.
 
-`vte`는 parser이며 terminal mode·grid semantics는 직접 구현합니다. 셀은 문자 하나와 색상·속성을 보관하고 wide character 뒤에는 NUL continuation cell을 사용합니다. history 상한은 10,000줄이며 폰트·셀 크기는 고정입니다.
+화면 상태와 제어 시퀀스 처리는 `alacritty_terminal 0.26.0`이 맡습니다. history 상한은 10,000줄이며 폰트·셀 크기는 고정입니다. 래퍼에서 더하거나 정한 동작은 다음과 같습니다.
 
-K02에서 cursor를 화면 범위 안에 유지하고 행 끝 다음 출력의 줄바꿈은 `wrap_pending`으로 분리했습니다. ECH/EL은 공통 `erase_cells`를 사용하며 한글의 한쪽 셀을 지우면 glyph 전체를 지웁니다. resize는 continuation cell을 한 번만 소비하고 cursor 위치도 새 행·열에 맞춥니다. 0 크기는 최소 1행·1열로 보정하고 1열에서 표현할 수 없는 wide glyph는 replacement character로 표시합니다.
+- 폭이 두 칸인 글자의 한쪽만 지워지면 나머지 반쪽도 지웁니다. core는 반쪽을 남깁니다.
+- 동기화 출력(`?2026`)이 끝나지 않으면 150ms 뒤에 앱이 `flush_expired_sync`를 호출해 화면에 표시합니다.
+- 프로그램이 마우스를 받는 중에는 클릭과 휠을 프로그램에 보냅니다. Shift를 누르면 글을 선택할 수 있습니다.
+- 프로그램이 로컬 clipboard를 바꾸는 OSC 52는 꺼 두었습니다. 허용 정책은 K14에서 정합니다.
+- 탭 제목 변경과 bell은 처리하지 않습니다.
+- 최소 크기는 1행 2열입니다.
+
+알려진 제약은 두 가지입니다. 줄 길이가 화면 폭과 정확히 같아지도록 줄였다가 다시 넓히면 cursor 위치가 어긋날 수 있습니다. 글자는 보존됩니다. 기울임은 D2Coding에 기울임체가 없어 바로 선 글자로 표시됩니다.
 
 ### 원격 화면·입력 경로
 
@@ -129,7 +165,7 @@ Renderer는 full 또는 dirty rectangle을 texture에 업로드하고 WGSL에서
 | SEC-01 | `ssh.rs:18`의 check_server_key가 공개키를 사용하지 않고 Ok(true)를 반환합니다. | known_hosts·최초 신뢰·변경 키 차단이 필요합니다. 실제 공격은 재현하지 않았습니다. |
 | SEC-02 | `rdp.rs`의 connect가 사용하는 ironrdp-tls의 `upgrade`는 기본값이 모든 인증서를 받아들이는 것입니다. | NLA와 TLS 신뢰는 별개입니다. 정상 검증·사설 CA·pinning이 필요합니다. 0.3.2부터 검증 정책(`CertificateValidation::Strict`)과 실패 시 사용자에게 물을 수 있는 콜백이 있으므로 K03에서 사용합니다. |
 | SEC-03 | 수정 전 VNC Text 본문이 Data → update info 로그 → 파일로 전달되었습니다. K02에서 해당 경로를 제거하고 byte 길이만 debug 로그에 남깁니다. | 본문·개행을 포함한 clipboard 입력의 진단 로그 제외 회귀가 통과했습니다. OS clipboard 연동은 아직 없습니다. |
-| TERM-01~04 | 아래 최초 분석에서 4건을 재현했습니다. K02 후 TERM-01·02·04 자동 회귀는 통과했고 TERM-03은 ignored로 남아 있습니다. | 공통 terminal의 해당 재현은 수정했으나 전체 TUI·ConPTY 호환성을 보장하지 않습니다. |
+| TERM-01~04 | 아래 최초 분석에서 4건을 재현했습니다. K05에서 terminal을 교체한 뒤 네 건의 회귀 시험이 모두 통과합니다. | 확인한 프로그램은 [K05 기록](development-plan.md#k05-terminal-교체-기록)에 있습니다. |
 | LIFE-01 | `rdp.rs`의 handle_rdp_input에서 Shutdown은 Ok(())만 반환하고 worker 루프를 종료하지 않습니다. | 종료가 지연될 수 있습니다. 실제 누수는 미측정입니다. |
 | LIFE-02 | 연결 전 sender가 없고 VNC handshake·retry sleep은 취소·전체 timeout이 부족합니다. | 연결 중 탭 닫기·인증 대기에서 취소가 지연될 수 있습니다. |
 | LIFE-03 | Telnet·Serial 오류 후 초기 상태로 돌아갑니다. SSH는 2026-12-23부터 채널이 닫히면 종료 상태로 바꿉니다. PTY kill/wait는 명시적으로 관리하지 않습니다. | 재시도·상태 불일치·프로세스 종료 문제의 빈도와 누수는 미측정입니다. |
@@ -151,15 +187,17 @@ Renderer는 full 또는 dirty rectangle을 texture에 업로드하고 WGSL에서
 | TERM-03 | 1행 8열, `BASE\x1b[?1049h\rALT\x1b[?1049l` | `BASE    ` | `ALTE    ` |
 | TERM-04 | 1행 6열 `가A` 출력 후 8열 resize | `가_A     ` | 변경 전 `가_A   `, 변경 후 `가 _A    ` |
 
-위 표는 수정 전 관측입니다. 당시 ECH는 DCH처럼 뒤 셀을 당기고 행을 채운 cursor는 cols에 도달했으며 reflow는 continuation cell을 중복 계산했습니다. K02에서 이 세 경로를 수정했습니다. private mode는 아직 미구현입니다. ECH/EL과 cursor 동작은 [XTerm Control Sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)를 기준으로 확인했습니다.
+위 표는 K05에서 제거한 이전 terminal의 수정 전 관측입니다. 당시 ECH는 DCH처럼 뒤 셀을 당기고 행을 채운 cursor는 cols에 도달했으며 reflow는 continuation cell을 중복 계산했습니다. K02에서 이 세 경로를 수정했고, TERM-03은 K05의 교체로 해결했습니다. ECH/EL과 cursor 동작은 [XTerm Control Sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)를 기준으로 확인했습니다.
 
-ConPTY의 기존 CUP/ECH 보정은 K02에서 Windows Local 세션에만 적용하도록 제한했습니다. SSH/Telnet/Serial의 새 terminal에서는 보정이 기본 비활성입니다. Local의 보정 자체와 기존 “한글·잔상 완전 해결” 기록은 실기 검증 없이 보장할 수 없습니다. save/restore·DEC mode·application cursor/keypad·bracketed paste·mouse reporting·OSC·grapheme는 추가 검증 대상입니다. [첫 구현 결과](development-plan.md#k01k02-첫-구현-기록)에 현재 자동 검증 범위를 기록했습니다.
+이전 terminal의 ConPTY용 CUP/ECH 보정은 새 terminal로 옮기지 않았습니다. 같은 PowerShell 출력을 두 terminal에 넣어 비교한 결과, 보정이 글자 사이를 벌리는 오류를 만들었고 새 terminal에는 보정 없이도 PowerShell 7의 잔상이 없었습니다.
+
+Windows PowerShell 5.1에서는 한글 명령을 history로 바꿀 때 글자가 남을 수 있습니다. 함께 설치된 PSReadLine 2.0.0이 콘솔 화면 자체에 글자를 남기기 때문이며, 이전 terminal에서도 같았습니다.
 
 ### 유지할 설계와 과거 수정
 
 세션 ID 라우팅, 공통 입력·이벤트, RDP/VNC renderer, source_id/frame_seq, clipboard factory, 설정 roundtrip 테스트는 유지할 자산입니다.
 
-기존 drag 종료, wide cell cleanup, cache 무효화, 초기 rect-only frame의 full-upload 승격은 관련 코드가 있습니다. 과거 “무제한 history”, “모든 버그 해결”, “실사용 완료” 표현은 현재 보장으로 사용하지 않습니다. 원본은 [버그 수정 기록](archived/2026-10-06/docs/kterm_bug_resolution_report.md)에 있습니다.
+기존 drag 종료, cache 무효화, 초기 rect-only frame의 full-upload 승격은 관련 코드가 있습니다. 과거 “무제한 history”, “모든 버그 해결”, “실사용 완료” 표현은 현재 보장으로 사용하지 않습니다. 원본은 [버그 수정 기록](archived/2026-10-06/docs/kterm_bug_resolution_report.md)에 있습니다.
 
 ## 의존성과 라이선스
 
@@ -173,6 +211,7 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 
 | Crate | 버전 | 메타데이터의 license |
 |---|---|---|
+| alacritty_terminal | 0.26.0 | Apache-2.0 |
 | bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT |
 | bytes | 1.12.1 | MIT |
 | chrono | 0.4.45 | MIT OR Apache-2.0 |
@@ -199,9 +238,7 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | tokio | 1.53.2 | MIT |
 | tokio-serial | 5.5.0 | MIT |
 | tokio-util | 0.7.19 | MIT |
-| unicode-width | 0.2.2 | MIT OR Apache-2.0 |
 | vnc-rs | 0.6.1 | MIT OR Apache-2.0 |
-| vte | 0.15.0 | Apache-2.0 OR MIT |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 |
 
 역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 이동된 GFX PDU 타입을 사용하기 위해 추가했으며 OpenH264 feature는 켜지 않았습니다. picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 적용 예외는 [업그레이드 기록](development-plan.md#의존성-업그레이드-기록)에 있습니다.

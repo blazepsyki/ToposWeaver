@@ -1,241 +1,138 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use iced::widget::operation::focus;
-use iced::{keyboard, window, Task};
+use iced::{window, Task};
 
 use topos_core::connection::{self, ConnectRequest};
 use topos_core::display::RemoteDisplayState;
-use topos_core::input::{
-    current_keyboard_indicators, remote_secure_attention_inputs, unicode_inputs_for_text,
-};
 use topos_core::local_shell::LocalShellOption;
-use topos_core::logging::rdp_trace_enabled;
+use topos_core::session::{Screen, Session};
 use topos_core::settings::save_settings;
+use topos_terminal::input::Key;
 
-use crate::app::{Message, RemoteDisplayProtocol, Session, SessionKind, State};
-use crate::terminal::Selection;
+use crate::app::{Message, State, TabKind};
+use crate::terminal::{TerminalAction, TerminalUi};
 
 pub fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
         Message::TabSelected(index) => {
-            if index < state.sessions.len() {
+            if index < state.tabs.len() {
                 state.active_index = index;
             }
             Task::none()
         }
         Message::CloseTab(index) => {
-            if state.sessions.len() <= 1 {
+            if state.tabs.len() <= 1 || index >= state.tabs.len() {
                 return Task::none();
             }
-            // Explicitly drop the sender before removing so the worker receives
-            // the channel-closed signal and exits its recv() loop immediately.
-            if let Some(session) = state.sessions.get_mut(index) {
-                if let Some(sender) = session.sender.as_ref() {
-                    let _ = sender.send(connection::ConnectionInput::Shutdown);
-                }
-                session.sender = None;
-                // Clean up the native clipboard window for this session.
-                topos_protocols::clipboard::remove_clipboard_for_session(session.id);
-            }
-            state.sessions.remove(index);
-            if state.active_index >= state.sessions.len() {
-                state.active_index = state.sessions.len() - 1;
+            // 세션이 사라지면서 연결에 종료를 알립니다.
+            let tab = state.tabs.remove(index);
+            topos_protocols::clipboard::remove_clipboard_for_session(tab.id);
+            // 앞쪽 탭을 닫아도 보고 있던 탭을 유지합니다.
+            if index < state.active_index || state.active_index == state.tabs.len() {
+                state.active_index -= 1;
             }
             Task::none()
         }
         Message::NewSshTab => {
-            let id = state.next_session_id;
-            state.next_session_id += 1;
-            state.sessions.push(Session::welcome(id));
-            state.active_index = state.sessions.len() - 1;
+            state.open_tab(TabKind::Welcome);
             Task::none()
         }
-        Message::TerminalInput(bytes) => {
-            if let Some(session) = state.sessions.get_mut(state.active_index) {
-                if let Some(ref sender) = session.sender {
-                    let _ = sender.send(connection::ConnectionInput::Data(bytes));
-                } else {
-                    session.terminal.process_bytes(&bytes);
+        Message::TerminalKey(key, mods) => {
+            let Some(session) = state.active_session_mut() else { return Task::none() };
+            if mods.ctrl && !mods.alt {
+                match key {
+                    Key::Char { key: 'c' | 'C', .. } => {
+                        if let Some(text) = session.terminal().and_then(|t| t.selected_text()) {
+                            return iced::clipboard::write(text);
+                        }
+                    }
+                    Key::Char { key: 'v' | 'V', .. } => {
+                        return iced::clipboard::read().map(Message::PasteData);
+                    }
+                    _ => {}
                 }
+            }
+            if key == Key::Escape {
+                if let Some(terminal) = session.terminal_mut().filter(|t| t.selected_text().is_some()) {
+                    terminal.clear_selection();
+                    return Task::none();
+                }
+            }
+            session.key(&key, mods);
+            Task::none()
+        }
+        Message::PasteData(text) => {
+            if let (Some(session), Some(text)) = (state.active_session_mut(), text) {
+                session.paste(&text);
             }
             Task::none()
         }
         Message::ImePreedit(preedit) => {
-            if let Some(session) = state.sessions.get_mut(state.active_index) {
-                session.terminal.ime_preedit = preedit;
-                session.terminal.cache.clear();
+            if let Some(TabKind::Session { ui, .. }) = state.active_kind_mut() {
+                ui.set_preedit(preedit);
             }
             Task::none()
         }
-        Message::ImeCommit(text_str) => {
-            if let Some(session) = state.sessions.get_mut(state.active_index) {
-                if matches!(session.kind, SessionKind::RemoteDisplay) {
-                    if let Some(ref sender) = session.sender {
-                        for input in unicode_inputs_for_text(&text_str) {
-                            let _ = sender.send(connection::ConnectionInput::RemoteInput(input));
-                        }
-                    }
-                } else {
-                    let bytes = text_str.into_bytes();
-                    if let Some(ref sender) = session.sender {
-                        let _ = sender.send(connection::ConnectionInput::Data(bytes));
-                    } else {
-                        session.terminal.process_bytes(&bytes);
-                    }
-                }
-                session.terminal.clear_preedit();
+        Message::ImeCommit(text) => {
+            if let Some(TabKind::Session { session, ui }) = state.active_kind_mut() {
+                session.text(&text);
+                ui.set_preedit(String::new());
             }
             Task::none()
         }
         Message::FontLoaded(_) => Task::none(),
-        Message::ConnectionMessage(target_id, event) => {
-            let maybe_index = state.sessions.iter().position(|s| s.id == target_id);
-            if let Some(target_index) = maybe_index {
-                let session = &mut state.sessions[target_index];
-                let mut schedule_redraw_pulse = false;
-                match event {
-                    connection::ConnectionEvent::Connected(sender) => {
-                        session.sender = Some(sender.clone());
-                        if matches!(session.kind, SessionKind::RemoteDisplay) {
-                            let (win_w, win_h) = state.window_size;
-                            let pixel_w = ((win_w - 181.0).max(200.0)) as u16;
-                            let pixel_h = ((win_h - 66.0).max(200.0)) as u16;
-                            let _ = sender.send(connection::ConnectionInput::Resize {
-                                cols: pixel_w,
-                                rows: pixel_h,
-                            });
-                            let _ = sender.send(connection::ConnectionInput::SyncKeyboardIndicators(
-                                current_keyboard_indicators(),
-                            ));
-                        } else {
-                            let _ = sender.send(connection::ConnectionInput::Resize {
-                                cols: session.terminal.cols as u16,
-                                rows: session.terminal.rows as u16,
-                            });
-                        }
-                    }
-                    connection::ConnectionEvent::Data(data) => {
-                        if matches!(session.kind, SessionKind::RemoteDisplay) {
-                            if !data.is_empty() {
-                                let msg = String::from_utf8_lossy(&data).trim().to_string();
-                                if !msg.is_empty() {
-                                    log::info!("[REMOTE] {}", msg);
-                                }
-                            }
-                        } else if !data.is_empty() {
-                            session.terminal.process_bytes(&data);
-                            session.terminal.cache.clear();
-                            let responses: Vec<Vec<u8>> =
-                                session.terminal.pending_responses.drain(..).collect();
-                            for resp in responses {
-                                if let Some(ref sender) = session.sender {
-                                    let _ = sender.send(connection::ConnectionInput::Data(resp));
-                                }
-                            }
-                        }
-                    }
-                    connection::ConnectionEvent::Frames(frames) => {
-                        let remote_display = &mut session.remote_display;
-                        let frame_batch_len = frames.len();
-
-                        if remote_display.is_none() {
-                            *remote_display = Some(RemoteDisplayState::new(1280, 720));
-                        }
-                        if let Some(display) = remote_display.as_mut() {
-                            display.status_message = None;
-
-                            let batch_stats = display.apply_batch(frames);
-
-                            if rdp_trace_enabled() {
-                                log::info!(
-                                    "[RDP-UI] session_id={} frames={} full={} rect={}",
-                                    target_id,
-                                    frame_batch_len,
-                                    batch_stats.full_count,
-                                    batch_stats.rect_count,
-                                );
-                                if let Some(reason) = batch_stats.forced_full_upload_reason {
-                                    log::info!(
-                                        "[RDP-UI] force_full_upload session_id={} reason={} rects={}",
-                                        target_id,
-                                        reason.as_str(),
-                                        batch_stats.rect_count,
-                                    );
-                                }
-                            }
-
-                            schedule_redraw_pulse = true;
-                            // No flush needed — shader widget reads state directly in view()
-                        }
-                    }
-                    connection::ConnectionEvent::Disconnected => {
-                        session.sender = None;
-                        if let Some(display) = session.remote_display.as_mut() {
-                            display.status_message = Some("Disconnected".to_string());
-                        } else {
-                            session
-                                .terminal
-                                .process_bytes(b"\r\n\x1b[31m[Disconnected]\x1b[0m\r\n");
-                            session.terminal.cache.clear();
-                        }
-                    }
-                    connection::ConnectionEvent::Error(e) => {
-                        session.sender = None;
-                        log::error!("[Connection Error] {}", e);
-                        if let Some(display) = session.remote_display.as_mut() {
-                            display.status_message = Some(format!("Error: {}", e));
-                        } else {
-                            let msg = format!("\r\n\x1b[31m[Error: {}]\x1b[0m\r\n", e);
-                            session.terminal.process_bytes(msg.as_bytes());
-                            session.terminal.cache.clear();
-                        }
-                    }
-                }
-
-                if schedule_redraw_pulse {
-                    return Task::perform(
-                        async {
-                            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                        },
-                        |_| Message::RemoteDisplayRedrawPulse,
-                    );
-                }
+        Message::ConnectionMessage(id, event) => {
+            let Some(session) = state.session_mut(id) else { return Task::none() };
+            let has_frames = matches!(event, connection::ConnectionEvent::Frames(_));
+            session.handle_event(event);
+            if has_frames {
+                return Task::perform(
+                    tokio::time::sleep(std::time::Duration::from_millis(25)),
+                    |_| Message::RemoteDisplayRedrawPulse,
+                );
+            }
+            match session.sync_deadline() {
+                Some(at) => Task::perform(tokio::time::sleep_until(at.into()), move |_| {
+                    Message::TerminalSyncTimeout(id)
+                }),
+                None => Task::none(),
+            }
+        }
+        Message::TerminalSyncTimeout(id) => {
+            if let Some(session) = state.session_mut(id) {
+                session.flush_expired_sync();
             }
             Task::none()
         }
         Message::RemoteDisplayRedrawPulse => Task::none(),
-        Message::TerminalResize(new_rows, new_cols) => {
-            if let Some(session) = state.sessions.get_mut(state.active_index) {
-                if session.terminal.rows != new_rows || session.terminal.cols != new_cols {
-                    session.terminal.resize(new_rows, new_cols);
-                    if let Some(ref sender) = session.sender {
-                        let _ = sender.send(connection::ConnectionInput::Resize {
-                            cols: new_cols as u16,
-                            rows: new_rows as u16,
-                        });
+        Message::Terminal(action) => {
+            let Some(session) = state.active_session_mut() else { return Task::none() };
+            match action {
+                TerminalAction::Resize { rows, cols } => session.resize_terminal(rows, cols),
+                TerminalAction::Wheel { up, row, col, mods } => session.wheel(up, row, col, mods),
+                TerminalAction::Mouse { action, row, col, mods } => session.mouse(action, row, col, mods),
+                TerminalAction::SelectStart { row, col, right_half } => {
+                    if let Some(terminal) = session.terminal_mut() {
+                        terminal.select_start(row, col, right_half);
+                    }
+                }
+                TerminalAction::SelectUpdate { row, col, right_half } => {
+                    if let Some(terminal) = session.terminal_mut() {
+                        terminal.select_update(row, col, right_half);
+                    }
+                }
+                TerminalAction::CopySelection => {
+                    if let Some(text) = session.terminal().and_then(|t| t.selected_text()) {
+                        return iced::clipboard::write(text);
                     }
                 }
             }
             Task::none()
         }
-        Message::TerminalScroll(delta) => {
-            if let Some(session) = state.sessions.get_mut(state.active_index) {
-                let max_scroll = session.terminal.history.len();
-                if delta > 0.0 {
-                    session.terminal.display_offset =
-                        std::cmp::min(session.terminal.display_offset + 3, max_scroll);
-                } else {
-                    session.terminal.display_offset =
-                        session.terminal.display_offset.saturating_sub(3);
-                }
-                session.terminal.cache.clear();
-            }
-            Task::none()
-        }
         Message::TerminalScrollTo(offset) => {
-            if let Some(session) = state.sessions.get_mut(state.active_index) {
-                session.terminal.display_offset = offset;
-                session.terminal.cache.clear();
+            if let Some(terminal) = state.active_session_mut().and_then(|s| s.terminal_mut()) {
+                terminal.scroll_to(offset);
             }
             Task::none()
         }
@@ -370,145 +267,38 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             start_connection(state, request)
         }
 
-        Message::SelectionStart(col, row) => {
-            if let Some(session) = state.sessions.get_mut(state.active_index) {
-                session.terminal.selection = Some(Selection {
-                    start: (col, row),
-                    end: (col, row),
-                });
-                session.terminal.cache.clear();
-            }
-            Task::none()
-        }
-        Message::SelectionUpdate(col, row) => {
-            if let Some(session) = state.sessions.get_mut(state.active_index) {
-                if let Some(ref mut sel) = session.terminal.selection {
-                    sel.end = (col, row);
-                    session.terminal.cache.clear();
-                }
-            }
-            Task::none()
-        }
-        Message::CopyCurrentSelection => {
-            if let Some(session) = state.sessions.get(state.active_index) {
-                let text = session.terminal.get_selected_text();
-                return Task::done(Message::CopyText(text));
-            }
-            Task::none()
-        }
-        Message::CopyText(text) => {
-            if !text.is_empty() {
-                return iced::clipboard::write(text);
-            }
-            Task::none()
-        }
-        Message::PasteFromClipboard => iced::clipboard::read().map(Message::PasteData),
-        Message::PasteData(text_opt) => {
-            if let Some(text) = text_opt {
-                if let Some(session) = state.sessions.get_mut(state.active_index) {
-                    let filtered_text: String = text.chars().filter(|&c| c != '\0').collect();
-                    let bytes = filtered_text.into_bytes();
-                    if let Some(ref sender) = session.sender {
-                        let _ = sender.send(connection::ConnectionInput::Data(bytes));
-                    } else {
-                        session.terminal.process_bytes(&bytes);
-                    }
-                }
-            }
-            Task::none()
-        }
-        Message::ClearSelection => {
-            if let Some(session) = state.sessions.get_mut(state.active_index) {
-                session.terminal.selection = None;
-                session.terminal.cache.clear();
-            }
-            Task::none()
-        }
-        Message::TryHandleKey(key, modifiers) => {
-            if let Some(session) = state.sessions.get_mut(state.active_index) {
-                let has_sel = session.terminal.has_selection();
-                let ctrl = modifiers.control();
-
-                if ctrl && matches!(key, keyboard::Key::Character(ref c) if c == "c" || c == "C") {
-                    if has_sel {
-                        let text = session.terminal.get_selected_text();
-                        return Task::done(Message::CopyText(text));
-                    } else {
-                        return Task::done(Message::TerminalInput(vec![3]));
-                    }
-                }
-
-                if ctrl && matches!(key, keyboard::Key::Character(ref c) if c == "v" || c == "V") {
-                    return Task::done(Message::PasteFromClipboard);
-                }
-
-                if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
-                    if has_sel {
-                        return Task::done(Message::ClearSelection);
-                    } else {
-                        return Task::done(Message::TerminalInput(vec![27]));
-                    }
-                }
-            }
-            Task::none()
-        }
         Message::RemoteDisplayInput(input) => {
-            if let Some(session) = state.sessions.get_mut(state.active_index) {
-                if let Some(ref sender) = session.sender {
-                    let input =
-                        transform_remote_mouse(input, state.window_size, session.remote_display.as_ref());
-                    let _ = sender.send(connection::ConnectionInput::RemoteInput(input));
+            let window_size = state.window_size;
+            if let Some(session) = state.active_session() {
+                if let Screen::Remote { display, .. } = session.screen() {
+                    session.remote_input(transform_remote_mouse(input, window_size, display));
                 }
             }
             Task::none()
         }
         Message::RemoteSecureAttention(active) => {
-            if let Some(session) = state.sessions.get_mut(state.active_index) {
-                if session.is_rdp_display() {
-                    if let Some(ref sender) = session.sender {
-                        for input in remote_secure_attention_inputs(active) {
-                            let _ = sender.send(connection::ConnectionInput::RemoteInput(input));
-                        }
-                    }
-                }
+            if let Some(session) = state.active_session() {
+                session.secure_attention(active);
             }
             Task::none()
         }
         Message::SyncRemoteKeyboardIndicators => {
-            if let Some(session) = state.sessions.get(state.active_index) {
-                if matches!(session.kind, SessionKind::RemoteDisplay) {
-                    if let Some(ref sender) = session.sender {
-                        let _ = sender.send(connection::ConnectionInput::SyncKeyboardIndicators(
-                            current_keyboard_indicators(),
-                        ));
-                    }
-                }
+            if let Some(session) = state.active_session() {
+                session.sync_keyboard_indicators();
             }
             Task::none()
         }
-        Message::ReleaseRemoteModifiers => {
-            if let Some(session) = state.sessions.get(state.active_index) {
-                if matches!(session.kind, SessionKind::RemoteDisplay) {
-                    if let Some(ref sender) = session.sender {
-                        let _ = sender.send(connection::ConnectionInput::ReleaseAllModifiers);
-                    }
-                }
+        Message::WindowFocused(focused) => {
+            if let Some(session) = state.active_session_mut() {
+                session.set_focus(focused);
             }
             Task::none()
         }
         Message::WindowSizeChanged(w, h) => {
             state.window_size = (w, h);
-            if let Some(session) = state.sessions.get(state.active_index) {
-                if matches!(session.kind, SessionKind::RemoteDisplay) {
-                    if let Some(ref sender) = session.sender {
-                        let pixel_w = ((w - 181.0).max(200.0)) as u16;
-                        let pixel_h = ((h - 66.0).max(200.0)) as u16;
-                        let _ = sender.send(connection::ConnectionInput::Resize {
-                            cols: pixel_w,
-                            rows: pixel_h,
-                        });
-                    }
-                }
+            let (width, height) = remote_viewport(state.window_size);
+            if let Some(session) = state.active_session_mut() {
+                session.resize_viewport(width, height);
             }
             Task::none()
         }
@@ -591,20 +381,14 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::OpenProtocolTab(mode) => {
-            let id = state.next_session_id;
-            state.next_session_id += 1;
-            state.sessions.push(Session::welcome(id));
-            state.active_index = state.sessions.len() - 1;
+            state.open_tab(TabKind::Welcome);
             state.welcome_protocol = mode;
             state.dummy_menu_open = None;
             Task::none()
         }
         Message::OpenSettingsTab(tab_kind) => {
-            let id = state.next_session_id;
-            state.next_session_id += 1;
             state.settings_selected_category = 0;
-            state.sessions.push(Session::new_settings(id, tab_kind));
-            state.active_index = state.sessions.len() - 1;
+            state.open_tab(TabKind::Settings(tab_kind));
             state.dummy_menu_open = None;
             Task::none()
         }
@@ -627,43 +411,33 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
 
 /// 현재 탭을 새 세션으로 바꾸고 연결을 시작합니다.
 fn start_connection(state: &mut State, request: ConnectRequest) -> Task<Message> {
-    let Some(session) = state.sessions.get_mut(state.active_index) else {
+    let viewport = remote_viewport(state.window_size);
+    let Some(tab) = state.tabs.get_mut(state.active_index) else {
         return Task::none();
     };
-    let (id, name) = (session.id, request.title());
-    *session = match &request {
-        ConnectRequest::Rdp { width, height, .. } => {
-            Session::new_remote_display(id, name, *width, *height, RemoteDisplayProtocol::Rdp)
-        }
-        ConnectRequest::Vnc { .. } => {
-            Session::new_remote_display(id, name, 1280, 720, RemoteDisplayProtocol::Vnc)
-        }
-        _ => Session::new_terminal(id, name, session.terminal.rows, session.terminal.cols),
-    };
-    match (&request, session.remote_display.as_mut()) {
-        (ConnectRequest::Local(_), _) => {
-            session.terminal.conpty_workarounds = cfg!(target_os = "windows");
-        }
-        (ConnectRequest::Vnc { .. }, Some(display)) => {
-            display.status_message = Some("Connecting to VNC server...".to_string());
-        }
-        _ => {}
-    }
+    let id = tab.id;
+    let session = Session::new(id, &request, viewport);
+    tab.kind = TabKind::Session { session, ui: TerminalUi::default() };
     Task::run(topos_protocols::connect(id, request, &state.settings), move |event| {
         Message::ConnectionMessage(id, event)
     })
 }
 
+const CONTENT_X: f32 = 181.0; // sidebar(180) + vr(1)
+const CONTENT_Y: f32 = 66.0; // title_bar(35) + tab_bar(30) + hr(1)
+
+/// 원격 화면을 표시할 영역의 크기입니다.
+fn remote_viewport((w, h): (f32, f32)) -> (u16, u16) {
+    ((w - CONTENT_X).max(200.0) as u16, (h - CONTENT_Y).max(200.0) as u16)
+}
+
 fn transform_remote_mouse(
     input: connection::RemoteInput,
     window_size: (f32, f32),
-    display: Option<&RemoteDisplayState>,
+    display: &RemoteDisplayState,
 ) -> connection::RemoteInput {
     match input {
         connection::RemoteInput::MouseMove { x, y } => {
-            const CONTENT_X: f32 = 181.0; // sidebar(180) + vr(1)
-            const CONTENT_Y: f32 = 66.0; // title_bar(35) + tab_bar(30) + hr(1)
-
             let (win_w, win_h) = window_size;
             let content_w = (win_w - CONTENT_X).max(1.0);
             let content_h = (win_h - CONTENT_Y).max(1.0);
@@ -671,34 +445,27 @@ fn transform_remote_mouse(
             let rel_x = (x as f32 - CONTENT_X).max(0.0);
             let rel_y = (y as f32 - CONTENT_Y).max(0.0);
 
-            if let Some(display) = display {
-                let desk_w = display.width as f32;
-                let desk_h = display.height as f32;
+            let desk_w = display.width as f32;
+            let desk_h = display.height as f32;
 
-                // Compute contain-fit offset & scale (mirrors the WGSL shader logic)
-                let vp_aspect = content_w / content_h;
-                let tex_aspect = desk_w / desk_h;
-                let (scale_x, scale_y) = if tex_aspect > vp_aspect {
-                    (1.0, vp_aspect / tex_aspect)
-                } else {
-                    (tex_aspect / vp_aspect, 1.0)
-                };
-                let rendered_w = content_w * scale_x;
-                let rendered_h = content_h * scale_y;
-                let offset_x = (content_w - rendered_w) * 0.5;
-                let offset_y = (content_h - rendered_h) * 0.5;
-
-                let remote_x = ((rel_x - offset_x) / rendered_w * desk_w).clamp(0.0, desk_w - 1.0) as u16;
-                let remote_y = ((rel_y - offset_y) / rendered_h * desk_h).clamp(0.0, desk_h - 1.0) as u16;
-                connection::RemoteInput::MouseMove {
-                    x: remote_x,
-                    y: remote_y,
-                }
+            // Compute contain-fit offset & scale (mirrors the WGSL shader logic)
+            let vp_aspect = content_w / content_h;
+            let tex_aspect = desk_w / desk_h;
+            let (scale_x, scale_y) = if tex_aspect > vp_aspect {
+                (1.0, vp_aspect / tex_aspect)
             } else {
-                connection::RemoteInput::MouseMove {
-                    x: rel_x as u16,
-                    y: rel_y as u16,
-                }
+                (tex_aspect / vp_aspect, 1.0)
+            };
+            let rendered_w = content_w * scale_x;
+            let rendered_h = content_h * scale_y;
+            let offset_x = (content_w - rendered_w) * 0.5;
+            let offset_y = (content_h - rendered_h) * 0.5;
+
+            let remote_x = ((rel_x - offset_x) / rendered_w * desk_w).clamp(0.0, desk_w - 1.0) as u16;
+            let remote_y = ((rel_y - offset_y) / rendered_h * desk_h).clamp(0.0, desk_h - 1.0) as u16;
+            connection::RemoteInput::MouseMove {
+                x: remote_x,
+                y: remote_y,
             }
         }
         other => other,
@@ -713,33 +480,51 @@ mod tests {
     #[tokio::test]
     async fn connecting_replaces_active_tab_and_keeps_its_id() {
         let mut state = State::default();
-        state.sessions[0].id = 7;
-        state.vnc_host = "host".to_string();
+        state.open_tab(TabKind::Welcome);
         state.rdp_host = "host".to_string();
         state.rdp_user = "user".to_string();
 
-        let _ = update(&mut state, Message::ConnectVnc);
-        let session = &state.sessions[0];
-        assert_eq!((session.id, session.name.as_str()), (7, "VNC: host:5900"));
-        assert!(!session.is_rdp_display());
-        let display = session.remote_display.as_ref().unwrap();
-        assert_eq!(display.status_message.as_deref(), Some("Connecting to VNC server..."));
-
-        let _ = update(&mut state, Message::ConnectLocal);
-        let session = &state.sessions[0];
-        assert!(session.id == 7 && session.remote_display.is_none());
-        assert_eq!(session.terminal.conpty_workarounds, cfg!(target_os = "windows"));
-
-        let _ = update(&mut state, Message::ConnectSerial);
-        assert_eq!(state.sessions[0].name, "Serial: COM1 (115200bps)");
-        assert!(!state.sessions[0].terminal.conpty_workarounds);
-
         let _ = update(&mut state, Message::ConnectRdp);
-        let session = &state.sessions[0];
-        assert_eq!(session.name, "RDP: user@host:3389");
-        assert!(session.is_rdp_display());
-        let display = session.remote_display.as_ref().unwrap();
-        assert_eq!((display.width, display.height), (1280, 720));
-        topos_protocols::clipboard::remove_clipboard_for_session(7);
+        let session = state.active_session().unwrap();
+        assert_eq!((session.id(), session.title()), (1, "RDP: user@host:3389"));
+        assert!(session.is_rdp());
+
+        state.open_tab(TabKind::Welcome);
+        let _ = update(&mut state, Message::ConnectSerial);
+        let session = state.active_session().unwrap();
+        assert_eq!((session.id(), session.title()), (2, "Serial: COM1 (115200bps)"));
+        assert!(session.terminal().is_some());
+
+        let _ = update(&mut state, Message::CloseTab(1));
+        assert_eq!(state.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(state.active_index, 1);
+        let _ = update(&mut state, Message::CloseTab(0));
+        assert_eq!((state.active_index, state.tabs[0].id), (0, 2));
+    }
+
+    /// 화면 이벤트가 활성 세션에 전달되는지, 다른 탭의 출력이 섞이지 않는지 확인합니다.
+    #[tokio::test]
+    async fn terminal_events_reach_the_right_session() {
+        let mut state = State::default();
+        let _ = update(&mut state, Message::ConnectTelnet);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let connected = connection::ConnectionEvent::Connected(tx);
+        let _ = update(&mut state, Message::ConnectionMessage(0, connected));
+        let _ = update(&mut state, Message::Terminal(TerminalAction::Resize { rows: 5, cols: 20 }));
+        state.open_tab(TabKind::Welcome);
+        let data = connection::ConnectionEvent::Data("한글 출력".into());
+        let _ = update(&mut state, Message::ConnectionMessage(0, data));
+        let _ = update(&mut state, Message::TerminalKey(Key::Enter, Default::default()));
+
+        let text = state.tabs[0].session().unwrap().terminal().unwrap().screen_text();
+        assert_eq!(text.trim_end(), "한글 출력");
+        let _ = update(&mut state, Message::TabSelected(0));
+        let _ = update(&mut state, Message::ImeCommit("가".to_string()));
+        let mut sent = Vec::new();
+        while let Ok(input) = rx.try_recv() {
+            sent.push(format!("{input:?}"));
+        }
+        let korean = format!("Data({:?})", "가".as_bytes());
+        assert_eq!(sent, ["Resize { cols: 80, rows: 24 }", "Resize { cols: 20, rows: 5 }", &korean]);
     }
 }

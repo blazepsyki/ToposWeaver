@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use iced::keyboard;
 use iced::window;
 
 use topos_core::connection;
 use topos_core::settings::{SettingsTextKey, SettingsToggleKey};
+use topos_terminal::input::{Key, Modifiers};
+
+use crate::terminal::TerminalAction;
 
 use super::model::{ProtocolMode, SettingsTabKind};
 
@@ -13,13 +15,14 @@ pub enum Message {
     TabSelected(usize),
     CloseTab(usize),
     NewSshTab,
-    TerminalInput(Vec<u8>),
+    /// 터미널 키와 조합 키입니다.
+    TerminalKey(Key, Modifiers),
     ImePreedit(String),
     ImeCommit(String),
     FontLoaded(Result<(), iced::font::Error>),
     ConnectionMessage(u64, connection::ConnectionEvent),
-    TerminalResize(usize, usize),
-    TerminalScroll(f32),
+    Terminal(TerminalAction),
+    TerminalSyncTimeout(u64),
     TerminalScrollTo(usize),
     HostChanged(String),
     PortChanged(String),
@@ -55,18 +58,11 @@ pub enum Message {
     CloseMenuDeferred,
     CloseMenu,
     OpenProtocolTab(ProtocolMode),
-    SelectionStart(usize, usize),
-    SelectionUpdate(usize, usize),
-    CopyText(String),
-    CopyCurrentSelection,
-    PasteFromClipboard,
     PasteData(Option<String>),
-    ClearSelection,
-    TryHandleKey(keyboard::Key, keyboard::Modifiers),
     RemoteDisplayInput(connection::RemoteInput),
     RemoteSecureAttention(bool),
     SyncRemoteKeyboardIndicators,
-    ReleaseRemoteModifiers,
+    WindowFocused(bool),
     WindowSizeChanged(f32, f32),
     RemoteDisplayRedrawPulse,
     OpenSettingsTab(SettingsTabKind),
