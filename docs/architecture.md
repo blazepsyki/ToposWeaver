@@ -23,7 +23,7 @@
 | [tunnels.rs](../crates/topos-ui-gpui/src/tunnels.rs), [status.rs](../crates/topos-ui-gpui/src/status.rs) | 터널 관리 패널과 서버 상태 패널입니다. |
 | [editor.rs](../crates/topos-ui-gpui/src/editor.rs), [options.rs](../crates/topos-ui-gpui/src/options.rs), [settings_view.rs](../crates/topos-ui-gpui/src/settings_view.rs), [dialogs.rs](../crates/topos-ui-gpui/src/dialogs.rs) | 세션 편집, 연결 설정 항목, 설정 탭, 로그인·서버 신뢰·가져오기·삭제 확인입니다. |
 
-연결 stream은 tokio 작업에서 읽고, 크기를 제한한 채널로 화면 스레드에 넘깁니다. 화면 스레드는 6ms 단위로 처리하고 쉬므로 출력이 많아도 조작할 수 있습니다. 세션을 닫으면 연결에 Shutdown을 보내고 2초 뒤 읽기 작업을 중단합니다. 연결되기 전이면 바로 중단합니다. 남은 문제는 [LIFE-02·03](#확인된-문제)에 있습니다.
+연결 stream은 tokio 작업에서 읽고, 크기를 제한한 채널로 화면 스레드에 넘깁니다. 화면 스레드는 6ms 단위로 처리하고 쉬므로 출력이 많아도 조작할 수 있습니다. 세션을 닫으면 연결에 Shutdown을 보내고 2초 뒤 읽기 작업을 중단합니다. 연결되기 전이면 바로 중단합니다.
 
 파일 패널과 상태 패널은 terminal이 연 SSH 연결에 channel을 추가해 사용합니다. 전송 탭과 터널은 각각 SSH 연결을 새로 엽니다.
 
@@ -81,6 +81,7 @@ flowchart LR
 | `topos-protocols` | 역할 |
 |---|---|
 | [lib.rs](../crates/topos-protocols/src/lib.rs) | `connect`가 요청과 설정, 서버 신뢰 확인(`Hooks`)을 받아 프로토콜별 연결을 시작합니다. tokio runtime 안에서 호출해야 하며, RDP는 화면 스레드에서 호출해야 합니다. |
+| [task.rs](../crates/topos-protocols/src/task.rs) | 연결 작업의 공통 규칙입니다. 끝을 한 번만 알리고, 받는 쪽이 없으면 작업을 끝내며, 접속 시간을 제한합니다. |
 | [trust.rs](../crates/topos-protocols/src/trust.rs) | SSH 서버 키와 RDP 인증서의 지문을 저장한 값과 비교하고, 필요하면 화면에 묻습니다. |
 | [sftp.rs](../crates/topos-protocols/src/sftp.rs), [tunnel.rs](../crates/topos-protocols/src/tunnel.rs), [monitor.rs](../crates/topos-protocols/src/monitor.rs) | `ssh::Client` 위에서 동작하는 파일 전송, 터널, Linux 상태 읽기입니다. |
 | [ssh.rs](../crates/topos-protocols/src/ssh.rs), [telnet.rs](../crates/topos-protocols/src/telnet.rs), [serial.rs](../crates/topos-protocols/src/serial.rs), [rdp.rs](../crates/topos-protocols/src/rdp.rs), [vnc.rs](../crates/topos-protocols/src/vnc.rs) | 프로토콜별 연결입니다. |
@@ -94,11 +95,18 @@ flowchart LR
 
 ### 세션과 연결 계약
 
-`Session`은 ID, 이름, 화면(terminal 또는 원격 화면)과 입력 sender를 가지며, 없어질 때 연결에 Shutdown을 보냅니다. 새 앱은 저장 세션(`Profile`)과 연결 상태 `Link`(연결 중·연결됨·끝남)를 따로 둡니다. 이전 앱에는 둘 다 없습니다.
+`Session`은 ID, 이름, 화면(terminal 또는 원격 화면)과 입력 sender를 가지며, 없어질 때 연결에 Shutdown을 보냅니다. 새 앱은 저장 세션(`Profile`)과 연결 상태 `Link`(연결 중·연결됨·다시 연결 중·끝남)를 따로 둡니다. 이전 앱에는 둘 다 없습니다.
 
-`ConnectionEvent`는 Connected·Data·Frames·Disconnected·Error이고, `ConnectionInput`은 Data·Resize·RemoteInput·SyncKeyboardIndicators·ReleaseAllModifiers·Shutdown입니다. terminal은 바이트를, 원격 화면은 scancode·Unicode·mouse 입력을 주로 사용합니다. Resize의 cols/rows는 terminal에서 문자 수, 원격 화면에서 pixel 크기입니다.
+`ConnectionEvent`는 Connected·Data·Frames·Reconnecting·Disconnected·Error이고, `ConnectionInput`은 Data·Resize·RemoteInput·SyncKeyboardIndicators·ReleaseAllModifiers·Shutdown입니다. terminal은 바이트를, 원격 화면은 scancode·Unicode·mouse 입력을 주로 사용합니다. Resize의 cols/rows는 terminal에서 문자 수, 원격 화면에서 pixel 크기입니다.
 
-연결 이벤트는 stream으로 앱에 전달됩니다. 새 앱은 stream이 끝날 때까지 읽습니다. SSH·Telnet·Serial·PTY는 unfold 기반 상태를, RDP/VNC는 worker와 채널을 사용합니다. VNC worker는 앱의 Tokio runtime에서, RDP worker는 세션별 전용 스레드에서 실행합니다. SSH는 끝난 뒤 stream을 끝내지만 Telnet·Serial·PTY는 처음 상태로 돌아가 다시 연결합니다.
+연결 이벤트는 stream으로 앱에 전달됩니다. 새 앱은 stream이 끝날 때까지 읽습니다. SSH는 unfold 기반 상태를, Telnet·Serial·PTY는 `task::events`를, RDP/VNC는 worker와 채널을 사용합니다. VNC worker는 앱의 Tokio runtime에서, RDP worker는 세션별 전용 스레드에서 실행합니다.
+
+모든 프로토콜은 다음 규칙을 지킵니다. [lifecycle_tests.rs](../crates/topos-protocols/src/lifecycle_tests.rs)가 확인합니다.
+
+- 끝나면 Disconnected나 Error를 한 번 보내고 stream을 끝냅니다. 스스로 처음부터 다시 접속하지 않습니다.
+- stream을 버리면 접속 중이거나 재연결을 기다리는 중이어도 연결을 끊습니다.
+- 접속과 로그인에 제한 시간이 있습니다. 서버 지문을 묻는 동안은 세지 않습니다.
+- 자동으로 다시 연결하는 프로토콜은 Reconnecting을 보내고, 성공하면 Connected를 새 입력 채널과 함께 다시 보냅니다.
 
 ### terminal 경로
 
@@ -130,12 +138,12 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 
 | 프로토콜 | 현재 구현 | 누락·검증 상태 |
 |---|---|---|
-| [SSH](../crates/topos-protocols/src/ssh.rs) | `russh` password 인증, 서버 키 확인, PTY/shell, keepalive, window change입니다. `Client` 하나를 여러 channel이 함께 쓰며 SFTP·터널·상태 읽기가 이를 사용합니다. | 개인키·agent·MFA·gateway와 접속 제한 시간이 없습니다. |
-| [Telnet](../crates/topos-protocols/src/telnet.rs) | `nectar` codec, TCP 송수신, IAC escape, NAWS 전송입니다. | 옵션 이벤트를 대부분 무시하고 echo·line ending 설정이 없습니다. 끝난 뒤 다시 접속합니다(LIFE-03). 평문 통신입니다. |
-| [Serial](../crates/topos-protocols/src/serial.rs) | 비동기 read/write split, data bits·stop bits·parity·hardware flow control, 포트 목록입니다. | 실물 검증, break·신호 제어가 남아 있습니다. 끝난 뒤 다시 엽니다(LIFE-03). |
-| 로컬 PTY | 탐지한 CMD·PowerShell·Bash 실행, reader thread, 입력·resize입니다. | 셸이 끝나도 알리지 않습니다(LIFE-03). WSL 배포판 선택과 자체 Unix runtime이 없습니다. |
-| [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 인증서 지문 확인·공개키 추출 → connect_finalize → ActiveStage입니다. | domain 입력, 접속 중 크기 변경, 접속 제한 시간이 없습니다. 접속 중에 닫으면 바로 끊지 않습니다(LIFE-02). |
-| [VNC](../crates/topos-protocols/src/vnc.rs) | TCP timeout, 인증, ZRLE·Tight·Raw·DesktopSizePseudo, 선택적 CopyRect·CursorPseudo, view-only·shared·재시도입니다. | JPEG·OS clipboard·SetDesktopSize와 서버별 검증이 남아 있습니다. |
+| [SSH](../crates/topos-protocols/src/ssh.rs) | `russh` password 인증, 서버 키 확인, PTY/shell, keepalive, window change입니다. `Client` 하나를 여러 channel이 함께 쓰며 SFTP·터널·상태 읽기가 이를 사용합니다. | 개인키·agent·MFA·gateway가 없습니다. |
+| [Telnet](../crates/topos-protocols/src/telnet.rs) | TCP 송수신, 직접 만든 명령 해석, IAC escape, NAWS 전송입니다. | 옵션 협상에 답하지 않고 echo·line ending 설정이 없습니다. 평문 통신입니다. |
+| [Serial](../crates/topos-protocols/src/serial.rs) | 비동기 read/write split, data bits·stop bits·parity·hardware flow control, 포트 목록입니다. | 실물 검증, break·신호 제어가 남아 있습니다. |
+| 로컬 PTY | 탐지한 CMD·PowerShell·Bash 실행, 읽기·쓰기 스레드, 입력·resize, 종료 감지입니다. | WSL 배포판 선택과 자체 Unix runtime이 없습니다. |
+| [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 인증서 지문 확인·공개키 추출 → connect_finalize → ActiveStage입니다. | domain 입력과 접속 중 크기 변경이 없습니다. |
+| [VNC](../crates/topos-protocols/src/vnc.rs) | 접속 제한 시간, 인증, ZRLE·Tight·Raw·DesktopSizePseudo, 선택적 CopyRect·CursorPseudo, view-only·shared·재시도입니다. | JPEG·OS clipboard·SetDesktopSize와 서버별 검증이 남아 있습니다. |
 
 ### RDP 상세
 
@@ -152,7 +160,9 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 
 원본 framebuffer에 RawImage·CopyRect를 반영하고 cursor overlay를 합성합니다. 주기 Refresh와 healing FullRefresh, rect 배치 병합·full-upload 승격, 성능 계측 경로가 있습니다. 튜닝값 일부는 전역 설정으로 변경할 수 있습니다.
 
-자동 재시도는 설정이 켜진 경우 오류 분류와 지수 backoff를 사용합니다. TCP connect에만 제한 시간이 있으며 handshake와 재시도 대기는 취소할 수 없습니다(LIFE-02). 서버 크기 변경 수신과 클라이언트 SetDesktopSize 요청은 다른 기능입니다. 현재 Resize는 FullRefresh만 요청합니다.
+`vnc-rs`는 풀어 낸 조각을 두 개까지만 쌓아 두므로 도착하는 대로 받아야 합니다. 받은 조각은 16ms마다 한 번에 화면으로 넘기고, 그 사이에 정한 개수나 처리 시간을 넘으면 다음 갱신까지 받지 않습니다.
+
+자동 재시도는 설정(기본값 꺼짐)이 켜지고 한 번 연결된 뒤에만 합니다. 지수 backoff로 최대 5번 시도하며, 60초 넘게 유지한 연결이 끊기면 횟수를 처음부터 셉니다. 비밀번호 오류는 다시 시도하지 않습니다. 서버 크기 변경 수신과 클라이언트 SetDesktopSize 요청은 다른 기능입니다. 현재 Resize는 FullRefresh만 요청합니다.
 
 ## 설정과 저장
 
@@ -171,7 +181,7 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 
 | 상태 | 설정 |
 |---|---|
-| 연결에 반영됩니다. | SSH keepalive·terminal type, Serial data/stop bits·parity·flow control, RDP NLA·audio·color depth·font smoothing·composition, VNC cursor·CopyRect·shared·view-only·TCP timeout·튜닝값입니다. |
+| 연결에 반영됩니다. | SSH keepalive·terminal type, Serial data/stop bits·parity·flow control, RDP NLA·audio·color depth·font smoothing·composition, VNC cursor·CopyRect·shared·view-only·접속 제한 시간·튜닝값입니다. |
 | VNC에만 반영됩니다. | 전역 AutoReconnect입니다. |
 | 이전 앱에만 있고 실행에 반영되지 않습니다. | CommonTimeout, SSH UseAgentForwarding, Telnet LineEnding·EchoLocally, Local DefaultShell·StartupArgs·LoginMode, CompactTabStyle입니다. |
 | 이전 앱의 동작하지 않는 화면입니다. | Theme 폰트·색상, View/Help 더미 항목입니다. |
@@ -184,17 +194,14 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 
 | ID | 확인한 사실 | 영향 | 작업 |
 |---|---|---|---|
-| LIFE-02 | 접속 중인 RDP와 VNC는 탭을 닫아도 바로 끊기지 않습니다. 응답이 없는 서버에서는 20초 뒤에도 연결이 남아 있었습니다. VNC 작업은 자기 입력 채널의 송신 쪽을 갖고 있어, 닫은 뒤에 접속되면 계속 유지됩니다. SSH는 바로 끊습니다. | 보이지 않는 연결이 남습니다. | K04 |
-| LIFE-03 | Telnet과 Serial은 끊기거나 실패한 뒤 stream을 계속 읽으면 처음부터 다시 연결합니다. 없는 Serial 포트는 쉬지 않고 반복합니다. 로컬 셸은 프로그램이 끝나도 알리지 않습니다. | 원하지 않는 재접속, 불필요한 CPU 사용과 로그 증가, 잘못된 연결 표시가 생깁니다. | K04 |
-| LIFE-04 | VNC의 TCP 접속을 빼면 접속과 로그인에 제한 시간이 없습니다. | 응답이 없는 서버를 오래 기다립니다. 화면에서 취소할 수는 있습니다. | K04 |
 | RDP-01 | `encode_resize` 호출은 있으나 DisplayControlClient를 등록하지 않아 요청이 만들어지지 않습니다. | 접속 중에 창 크기를 바꿔도 원격 해상도가 그대로입니다. | K15 |
 | RDP-02 | GFX에서 비압축 영역만 처리하고 다른 codec은 로그만 남기고 버립니다. | GFX를 쓰는 서버에서 화면 일부가 빠질 수 있습니다. | K06 |
 | VNC-01 | Tight 협상 뒤 받은 JPEG 영역을 버립니다. | 서버가 JPEG를 보내면 그 영역이 갱신되지 않습니다. | K06 |
 | CFG-02 | 읽을 수 없는 전역 설정과 화면 설정 파일은 기본값으로 바뀌고, 다음 저장 때 덮어씁니다. | 손상된 파일에 남아 있던 값을 잃습니다. | K07 |
 | CFG-03 | 진단 로그를 실행한 위치의 `logs` 폴더에 만듭니다. | 바로가기나 다른 폴더에서 실행하면 로그가 흩어집니다. | K07 |
-| PERF-01 | 연결 작업 안의 채널에는 크기 제한이 없습니다. 새 앱의 화면으로 넘기는 채널만 64개로 제한합니다. 설정은 바꿀 때마다 바로 씁니다. | 화면보다 빠르게 쏟아지는 출력에서 메모리가 늘 수 있습니다. 측정하지 않았습니다. | K17 |
+| PERF-01 | RDP·VNC 작업이 화면 갱신을 넘기는 채널에는 크기 제한이 없습니다. Telnet·Serial·로컬 셸은 16개, 새 앱의 화면으로 넘기는 채널은 64개로 제한합니다. 설정은 바꿀 때마다 바로 씁니다. | 화면보다 빠르게 쏟아지는 갱신에서 메모리가 늘 수 있습니다. 측정하지 않았습니다. | K17 |
 
-LIFE-02·03은 2026-12-24에 가짜 서버로 재현했습니다. 조건과 결과는 [개발 기록](development-log.md#2026-12-24-연결-종료-점검)에 있습니다. LIFE-04, RDP, VNC, CFG, PERF 항목은 소스에서 확인했습니다.
+위 항목은 소스에서 확인했습니다.
 
 이전 `iced` 앱에만 있는 문제는 두 가지입니다. 일부 설정이 저장만 되고 반영되지 않으며(CFG-01), 원격 화면의 마우스 좌표를 고정 크기로 계산합니다(INPUT-01). 새 앱에서는 해결했으므로 이전 앱은 고치지 않습니다.
 
@@ -207,6 +214,11 @@ LIFE-02·03은 2026-12-24에 가짜 서버로 재현했습니다. 조건과 결�
 | SEC-03 | VNC clipboard 본문이 로그에 남던 문제입니다. byte 길이만 debug 로그에 남깁니다. |
 | TERM-01~04 | 이전 terminal의 오류 네 건입니다. terminal을 교체한 뒤 회귀 시험이 모두 통과합니다. [K05 기록](development-log.md#k05-terminal-교체-기록)에 있습니다. |
 | LIFE-01 | RDP가 Shutdown을 받고도 끝나지 않던 문제입니다. 세션이 입력 채널을 함께 닫으므로 연결된 RDP는 끝납니다. xrdp에 연속 5회 접속하는 시험도 통과합니다. 접속 중에 닫는 경우는 LIFE-02입니다. |
+| LIFE-02 | 접속 중에 닫은 RDP·VNC와 키 교환 중에 닫은 SSH의 연결이 남던 문제입니다. 닫으면 바로 끊습니다. |
+| LIFE-03 | Telnet·Serial이 끝난 뒤 계속 다시 접속하고, 로컬 셸의 종료를 알리지 않던 문제입니다. 모두 한 번만 알리고 끝냅니다. |
+| LIFE-04 | VNC의 TCP 접속을 빼면 제한 시간이 없던 문제입니다. 모든 프로토콜의 접속과 로그인을 제한합니다. |
+| TELNET-01 | 출력의 줄바꿈과 255 바이트가 사라지고, 협상 메시지가 나뉘어 오면 panic하던 문제입니다. 해석기를 직접 만들었습니다. |
+| VNC-02 | 첫 화면이 조각조각 천천히 나타나던 문제입니다. [측정값](development-log.md#2026-12-24-vnc-화면-속도-수정)이 있습니다. |
 
 ### terminal 재현 결과
 
@@ -235,7 +247,7 @@ Windows PowerShell 5.1에서는 한글 명령을 history로 바꿀 때 글자가
 
 ### 직접 의존성
 
-다음 명령의 resolve graph로 2026-12-23 Windows x64 직접 의존성을 확인했습니다. 요구 범위가 아니라 lockfile에서 선택한 버전입니다.
+다음 명령의 resolve graph로 2026-12-24 Windows x64 직접 의존성을 확인했습니다. 요구 범위가 아니라 lockfile에서 선택한 버전입니다.
 
 ```powershell
 cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc-windows-msvc
@@ -246,7 +258,6 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | alacritty_terminal | 0.26.0 | Apache-2.0 |
 | anyhow | 1.0.104 | MIT OR Apache-2.0 |
 | bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT |
-| bytes | 1.12.1 | MIT |
 | chrono | 0.4.45 | MIT OR Apache-2.0 |
 | encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | env_logger | 0.11.11 | MIT OR Apache-2.0 |
@@ -269,7 +280,6 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | ironrdp-tls | 0.3.2 | MIT OR Apache-2.0 |
 | ironrdp-tokio | 0.14.0 | MIT OR Apache-2.0 |
 | log | 0.4.35 | MIT OR Apache-2.0 |
-| nectar | 0.4.0 | MIT OR Apache-2.0 |
 | portable-pty | 0.9.0 | MIT |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib |
 | russh | 0.66.2 | Apache-2.0 |
