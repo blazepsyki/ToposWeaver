@@ -21,7 +21,7 @@ pub(crate) const RDP_RESOLUTION_PRESETS: &[(u16, u16)] = &[
 ];
 
 pub fn main() -> iced::Result {
-    topos_core::logging::init();
+    let _ = topos_core::logging::init();
 
     iced::application(
         || {
@@ -30,7 +30,7 @@ pub fn main() -> iced::Result {
             let win_id_task = window::oldest()
                 .map(|opt_id| Message::WindowIdCaptured(opt_id.expect("No window found")));
             let state = State {
-                settings: topos_core::settings::load_settings(),
+                settings: topos_core::settings::load_settings().0,
                 ..State::default()
             };
             (state, Task::batch(vec![font_task, win_id_task]))

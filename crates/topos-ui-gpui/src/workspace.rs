@@ -8,11 +8,13 @@ use std::sync::Arc;
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dock::*;
+use gpui_component::notification::Notification;
 use gpui_component::{
     ActiveTheme as _, Icon, Placement, Root, Selectable as _, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit_assets::IconName;
 use topos_core::connection::Secrets;
+use topos_core::files::data_dir;
 use topos_core::profile::{Profile, Target};
 use topos_core::settings::SettingsData;
 
@@ -288,7 +290,13 @@ impl Workspace {
         });
         cx.observe_global::<Store>(|_, cx| cx.notify()).detach();
         let mut questions = cx.global_mut::<Store>().questions.take();
+        let notices = std::mem::take(&mut cx.global_mut::<Store>().notices);
         let questions = cx.spawn_in(window, async move |_, cx| {
+            if !notices.is_empty() {
+                let text = format!("{}\n\n자료 폴더: {}", notices.join("\n\n"), data_dir().display());
+                let note = Notification::warning(text).title("설정을 읽거나 저장할 수 없습니다").autohide(false);
+                let _ = cx.update(|window, cx| window.push_notification(note, cx));
+            }
             while let Some(question) = async { questions.as_mut()?.recv().await }.await {
                 let _ = cx.update(|window, cx| dialogs::trust(question, window, cx));
             }

@@ -9,9 +9,8 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
-use topos_core::files;
 use topos_core::profile::Protocol;
-use topos_core::settings::settings_path;
+use topos_core::settings::save_settings;
 use topos_terminal::Terminal;
 
 use crate::options::{Changed, FIELDS, OptionsForm, setting_row};
@@ -99,7 +98,7 @@ impl SettingsView {
             }),
             cx.subscribe_in(&options, window, |_, options, _: &Changed, window, cx| {
                 let data = options.read(cx).data.clone();
-                let result = files::save_json(&settings_path(), &data);
+                let result = save_settings(&data);
                 cx.global_mut::<Store>().settings = data;
                 dialogs::report(result, window, cx);
             }),

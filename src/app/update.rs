@@ -398,12 +398,12 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::ToggleSettingsCheckbox(key) => {
             state.settings.toggle(key);
-            save_settings(&state.settings);
+            store_settings(&state.settings);
             Task::none()
         }
         Message::SettingsTextChanged(key, value) => {
             state.settings.set_text(key, value);
-            save_settings(&state.settings);
+            store_settings(&state.settings);
             Task::none()
         }
     }
@@ -526,5 +526,11 @@ mod tests {
         }
         let korean = format!("Data({:?})", "가".as_bytes());
         assert_eq!(sent, ["Resize { cols: 80, rows: 24 }", "Resize { cols: 20, rows: 5 }", &korean]);
+    }
+}
+
+fn store_settings(settings: &topos_core::settings::SettingsData) {
+    if let Err(e) = save_settings(settings) {
+        log::warn!("[SETTINGS] {e}");
     }
 }

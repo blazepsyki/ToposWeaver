@@ -98,5 +98,7 @@ RDP의 파일 붙여넣기는 서버가 지원해야 합니다. Ubuntu의 xrdp�
 | 번호 | 정한 내용 | 이유 | 다른 선택지 | 수정 규모·위치 |
 |---|---|---|---|---|
 | A1 | 이전 앱을 남겨 두고, 태그 릴리즈는 아직 이전 앱을 배포합니다. | 실제 키보드와 Windows RDP 서버에서 새 앱을 확인한 뒤 바꾸는 편이 안전합니다. | 지금 새 앱으로 바꾸고 이전 앱 삭제 | 중간, [release.yml](../.github/workflows/release.yml) |
-| A2 | 설정과 세션 파일은 실행 파일 옆에 둡니다. | 폴더째 옮겨 쓸 수 있습니다. | `%APPDATA%`에 저장 | 작음, [files.rs](../crates/topos-core/src/files.rs)의 `data_dir` |
+| A2 | 설정과 세션 파일, 진단 로그는 실행 파일 옆에 둡니다. 쓸 수 없는 폴더이면 로그만 임시 폴더에 둡니다. | 폴더째 옮겨 쓸 수 있습니다. | `%APPDATA%`에 저장 | 작음, [files.rs](../crates/topos-core/src/files.rs)의 `data_dir` |
 | A3 | 경유 서버(gateway)와 X11은 아직 넣지 않았습니다. | 선택하신 화면 구성에 없던 기능입니다. gateway는 M2, X11은 M5에서 만듭니다. | 순서 변경 | 큼, [작업 목록](development-plan.md#작업-목록)의 K12·K21 |
+| A4 | 손상된 설정 파일은 다른 이름으로 옮기고 기본값으로 시작합니다. 세션, 터널, 서버 지문 파일은 옮기지 않고 저장을 막습니다. | 설정은 기본값으로도 쓸 수 있지만, 세션과 지문은 사용자가 되살려야 할 자료입니다. | 세션도 옮기고 새로 시작, 자동 백업 | 작음, [files.rs](../crates/topos-core/src/files.rs)의 `load_config` |
+| A5 | 진단 로그는 실행할 때마다 새로 만들고 자동으로 지우지 않습니다. | 문제가 생긴 뒤 원인을 찾을 수 있습니다. | 개수나 기간을 정해 오래된 로그 삭제 | 작음, [logging.rs](../crates/topos-core/src/logging.rs) |

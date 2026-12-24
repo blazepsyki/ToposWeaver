@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+use crate::files;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsToggleKey {
@@ -357,66 +358,30 @@ impl SettingsData {
 
 /// Return the path to the settings JSON file (in the data directory).
 pub fn settings_path() -> PathBuf {
-    crate::files::data_dir().join("topos_weaver_settings.json")
+    files::data_dir().join("topos_weaver_settings.json")
 }
 
-/// Load settings from disk. Returns `SettingsData::default()` if the file
-/// does not exist or cannot be parsed (logs a warning).
-pub fn load_settings() -> SettingsData {
-    let path = settings_path();
-    load_settings_with_legacy_from(&path)
+/// 전역 설정을 읽습니다. 읽지 못하면 기본값과 사용자에게 알릴 글을 반환합니다. 처리 방식은
+/// [`files::load_config`]에 있습니다.
+pub fn load_settings() -> (SettingsData, Option<String>) {
+    load_settings_from(&settings_path())
 }
 
-fn load_settings_with_legacy_from(path: &Path) -> SettingsData {
-    let legacy_path = path.with_file_name("kterm_settings.json");
-    if !path.exists() && legacy_path.exists() {
-        return load_settings_from(&legacy_path);
+fn load_settings_from(path: &Path) -> (SettingsData, Option<String>) {
+    let legacy = path.with_file_name("kterm_settings.json");
+    if !path.exists() && legacy.exists() {
+        // 이전 이름의 파일은 읽기만 합니다.
+        return match files::load_json(&legacy) {
+            Ok(data) => (data, None),
+            Err(e) => (SettingsData::default(), Some(format!("이전 설정 파일을 읽지 못해 기본값으로 시작합니다. {e}"))),
+        };
     }
-    load_settings_from(path)
+    files::load_config(path)
 }
 
-fn load_settings_from(path: &Path) -> SettingsData {
-    if !path.exists() {
-        info!("[SETTINGS] no settings file found at {}, using defaults", path.display());
-        return SettingsData::default();
-    }
-    match std::fs::read_to_string(path) {
-        Ok(contents) => match serde_json::from_str::<SettingsData>(&contents) {
-            Ok(data) => {
-                info!("[SETTINGS] loaded settings from {}", path.display());
-                data
-            }
-            Err(e) => {
-                warn!("[SETTINGS] failed to parse {}: {}; using defaults", path.display(), e);
-                SettingsData::default()
-            }
-        },
-        Err(e) => {
-            warn!("[SETTINGS] failed to read {}: {}; using defaults", path.display(), e);
-            SettingsData::default()
-        }
-    }
-}
-
-/// Save settings to disk. Only fields that differ from defaults will appear in
-/// the JSON output.
-pub fn save_settings(data: &SettingsData) {
-    save_settings_to(data, &settings_path());
-}
-
-fn save_settings_to(data: &SettingsData, path: &Path) {
-    match serde_json::to_string_pretty(data) {
-        Ok(json) => {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            match std::fs::write(path, &json) {
-                Ok(()) => info!("[SETTINGS] saved settings to {}", path.display()),
-                Err(e) => warn!("[SETTINGS] failed to write {}: {}", path.display(), e),
-            }
-        }
-        Err(e) => warn!("[SETTINGS] failed to serialize settings: {}", e),
-    }
+/// 전역 설정을 저장합니다. 기본값과 다른 항목만 기록합니다.
+pub fn save_settings(data: &SettingsData) -> Result<(), String> {
+    files::save_config(&settings_path(), data)
 }
 
 #[cfg(test)]
@@ -465,38 +430,31 @@ mod tests {
     }
 
     #[test]
-    fn load_nonexistent_returns_default() {
-        let data = load_settings_from(Path::new("__nonexistent_test_file__.json"));
-        assert_eq!(data.common_timeout, "30");
-    }
-
-    #[test]
     fn renamed_settings_preserve_legacy_and_prefer_new_file() {
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "topos_weaver_settings_{}_{}",
-            std::process::id(),
-            timestamp
-        ));
+        let dir = std::env::temp_dir().join(format!("topos_weaver_settings_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("topos_weaver_settings.json");
         let legacy_path = dir.join("kterm_settings.json");
-        std::fs::write(&legacy_path, r#"{"common_timeout":"42"}"#).unwrap();
+        let timeout = || {
+            let (data, notice) = load_settings_from(&path);
+            (data.common_timeout, notice.is_some())
+        };
+        assert_eq!(timeout(), ("30".into(), false));
 
-        let mut data = load_settings_with_legacy_from(&path);
-        assert_eq!(data.common_timeout, "42");
+        std::fs::write(&legacy_path, r#"{"common_timeout":"42"}"#).unwrap();
+        assert_eq!(timeout(), ("42".into(), false));
         assert!(!path.exists());
 
-        data.common_timeout = "60".to_string();
-        save_settings_to(&data, &path);
-        assert_eq!(load_settings_with_legacy_from(&path).common_timeout, "60");
-        assert_eq!(load_settings_from(&legacy_path).common_timeout, "42");
+        let data = SettingsData { common_timeout: "60".into(), ..Default::default() };
+        files::save_config(&path, &data).unwrap();
+        assert_eq!(timeout(), ("60".into(), false));
 
+        // 새 파일이 손상되면 기본값으로 시작하고, 다음에도 이전 파일로 돌아가지 않습니다.
         std::fs::write(&path, "invalid json").unwrap();
-        assert_eq!(load_settings_with_legacy_from(&path).common_timeout, "30");
+        assert_eq!(timeout(), ("30".into(), true));
+        assert_eq!(timeout(), ("30".into(), false));
+        assert_eq!(std::fs::read_to_string(&legacy_path).unwrap(), r#"{"common_timeout":"42"}"#);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

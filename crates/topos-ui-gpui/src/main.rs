@@ -55,7 +55,7 @@ fn main() -> anyhow::Result<()> {
         topos_core::files::set_data_dir(dir.into());
     }
     let background = args.iter().any(|a| a == "--background");
-    topos_core::logging::init();
+    let writable = topos_core::logging::init();
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
 
     gpui_platform::application().with_assets(gpui_kit_assets::AllAssets).run(move |cx| {
@@ -68,7 +68,7 @@ fn main() -> anyhow::Result<()> {
         theme::init(cx);
         keyhook::install();
         workspace::bind_keys(cx);
-        let store = Store::load(rt, background, cx);
+        let store = Store::load(rt, background, writable, cx);
         cx.set_global(store);
         apply_look(cx);
 

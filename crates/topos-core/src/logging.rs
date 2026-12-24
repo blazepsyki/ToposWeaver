@@ -35,14 +35,14 @@ impl Write for TeeLoggerWriter {
     }
 }
 
-/// 이번 실행의 로그 파일입니다.
+/// 이번 실행의 로그 파일입니다. 자료 폴더의 `logs`에 두고, 그곳에 쓸 수 없으면 임시 폴더에 둡니다.
 pub fn log_path() -> &'static Path {
-    SESSION_LOG_PATH
-        .get_or_init(|| {
-            let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
-            Path::new("logs").join(format!("topos_weaver_{}.log", timestamp))
-        })
-        .as_path()
+    SESSION_LOG_PATH.get_or_init(|| log_path_in(&crate::files::data_dir()))
+}
+
+fn log_path_in(dir: &Path) -> PathBuf {
+    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    dir.join("logs").join(format!("topos_weaver_{timestamp}.log"))
 }
 
 pub fn rdp_trace_enabled() -> bool {
@@ -57,27 +57,25 @@ pub fn rdp_trace_enabled() -> bool {
     })
 }
 
-fn init_session_log_file() -> Result<(), String> {
-    let path = log_path().to_path_buf();
+fn open_log(path: &Path) -> Result<File, String> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("cannot create log dir: {}", e))?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
 
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&path)
-        .map_err(|e| format!("cannot open runtime log: {}", e))?;
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
 
     writeln!(
         file,
         "\n=== ToposWeaver run start {} ===",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f")
     )
-    .map_err(|e| format!("cannot write runtime log header: {}", e))?;
+    .map_err(|e| format!("{}: {e}", path.display()))?;
 
-    let _ = SESSION_LOG_FILE.set(Arc::new(Mutex::new(file)));
-    Ok(())
+    Ok(file)
 }
 
 #[cfg(target_os = "windows")]
@@ -93,10 +91,21 @@ fn attach_parent_console_if_available() -> bool {
     false
 }
 
-/// 로그 파일을 만들고 전역 logger를 설정합니다. 프로그램 시작 때 한 번 호출합니다.
-pub fn init() {
+/// 로그 파일을 만들고 전역 logger를 설정합니다. 자료 폴더를 정한 뒤 프로그램 시작 때 한 번 호출합니다.
+/// 자료 폴더에 쓸 수 없으면 그 이유를 반환합니다.
+pub fn init() -> Result<(), String> {
     let _ = CONSOLE_LOG_ENABLED.set(attach_parent_console_if_available());
-    let _ = init_session_log_file();
+    let path = log_path_in(&crate::files::data_dir());
+    let mut result = open_log(&path).map(|file| (path, file));
+    let blocked = result.as_ref().err().cloned();
+    if blocked.is_some() {
+        let path = log_path_in(&std::env::temp_dir().join("ToposWeaver"));
+        result = open_log(&path).map(|file| (path, file));
+    }
+    if let Ok((path, file)) = result {
+        let _ = SESSION_LOG_PATH.set(path);
+        let _ = SESSION_LOG_FILE.set(Arc::new(Mutex::new(file)));
+    }
 
     let mut logger = env_logger::Builder::from_env(Env::default().default_filter_or("info"));
     logger.format_timestamp_millis();
@@ -109,4 +118,11 @@ pub fn init() {
     let _ = logger.try_init();
 
     log::info!("[LOG] unified session log file: {}", log_path().display());
+    match blocked {
+        Some(e) => {
+            log::warn!("[LOG] 자료 폴더에 쓸 수 없습니다: {e}");
+            Err(e)
+        }
+        None => Ok(()),
+    }
 }

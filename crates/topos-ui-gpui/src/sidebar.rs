@@ -197,7 +197,7 @@ impl Render for Sidebar {
             )
             .children(error.map(|e| {
                 div().m_2().p_2().rounded(cx.theme().radius).text_xs().bg(cx.theme().danger.opacity(0.15)).child(format!(
-                    "세션 파일을 읽지 못했습니다. 파일을 고치기 전에는 저장하지 않습니다. {e}"
+                    "세션 파일을 읽지 못해 저장을 막았습니다. 파일을 고치거나 다른 곳으로 옮긴 뒤 앱을 다시 시작하십시오. {e}"
                 ))
             }))
             .child(

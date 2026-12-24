@@ -97,21 +97,35 @@ pub struct Store {
     pub detached: BTreeMap<u64, AnyWindowHandle>,
     /// 새 창이 다른 프로그램의 포커스를 가져오지 않게 합니다. 자동 시험에서 씁니다.
     pub background: bool,
+    /// 시작할 때 설정 파일과 자료 폴더에서 생긴 문제입니다. 주 창이 가져가 보여 줍니다.
+    pub notices: Vec<String>,
 }
 
 impl Global for Store {}
 
 impl Store {
-    pub fn load(rt: tokio::runtime::Runtime, background: bool, cx: &mut App) -> Self {
+    pub fn load(
+        rt: tokio::runtime::Runtime,
+        background: bool,
+        writable: Result<(), String>,
+        cx: &mut App,
+    ) -> Self {
+        let mut notices = Vec::new();
+        if let Err(e) = writable {
+            notices.push(format!(
+                "자료 폴더에 쓸 수 없어 설정과 세션을 저장하지 못합니다. 쓸 수 있는 폴더로 앱을 옮기십시오. {e}"
+            ));
+        }
+        let (settings, unread) = settings::load_settings();
+        notices.extend(unread);
+        let (prefs, unread) = files::load_config(&Prefs::path());
+        notices.extend(unread);
         let (ask, questions) = unbounded_channel();
         let (prompt, asked) = unbounded_channel();
         Self {
             rt,
-            settings: settings::load_settings(),
-            prefs: files::load_json(&Prefs::path()).unwrap_or_else(|e| {
-                log::error!("화면 설정을 읽지 못해 기본값을 씁니다: {e}");
-                Prefs::default()
-            }),
+            settings,
+            prefs,
             profiles: ProfileStore::load(ProfileStore::default_path()),
             tunnels: cx.new(|_| Tunnels::new()),
             transfers: cx.new(|_| Transfers::default()),
@@ -126,6 +140,7 @@ impl Store {
             workspace: None,
             detached: BTreeMap::new(),
             background,
+            notices,
         }
     }
 
@@ -142,6 +157,6 @@ pub fn store(cx: &App) -> &Store {
 pub fn change_prefs(cx: &mut App, change: impl FnOnce(&mut Prefs)) -> Result<(), String> {
     cx.update_global::<Store, _>(|store, _| {
         change(&mut store.prefs);
-        files::save_json(&Prefs::path(), &store.prefs)
+        files::save_config(&Prefs::path(), &store.prefs)
     })
 }
