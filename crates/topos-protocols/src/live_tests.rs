@@ -12,6 +12,8 @@ use topos_core::connection::{ConnectionEvent, ConnectionInput, RemoteInput, Remo
 use topos_core::display::FrameUpdate;
 use topos_core::settings::SettingsData;
 
+use crate::Hooks;
+use crate::route::{Hop, Route};
 use crate::ssh::Login;
 use crate::trust::Trust;
 
@@ -114,7 +116,7 @@ impl Client {
 pub(crate) fn login(user: &str, password: &str) -> Login {
     let settings = SettingsData { ssh_keepalive: "30".into(), ssh_use_agent: false, ..Default::default() };
     let (host, port) = (env("TOPOS_TEST_HOST", "127.0.0.1"), port("TOPOS_TEST_SSH_PORT", "33822"));
-    Login::new(host, port, user.to_owned(), Secrets::password(password.to_owned()), &settings)
+    Login::new(host, port, user.to_owned(), Secrets::password(password.to_owned()).into(), &settings)
 }
 
 /// 묻지 않고 허용하며 사용자의 자료 폴더에 아무것도 남기지 않습니다.
@@ -123,7 +125,7 @@ pub(crate) fn trust() -> Trust {
 }
 
 fn ssh(user: &str, password: &str) -> Client {
-    let hooks = super::Hooks { trust: trust(), ..Default::default() };
+    let hooks = Hooks { trust: trust(), ..Default::default() };
     let events =
         super::ssh::connect_and_subscribe(login(user, password), "xterm-256color".to_owned(), hooks);
     Client::new(events, 0, 0)
@@ -170,7 +172,17 @@ async fn ssh_wrong_password_is_rejected() {
     assert_eq!(c.ended.as_deref(), Some("사용자 이름이나 비밀번호가 맞지 않습니다."));
 }
 
-fn rdp(port: u16, w: u16, h: u16, graphics_pipeline: bool) -> Client {
+/// WSL의 SSH 서버를 거치는 길입니다. 시험 서버들이 한 WSL에 있으므로 주소는 그대로 씁니다.
+pub(crate) fn through_ssh() -> Hooks {
+    let gateway = login(&env("TOPOS_TEST_USER", "tester"), &std::env::var("TOPOS_TEST_PASSWORD").unwrap());
+    Hooks { trust: trust(), route: Route(vec![Hop::Ssh(Box::new(gateway))]), ..Default::default() }
+}
+
+fn direct() -> Hooks {
+    Hooks { trust: trust(), ..Default::default() }
+}
+
+fn rdp(port: u16, w: u16, h: u16, graphics_pipeline: bool, hooks: Hooks) -> Client {
     let events = super::rdp::connect_and_subscribe(
         env("TOPOS_TEST_HOST", "127.0.0.1"),
         port,
@@ -186,7 +198,7 @@ fn rdp(port: u16, w: u16, h: u16, graphics_pipeline: bool) -> Client {
         true,
         false,
         graphics_pipeline,
-        trust(),
+        hooks,
     );
     Client::new(events, w.into(), h.into())
 }
@@ -194,17 +206,23 @@ fn rdp(port: u16, w: u16, h: u16, graphics_pipeline: bool) -> Client {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "실제 RDP 서버가 필요합니다"]
 async fn rdp_draws_and_accepts_input() {
-    rdp_session("rdp-gfx", true).await;
+    rdp_session("rdp-gfx", true, direct()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 RDP와 SSH 서버가 필요합니다"]
+async fn rdp_goes_through_a_gateway() {
+    rdp_session("rdp-gateway", true, through_ssh()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "실제 RDP 서버가 필요합니다"]
 async fn rdp_draws_without_the_graphics_pipeline() {
-    rdp_session("rdp", false).await;
+    rdp_session("rdp", false, direct()).await;
 }
 
-async fn rdp_session(shot: &str, graphics_pipeline: bool) {
-    let mut c = rdp(port("TOPOS_TEST_RDP_PORT", "33890"), 1280, 720, graphics_pipeline);
+async fn rdp_session(shot: &str, graphics_pipeline: bool, hooks: Hooks) {
+    let mut c = rdp(port("TOPOS_TEST_RDP_PORT", "33890"), 1280, 720, graphics_pipeline, hooks);
     assert!(c.run_until(WAIT, |c| c.input.is_some()).await, "연결 실패: {:?}", c.ended);
     c.run_until(Duration::from_secs(4), |_| false).await;
     c.shot(&format!("{shot}-1"));
@@ -231,7 +249,7 @@ async fn rdp_session(shot: &str, graphics_pipeline: bool) {
 #[ignore = "실제 RDP 서버가 필요합니다"]
 async fn rdp_repeated_sessions() {
     for i in 0..5 {
-        let mut c = rdp(port("TOPOS_TEST_RDP_PORT", "33890"), 1024, 768, i % 2 == 0);
+        let mut c = rdp(port("TOPOS_TEST_RDP_PORT", "33890"), 1024, 768, i % 2 == 0, direct());
         assert!(c.run_until(WAIT, |c| c.frames > 0).await, "{i}번째 연결 실패: {:?}", c.ended);
     }
 }
@@ -239,6 +257,16 @@ async fn rdp_repeated_sessions() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "실제 VNC 서버가 필요합니다"]
 async fn vnc_draws_and_accepts_input() {
+    vnc_session("vnc", direct()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 VNC와 SSH 서버가 필요합니다"]
+async fn vnc_goes_through_a_gateway() {
+    vnc_session("vnc-gateway", through_ssh()).await;
+}
+
+async fn vnc_session(shot: &str, hooks: Hooks) {
     let password = std::env::var("TOPOS_TEST_PASSWORD").ok().filter(|p| !p.is_empty());
     let events = super::vnc::connect_and_subscribe(
         env("TOPOS_TEST_HOST", "127.0.0.1"),
@@ -251,11 +279,12 @@ async fn vnc_draws_and_accepts_input() {
         10,
         Default::default(),
         false,
+        hooks,
     );
     let mut c = Client::new(events, 1280, 720);
     assert!(c.run_until(WAIT, |c| c.input.is_some() && c.frames > 0).await, "연결 실패: {:?}", c.ended);
     c.run_until(Duration::from_secs(2), |_| false).await;
-    c.shot("vnc-1");
+    c.shot(&format!("{shot}-1"));
     assert!(c.colors() > 4, "화면이 비어 있음: 색 {}개", c.colors());
 
     c.click(300, 250); // 입력 창에 포커스를 줍니다.
@@ -265,7 +294,7 @@ async fn vnc_draws_and_accepts_input() {
         c.key(code, false);
     }
     c.run_until(Duration::from_secs(2), |_| false).await;
-    c.shot("vnc-2");
+    c.shot(&format!("{shot}-2"));
     assert_eq!(c.ended, None);
     assert!(c.screen.2 != before, "입력 후 화면이 바뀌지 않음");
 }
@@ -328,7 +357,7 @@ async fn nla_login_and_wrong_password() {
         let host = env("TOPOS_TEST_HOST", "127.0.0.1");
         let port = port("TOPOS_TEST_NLA_PORT", "33990");
         let events = super::rdp::connect_and_subscribe(
-            host, port, user.clone(), password, 1280, 720, None, None, true, false, 32, true, false, true, trust(),
+            host, port, user.clone(), password, 1280, 720, None, None, true, false, 32, true, false, true, direct(),
         );
         Client::new(events, 1280, 720)
     };

@@ -86,6 +86,7 @@ pub fn parse(text: &str) -> Result<Import, String> {
                         favorite: false,
                         last_used: None,
                         target,
+                        via: Default::default(),
                         options,
                     });
                 }

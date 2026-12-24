@@ -7,13 +7,17 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::{FutureExt as _, StreamExt as _};
 use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Entity, Task, Window};
+use gpui_component::WindowExt as _;
+use gpui_component::notification::Notification;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
-use topos_core::connection::{ConnectionEvent, RemoteInput, RemoteMouseButton, Secrets};
-use topos_core::profile::{Protocol, Target};
+use topos_core::connection::{ConnectionEvent, Known, RemoteInput, RemoteMouseButton, Secrets};
+use topos_core::profile::{Profile, Protocol, Step, Target, Via};
 use topos_core::session::{Screen, Session};
 use topos_core::settings::SettingsData;
+use topos_core::vault::Entry;
+use topos_protocols::route::{Account, Hop, Proxy, Route};
 use topos_protocols::ssh::{Client, Login};
 use topos_protocols::{Hooks, clipboard};
 
@@ -52,12 +56,13 @@ pub struct Live {
     pub ssh: Option<Client>,
     shared: Option<mpsc::UnboundedReceiver<Client>>,
     options: SettingsData,
+    /// 저장한 경로와, 그것을 푼 값입니다.
+    pub via: Via,
+    pub route: Route,
     /// 다시 연결하거나 같은 서버에 또 연결할 때 씁니다.
-    secrets: Secrets,
+    secrets: Known,
     /// 연결에 성공하면 비밀번호를 보관하거나(참) 지웁니다(거짓).
     keep: Option<bool>,
-    /// 이 값으로 연결된 적이 있습니다.
-    verified: bool,
     viewport: (u16, u16),
     pressed: Vec<(u8, bool)>,
     rt: Handle,
@@ -71,6 +76,8 @@ pub struct Open {
     pub target: Target,
     pub profile: Option<u64>,
     pub options: SettingsData,
+    pub via: Via,
+    pub route: Route,
     pub secrets: Secrets,
     pub keep: Option<bool>,
 }
@@ -78,7 +85,7 @@ pub struct Open {
 /// 연결을 시작하고 열린 세션 목록에 넣습니다. RDP 클립보드 때문에 화면 스레드에서 불러야 합니다.
 pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> {
     if open.target.protocol() == Protocol::Ssh {
-        open.secrets = known_secrets(&open.target, &open.options.ssh_key_file, cx);
+        open.secrets = remembered(entry(&open.target, &open.route).as_ref(), &open.options.ssh_key_file, cx);
     }
     let rt = store(cx).rt.handle().clone();
     let id = cx.update_global::<Store, _>(|store, _| {
@@ -87,7 +94,7 @@ pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> 
     });
     let live = cx.new(|cx: &mut Context<Live>| {
         let (keys, received) = unbounded();
-        let request = open.target.request(Secrets::default(), viewport);
+        let request = open.target.request(Known::default(), viewport);
         let mut live = Live {
             id,
             name: open.name,
@@ -101,9 +108,10 @@ pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> 
             ssh: None,
             shared: None,
             options: open.options,
-            secrets: open.secrets,
+            via: open.via,
+            route: open.route,
+            secrets: open.secrets.into(),
             keep: open.keep,
-            verified: false,
             viewport,
             pressed: Vec::new(),
             rt,
@@ -139,53 +147,123 @@ pub fn close(id: u64, cx: &mut App) {
     });
 }
 
-/// 이미 연결한 세션과 터널이 쓴 로그인 값입니다. 비밀번호는 주소와 사용자가 같을 때, 개인키 암호는 키 파일이 같을
-/// 때 다시 씁니다. 메모리에만 있으며 세션을 닫으면 사라집니다. 보관한 값은 로그인할 때 따로 찾습니다.
-fn known_secrets(target: &Target, key_file: &str, cx: &App) -> Secrets {
+/// 비밀번호를 보관하는 이름입니다. 다른 서버를 거치면 주소가 같아도 다른 이름을 씁니다.
+pub fn entry(target: &Target, route: &Route) -> Option<Entry> {
+    target.password_entry().map(|entry| entry.via(&route.label()))
+}
+
+/// 저장한 세션의 비밀번호를 보관하는 이름입니다.
+pub fn profile_entry(profile: &Profile, cx: &App) -> Option<Entry> {
+    entry(&profile.target, &route(&profile.via, cx).ok()?)
+}
+
+/// 저장한 경로를 연결할 때 쓸 값으로 바꿉니다. 거치는 세션이 없거나 잘못됐으면 이유를 반환합니다.
+pub fn route(via: &Via, cx: &App) -> Result<Route, String> {
+    let steps = store(cx).profiles.steps(via)?.into_iter();
+    let hops = steps.filter_map(|step| match step {
+        Step::Session(profile) => {
+            let Target::Ssh { host, port, user } = profile.target else { return None };
+            let mut login = Login::new(host, port, user, Known::default(), &profile.options);
+            login.forward_agent = false;
+            Some(Hop::Ssh(Box::new(login)))
+        }
+        Step::Proxy { proxy, host, port, user } => {
+            Some(Hop::Proxy(Proxy { kind: proxy, host, port, user, secrets: Known::default() }))
+        }
+    });
+    let route = Route(hops.collect());
+    for account in route.accounts() {
+        account.secrets.set(remembered(Some(&account.entry), &account.key_file, cx));
+    }
+    Ok(route)
+}
+
+/// 열린 세션과 터널이 로그인에 쓴 값입니다. 비밀번호는 계정이 같을 때, 개인키 암호는 키 파일이 같을 때 다시
+/// 씁니다. 메모리에만 있으며 세션을 닫으면 사라집니다. 보관한 값은 로그인할 때 따로 찾습니다.
+fn remembered(entry: Option<&Entry>, key_file: &str, cx: &App) -> Secrets {
     let store = store(cx);
-    let lives = store.lives.iter().map(|(_, live)| live.read(cx)).filter(|l| l.verified && l.protocol() == Protocol::Ssh);
-    let lives = lives.map(|l| (&l.target, l.options.ssh_key_file.as_str(), &l.secrets));
-    let used: Vec<_> = lives.chain(store.tunnels.read(cx).logins()).collect();
-    let password = used.iter().find(|(t, _, s)| *t == target && !s.password.is_empty());
-    let passphrase = used.iter().find(|(_, k, s)| !key_file.is_empty() && *k == key_file && !s.passphrase.is_empty());
+    let mut used: Vec<_> = store.lives.iter().flat_map(|(_, live)| live.read(cx).accounts()).collect();
+    used.extend(store.tunnels.read(cx).accounts());
+    let used: Vec<_> = used.into_iter().map(|a| (a.entry, a.key_file, a.secrets.get())).collect();
+    let password = used.iter().find(|(e, _, s)| Some(e) == entry && !s.password.is_empty());
+    let passphrase = used.iter().find(|(_, k, s)| !key_file.is_empty() && k == key_file && !s.passphrase.is_empty());
     Secrets {
         password: password.map(|(_, _, s)| s.password.clone()).unwrap_or_default(),
         passphrase: passphrase.map(|(_, _, s)| s.passphrase.clone()).unwrap_or_default(),
     }
 }
 
+/// 터미널 없이 접속할 SSH 서버를 고르는 방법입니다.
+pub enum Place {
+    /// 열린 세션과 같은 서버입니다.
+    Live(u64),
+    /// 저장한 세션입니다.
+    Profile(u64),
+    New(Target, Route),
+}
+
+/// 터미널 없이 SSH에 접속할 때 쓰는 값입니다.
+#[derive(Clone)]
+pub struct Server {
+    pub name: String,
+    pub login: Login,
+    pub route: Route,
+}
+
 /// 터미널 없이 SSH에 로그인할 정보를 준비합니다. 사용자 이름이 없으면 먼저 묻고, 다른 값은 연결하면서 필요할 때
-/// 묻습니다. `then`은 서버의 이름과 로그인 정보를 받습니다.
-pub fn with_ssh_login(
-    target: Target,
-    window: &mut Window,
-    cx: &mut App,
-    then: impl FnOnce(String, Login, &mut App) + 'static,
-) {
-    // 열린 세션의 설정을 먼저 씁니다. 저장한 세션에는 사용자 이름이 비어 있을 수 있습니다.
-    let open = store(cx).lives.iter().map(|(_, live)| live.read(cx)).find(|l| l.target == target);
-    let saved = store(cx).profiles.list().iter().find(|p| p.target == target);
-    let (name, options) = match (open, saved) {
-        (Some(live), _) => (Some(live.name.clone()), live.options.clone()),
-        (None, Some(profile)) => (Some(profile.name.clone()), profile.options.clone()),
-        (None, None) => (None, store(cx).settings.clone()),
+/// 묻습니다.
+pub fn with_ssh_login(place: Place, window: &mut Window, cx: &mut App, then: impl FnOnce(Server, &mut App) + 'static) {
+    let lives = || store(cx).lives.iter().map(|(_, live)| live.read(cx));
+    // 저장한 세션에는 사용자 이름이 비어 있을 수 있으므로 열린 세션의 값을 먼저 씁니다.
+    let live = match place {
+        Place::Live(id) => lives().find(|l| l.id == id),
+        Place::Profile(id) => lives().find(|l| l.profile == Some(id) && l.is_connected()),
+        Place::New(..) => None,
     };
+    let found = match (live, place) {
+        (Some(l), _) => Ok((l.name.clone(), l.target.clone(), l.options.clone(), l.route.clone())),
+        (None, Place::Profile(id)) => match store(cx).profiles.get(id) {
+            Some(p) => route(&p.via, cx).map(|route| (p.name.clone(), p.target.clone(), p.options.clone(), route)),
+            None => Err("저장한 세션이 없습니다.".into()),
+        },
+        (None, Place::New(target, route)) => Ok((target.address(), target, store(cx).settings.clone(), route)),
+        (None, Place::Live(_)) => return,
+    };
+    let (name, target, options, route) = match found {
+        Ok(found) => found,
+        Err(e) => return no_route(e, window, cx),
+    };
+    let label = route.label();
     let finish = move |target: Target, cx: &mut App| {
-        let secrets = known_secrets(&target, &options.ssh_key_file, cx);
-        let name = name.unwrap_or_else(|| target.address());
+        let secrets = remembered(entry(&target, &route).as_ref(), &options.ssh_key_file, cx);
         let Target::Ssh { host, port, user } = target else { return };
-        then(name, Login::new(host, port, user, secrets, &options), cx);
+        then(Server { name, login: Login::new(host, port, user, secrets.into(), &options), route }, cx);
     };
     if target.needs_login() {
-        dialogs::login(target, window, cx, move |entered, cx| finish(entered.target, cx));
+        dialogs::login(target, &label, window, cx, move |entered, cx| finish(entered.target, cx));
     } else {
         cx.defer(move |cx| finish(target, cx));
     }
 }
 
+/// 거칠 곳을 정하지 못해 접속하지 않은 이유를 알립니다.
+pub fn no_route(reason: String, window: &mut Window, cx: &mut App) {
+    window.push_notification(Notification::error(reason).title("접속하지 않았습니다"), cx);
+}
+
 impl Live {
     pub fn protocol(&self) -> Protocol {
         self.target.protocol()
+    }
+
+    /// 이 연결이 SSH와 프록시에 로그인할 때 쓰는 계정입니다.
+    fn accounts(&self) -> Vec<Account> {
+        let mut accounts = self.route.accounts();
+        if let Some(entry) = entry(&self.target, &self.route).filter(|_| self.protocol() == Protocol::Ssh) {
+            let key_file = self.options.ssh_key_file.clone();
+            accounts.push(Account { entry, key_file, secrets: self.secrets.clone() });
+        }
+        accounts
     }
 
     pub fn is_terminal(&self) -> bool {
@@ -213,7 +291,12 @@ impl Live {
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let (share, shared) = mpsc::unbounded_channel();
         self.shared = Some(shared);
-        let hooks = Hooks { trust: store(cx).trust.clone(), prompts: store(cx).prompts.clone(), ssh: Some(share) };
+        let hooks = Hooks {
+            route: self.route.clone(),
+            trust: store(cx).trust.clone(),
+            prompts: store(cx).prompts.clone(),
+            ssh: Some(share),
+        };
         let mut stream = {
             let _runtime = self.rt.enter();
             topos_protocols::connect(self.id, request, &self.options, hooks)
@@ -285,7 +368,7 @@ impl Live {
     /// 새로 입력한 로그인 정보로 다시 연결합니다.
     pub fn log_in_again(&mut self, entered: dialogs::Entered, cx: &mut Context<Self>) {
         self.target = entered.target;
-        self.secrets = Secrets::password(entered.password);
+        self.secrets = Secrets::password(entered.password).into();
         self.keep = entered.keep;
         self.connect(cx);
     }
@@ -295,13 +378,9 @@ impl Live {
             ConnectionEvent::Connected(_) => {
                 self.link = Link::Connected;
                 self.since = Instant::now();
-                self.verified = true;
                 self.ssh = self.shared.as_mut().and_then(|s| s.try_recv().ok());
-                if let Some(ssh) = &self.ssh {
-                    self.secrets = ssh.secrets().clone();
-                }
-                if let (Some(keep), Some(entry)) = (self.keep.take(), self.target.password_entry()) {
-                    store(cx).vault.keep(&entry, &self.secrets.password, keep);
+                if let (Some(keep), Some(entry)) = (self.keep.take(), entry(&self.target, &self.route)) {
+                    store(cx).vault.keep(&entry, &self.secrets.get().password, keep);
                 }
             }
             ConnectionEvent::Reconnecting(text) => {

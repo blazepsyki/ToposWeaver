@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::connection::{ConnectRequest, Secrets};
+use crate::connection::{ConnectRequest, Known};
 use crate::files;
 use crate::local_shell::LocalShellOption;
 use crate::settings::SettingsData;
@@ -163,8 +163,8 @@ impl Target {
     }
 
     /// `viewport`는 RDP 화면 크기를 정하지 않았을 때 쓸 패널 크기입니다.
-    pub fn request(&self, secrets: Secrets, viewport: (u16, u16)) -> ConnectRequest {
-        let password = secrets.password.clone();
+    pub fn request(&self, secrets: Known, viewport: (u16, u16)) -> ConnectRequest {
+        let password = secrets.get().password;
         match self.clone() {
             Self::Ssh { host, port, user } => ConnectRequest::Ssh { host, port, user, secrets },
             Self::Rdp { host, port, user, width, height } => {
@@ -215,6 +215,62 @@ fn split_port(address: &str) -> Result<(&str, Option<u16>), String> {
     Ok((host, port.map(parse).transpose()?))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyKind {
+    Socks5,
+    Http,
+}
+
+impl ProxyKind {
+    pub const ALL: [Self; 2] = [Self::Socks5, Self::Http];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Socks5 => "SOCKS5",
+            Self::Http => "HTTP",
+        }
+    }
+
+    /// 비밀번호를 보관할 때 쓰는 이름입니다.
+    pub fn scheme(self) -> &'static str {
+        match self {
+            Self::Socks5 => "socks5",
+            Self::Http => "http",
+        }
+    }
+}
+
+/// 서버까지 가는 길입니다.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Via {
+    #[default]
+    Direct,
+    /// 저장한 SSH 세션의 서버를 거칩니다. 그 세션도 다른 곳을 거칠 수 있습니다.
+    Session { id: u64 },
+    Proxy {
+        proxy: ProxyKind,
+        host: String,
+        port: u16,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        user: String,
+    },
+}
+
+impl Via {
+    fn is_direct(&self) -> bool {
+        *self == Self::Direct
+    }
+}
+
+/// [`ProfileStore::steps`]가 찾은, 거치는 곳 하나입니다.
+#[derive(Clone, Debug)]
+pub enum Step {
+    Session(Box<Profile>),
+    Proxy { proxy: ProxyKind, host: String, port: u16, user: String },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Profile {
     pub id: u64,
@@ -230,6 +286,8 @@ pub struct Profile {
     pub last_used: Option<i64>,
     #[serde(flatten)]
     pub target: Target,
+    #[serde(default, skip_serializing_if = "Via::is_direct")]
+    pub via: Via,
     /// 이 세션에만 적용하는 연결 설정입니다.
     #[serde(default)]
     pub options: SettingsData,
@@ -305,6 +363,40 @@ impl ProfileStore {
         self.list.iter().find(|p| p.id == id)
     }
 
+    /// `via`로 갈 때 거치는 곳을 이 컴퓨터에서 가까운 순서로 반환합니다. 세션이 없거나 서로를 가리키면 오류입니다.
+    pub fn steps(&self, via: &Via) -> Result<Vec<Step>, String> {
+        const LIMIT: usize = 8;
+        let mut steps = Vec::new();
+        let mut via = via.clone();
+        loop {
+            via = match via {
+                Via::Direct => break,
+                Via::Proxy { proxy, host, port, user } => {
+                    steps.push(Step::Proxy { proxy, host, port, user });
+                    break;
+                }
+                Via::Session { id } => {
+                    let session = self.get(id).ok_or("경유할 세션이 없습니다. 세션 편집의 연결 경로에서 다시 고르십시오.")?;
+                    let name = &session.name;
+                    match &session.target {
+                        Target::Ssh { user, .. } if user.is_empty() => {
+                            return Err(format!("경유할 세션 '{name}'에 사용자 이름이 없습니다. 그 세션을 편집해 입력하십시오."));
+                        }
+                        Target::Ssh { .. } => {}
+                        _ => return Err(format!("경유할 세션 '{name}'은(는) SSH 세션이 아닙니다.")),
+                    }
+                    steps.push(Step::Session(Box::new(session.clone())));
+                    session.via.clone()
+                }
+            };
+            if steps.len() > LIMIT {
+                return Err("경유할 세션이 서로를 가리키거나 너무 많습니다. 세션 편집의 연결 경로를 확인하십시오.".into());
+            }
+        }
+        steps.reverse();
+        Ok(steps)
+    }
+
     fn commit(&mut self, list: Vec<Profile>) -> Result<(), String> {
         if let Some(e) = &self.error {
             return Err(format!("세션 파일을 읽지 못해 저장하지 않았습니다. {e}"));
@@ -345,14 +437,25 @@ impl ProfileStore {
     }
 
     /// 여러 세션을 한 번에 추가합니다. 폴더, 이름, 주소가 모두 같은 세션은 건너뜁니다.
-    /// 추가한 개수를 반환합니다.
+    /// 추가한 개수를 반환합니다. 경유할 세션의 번호는 이 목록의 번호로 바꿉니다.
     pub fn import(&mut self, profiles: Vec<Profile>) -> Result<usize, String> {
         let mut list = self.list.clone();
+        let mut moved = std::collections::BTreeMap::new();
         for mut profile in profiles {
-            let same = |p: &Profile| p.folder == profile.folder && p.name == profile.name && p.target == profile.target;
-            if !list.iter().any(same) {
+            let same = |p: &&Profile| p.folder == profile.folder && p.name == profile.name && p.target == profile.target;
+            let old = profile.id;
+            let id = list.iter().find(same).map(|p| p.id).unwrap_or_else(|| {
                 profile.id = Self::next_id(&list);
+                let id = profile.id;
                 list.push(profile);
+                id
+            });
+            moved.insert(old, id);
+        }
+        for profile in &mut list[self.list.len()..] {
+            if let Via::Session { id } = &mut profile.via {
+                // 0번 세션은 없으므로 접속할 때 다시 고르라고 알립니다.
+                *id = moved.get(id).copied().unwrap_or(0);
             }
         }
         let added = list.len() - self.list.len();
@@ -402,6 +505,7 @@ mod tests {
             favorite: false,
             last_used: None,
             target,
+            via: Via::Direct,
             options: SettingsData::default(),
         }
     }
@@ -441,7 +545,7 @@ mod tests {
     fn rdp_request_uses_the_panel_size_unless_fixed() {
         let size = |width, height| {
             let target = Target::Rdp { host: "h".into(), port: 3389, user: "u".into(), width, height };
-            match target.request(Secrets::default(), (1279, 100)) {
+            match target.request(Known::default(), (1279, 100)) {
                 ConnectRequest::Rdp { width, height, .. } => (width, height),
                 _ => unreachable!(),
             }
@@ -470,6 +574,44 @@ mod tests {
         let p = loaded.get(id).unwrap();
         assert!(p.favorite && p.matches("운영 WEB ssh") && !p.matches("web 없음"));
         assert_eq!((p.options.ssh_keepalive.as_str(), loaded.folders()), ("30", vec!["운영".to_owned()]));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn steps_follow_gateways_and_reject_loops() {
+        let path = temp_file("steps");
+        let mut store = ProfileStore::load(path.clone());
+        let proxy = Via::Proxy { proxy: ProxyKind::Http, host: "proxy".into(), port: 8080, user: String::new() };
+        let mut save = |name, target, via| store.save(Profile { via, ..profile(name, target) }).unwrap();
+        let outer = save("바깥", ssh("outer", 22, "a"), proxy);
+        let inner = save("안쪽", ssh("inner", 22, "b"), Via::Session { id: outer });
+        let nobody = save("이름 없음", ssh("x", 22, ""), Via::Direct);
+        let vnc = save("화면", Target::Vnc { host: "v".into(), port: 5900 }, Via::Session { id: inner });
+        let hosts = |store: &ProfileStore, via| {
+            let host = |step: &Step| match step {
+                Step::Session(p) => p.target.address(),
+                Step::Proxy { host, .. } => host.clone(),
+            };
+            store.steps(&via).map(|steps| steps.iter().map(host).collect::<Vec<_>>())
+        };
+        let loaded = ProfileStore::load(path.clone());
+        assert_eq!(hosts(&loaded, loaded.get(vnc).unwrap().via.clone()).unwrap(), ["proxy", "a@outer", "b@inner"]);
+        assert_eq!(hosts(&loaded, Via::Direct).unwrap(), [""; 0]);
+        assert!(hosts(&loaded, Via::Session { id: nobody }).unwrap_err().contains("사용자 이름"));
+        assert!(hosts(&loaded, Via::Session { id: vnc }).unwrap_err().contains("SSH 세션이 아닙니다"));
+        assert!(hosts(&loaded, Via::Session { id: 99 }).unwrap_err().contains("없습니다"));
+
+        // 다른 목록으로 옮겨도 같은 세션을 가리킵니다.
+        let moved = path.with_file_name("moved.json");
+        store.export(&moved).unwrap();
+        let mut other = ProfileStore::load(path.with_file_name("other.json"));
+        other.save(profile("먼저 있던 세션", ssh("first", 22, ""))).unwrap();
+        other.import(ProfileStore::read_exported(&moved).unwrap()).unwrap();
+        let vnc = other.list().iter().find(|p| p.name == "화면").unwrap().via.clone();
+        assert_eq!(hosts(&other, vnc).unwrap(), ["proxy", "a@outer", "b@inner"]);
+
+        store.update(outer, |p| p.via = Via::Session { id: inner }).unwrap();
+        assert!(hosts(&store, Via::Session { id: inner }).unwrap_err().contains("서로를 가리키거나"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

@@ -12,6 +12,7 @@ use gpui_kit_assets::IconName;
 use topos_core::profile::Protocol;
 use topos_protocols::sftp::Sftp;
 
+use crate::live::Place;
 use crate::pane::{At, Fs, Pane, PaneEvent, spawn};
 use crate::store::{Store, store};
 use crate::transfer::{self, Finished, Work};
@@ -139,7 +140,7 @@ impl Render for Files {
             return page.child(h_flex().p_3().pb_0().child(title)).child(hint("SSH 세션을 고르면 서버의 파일을 보여 줍니다."));
         };
         let live = live.read(cx);
-        let (id, since, target) = (live.id, live.since, live.target.clone());
+        let (id, since) = (live.id, live.since);
         let head = h_flex()
             .flex_none()
             .px_3()
@@ -176,7 +177,7 @@ impl Render for Files {
                 move |_, window, cx| pane.update(cx, |pane, cx| pane.remove(window, cx))
             }))
             .child(tool("open-tab", IconName::ArrowLeftRight, "두 칸 전송 탭 열기").on_click(move |_, window, cx| {
-                files_tab::open(target.clone(), window, cx)
+                files_tab::open(Place::Live(id), window, cx)
             })),
         )
         .child(div().flex_1().min_h_0().child(pane))

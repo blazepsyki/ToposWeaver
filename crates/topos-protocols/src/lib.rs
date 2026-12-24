@@ -6,6 +6,7 @@ pub mod clipboard;
 pub mod local;
 pub mod monitor;
 pub mod rdp;
+pub mod route;
 pub mod serial;
 pub mod sftp;
 pub mod ssh;
@@ -35,6 +36,8 @@ use topos_core::settings::SettingsData;
 /// 연결하는 동안 화면과 주고받을 것입니다. 기본값은 묻지도 알리지도 않습니다.
 #[derive(Clone, Default)]
 pub struct Hooks {
+    /// 서버까지 가는 길입니다. 기본값은 바로 접속합니다.
+    pub route: route::Route,
     pub trust: trust::Trust,
     /// SSH에 로그인할 때 모르는 값을 물어볼 곳입니다.
     pub prompts: ssh_auth::Prompts,
@@ -60,7 +63,7 @@ pub fn connect(
             settings.ssh_terminal_type.clone(),
             hooks,
         ),
-        ConnectRequest::Telnet { host, port } => telnet::connect_and_subscribe(host, port),
+        ConnectRequest::Telnet { host, port } => telnet::connect_and_subscribe(host, port, hooks),
         ConnectRequest::Serial { port_name, baud } => serial::connect_and_subscribe(
             port_name,
             baud,
@@ -87,7 +90,7 @@ pub fn connect(
                 settings.rdp_font_smoothing,
                 settings.rdp_desktop_composition,
                 settings.rdp_graphics_pipeline,
-                hooks.trust,
+                hooks,
             )
         }
         ConnectRequest::Vnc { host, port, password } => vnc::connect_and_subscribe(
@@ -101,6 +104,7 @@ pub fn connect(
             settings.vnc_timeout.parse().unwrap_or(10),
             vnc_tuning(settings),
             settings.auto_reconnect,
+            hooks,
         ),
     }
 }

@@ -12,14 +12,15 @@ use futures::StreamExt;
 use russh::keys::{self, HashAlg, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, ChannelOpenFailure, Disconnect, client};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
-use topos_core::connection::{ConnectionEvent, ConnectionInput, Secrets};
+use topos_core::connection::{ConnectionEvent, ConnectionInput, Known};
 use topos_core::settings::SettingsData;
+use topos_core::vault::Entry;
 
 use crate::Hooks;
+use crate::route::{Route, Stream};
 use crate::ssh_auth::{Agent, Prompts, Session};
 use crate::task::{CONNECT_LIMIT, within, within_unless};
 use crate::trust::{Kind, Recorded, Trust};
@@ -29,8 +30,8 @@ pub struct Login {
     pub host: String,
     pub port: u16,
     pub user: String,
-    /// 이미 아는 값입니다. 비어 있으면 필요할 때 묻습니다.
-    pub secrets: Secrets,
+    /// 이미 아는 값입니다. 비어 있으면 필요할 때 찾거나 묻고, 로그인하면 실제로 쓴 값을 남깁니다.
+    pub secrets: Known,
     /// 개인키 파일입니다. 지정하면 이 키만 씁니다. 공개키 파일이면 agent에서 짝이 되는 개인키를 찾습니다.
     pub key_file: String,
     pub agent: Agent,
@@ -41,7 +42,7 @@ pub struct Login {
 }
 
 impl Login {
-    pub fn new(host: String, port: u16, user: String, secrets: Secrets, settings: &SettingsData) -> Self {
+    pub fn new(host: String, port: u16, user: String, secrets: Known, settings: &SettingsData) -> Self {
         Self {
             host,
             port,
@@ -52,6 +53,11 @@ impl Login {
             forward_agent: settings.ssh_use_agent_forwarding,
             keepalive: settings.ssh_keepalive.parse().unwrap_or(0),
         }
+    }
+
+    /// 비밀번호를 보관할 이름입니다. `via`는 거쳐 온 서버들입니다.
+    pub fn entry(&self, via: &str) -> Entry {
+        Entry::password("ssh", &self.user, &self.host, self.port).via(via)
     }
 }
 
@@ -156,10 +162,10 @@ impl client::Handler for Handler {
     }
 }
 
-/// `given_up`이 취소되면 서버가 끊은 것처럼 읽기를 끝내는 TCP 연결입니다. russh는 키를 교환하는 작업을 따로
+/// `given_up`이 취소되면 서버가 끊은 것처럼 읽기를 끝내는 연결입니다. russh는 키를 교환하는 작업을 따로
 /// 실행하므로, 기다리기를 그만둬도 그 작업과 연결이 남습니다.
 struct Wire {
-    tcp: TcpStream,
+    tcp: Stream,
     given_up: Pin<Box<WaitForCancellationFutureOwned>>,
 }
 
@@ -191,19 +197,29 @@ impl AsyncWrite for Wire {
 pub struct Client {
     handle: Arc<client::Handle<Handler>>,
     forwards: RemoteForwards,
-    secrets: Arc<Secrets>,
 }
 
 impl Client {
     /// 접속해 로그인합니다. 서버가 응답하지 않으면 그만두며, 사용자나 agent의 답을 기다리는 동안은 시간을 세지
     /// 않습니다.
-    pub async fn connect(login: Login, trust: Trust, prompts: Prompts) -> Result<Self, String> {
+    pub async fn connect(login: Login, route: Route, trust: Trust, prompts: Prompts) -> Result<Self, String> {
         let (asking, paused) = watch::channel(false);
-        within_unless(CONNECT_LIMIT, paused, Self::log_in(login, trust, prompts, asking)).await
+        let work = async {
+            let stream = route.open(&login.host, login.port, &trust, &prompts, &asking).await?;
+            Self::over(stream, &login, &route.label(), &trust, &prompts, &asking).await
+        };
+        within_unless(CONNECT_LIMIT, paused, work).await
     }
 
-    async fn log_in(login: Login, trust: Trust, prompts: Prompts, asking: watch::Sender<bool>) -> Result<Self, String> {
-        let (host, port) = (login.host.clone(), login.port);
+    /// 이미 연 연결 위에서 서버를 확인하고 로그인합니다. `via`는 거쳐 온 서버들입니다.
+    pub(crate) async fn over(
+        stream: Stream,
+        login: &Login,
+        via: &str,
+        trust: &Trust,
+        prompts: &Prompts,
+        asking: &watch::Sender<bool>,
+    ) -> Result<Self, String> {
         let config = client::Config {
             keepalive_interval: (login.keepalive > 0).then(|| Duration::from_secs(login.keepalive)),
             ..Default::default()
@@ -211,9 +227,9 @@ impl Client {
         let forwards = RemoteForwards::default();
         let given_up = CancellationToken::new();
         let handler = Handler {
-            host: host.clone(),
-            port,
-            trust,
+            host: login.host.clone(),
+            port: login.port,
+            trust: trust.via(via),
             asking: asking.clone(),
             given_up: given_up.clone(),
             forwards: forwards.clone(),
@@ -221,19 +237,12 @@ impl Client {
         };
         // 이 함수가 끝나기 전에 그만두면 취소합니다.
         let guard = given_up.clone().drop_guard();
-        let tcp = TcpStream::connect((host.as_str(), port)).await.map_err(|e| format!("접속하지 못했습니다: {e}"))?;
-        let _ = tcp.set_nodelay(true);
-        let wire = Wire { tcp, given_up: Box::pin(given_up.cancelled_owned()) };
+        let wire = Wire { tcp: stream, given_up: Box::pin(given_up.cancelled_owned()) };
         let mut handle = client::connect_stream(Arc::new(config), wire, handler).await.map_err(|Error(e)| e)?;
-        let session = Session { handle: &mut handle, login: &login, prompts: &prompts, asking: &asking };
-        let secrets = session.log_in().await?;
+        let session = Session { handle: &mut handle, login, via, prompts, asking };
+        session.log_in().await?;
         guard.disarm();
-        Ok(Self { handle: Arc::new(handle), forwards, secrets: Arc::new(secrets) })
-    }
-
-    /// 로그인에 쓴 값입니다. 같은 서버에 다시 로그인할 때 씁니다.
-    pub fn secrets(&self) -> &Secrets {
-        &self.secrets
+        Ok(Self { handle: Arc::new(handle), forwards })
     }
 
     pub fn is_closed(&self) -> bool {
@@ -292,8 +301,8 @@ impl Client {
     }
 }
 
-/// 터미널이 끝나면 같은 연결을 쓰는 파일과 상태 감시도 끝냅니다.
-struct CloseOnDrop(Client);
+/// 버리면 연결을 끝냅니다. 터미널이 끝나면 같은 연결을 쓰는 파일과 상태 감시도 끝납니다.
+pub(crate) struct CloseOnDrop(pub Client);
 
 impl Drop for CloseOnDrop {
     fn drop(&mut self) {
@@ -322,7 +331,7 @@ pub fn connect_and_subscribe(
         async move {
             let failed = |e: String| Some((ConnectionEvent::Error(e), State::Finished));
             match state {
-                State::Init => match Client::connect(login, hooks.trust, hooks.prompts).await {
+                State::Init => match Client::connect(login, hooks.route, hooks.trust, hooks.prompts).await {
                     Ok(client) => {
                         let text = b"Authenticated...\r\n".to_vec();
                         Some((ConnectionEvent::Data(text), State::Authenticated(CloseOnDrop(client))))

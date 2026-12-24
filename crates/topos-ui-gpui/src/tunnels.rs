@@ -13,14 +13,15 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use tokio::task::AbortHandle;
-use topos_core::connection::Secrets;
-use topos_core::profile::{Protocol, Target};
+use topos_core::profile::Protocol;
 use topos_core::tunnel::{Tunnel, TunnelKind, TunnelStore};
-use topos_protocols::ssh::{Client, Login};
+use topos_protocols::route::Account;
+use topos_protocols::ssh::Client;
 use topos_protocols::tunnel::{Traffic, run};
 
 use crate::store::{Store, store};
-use crate::{dialogs, live, paint};
+use crate::live::{self, Place, Server};
+use crate::{dialogs, paint};
 
 enum State {
     Connecting,
@@ -31,8 +32,7 @@ enum State {
 struct Running {
     state: State,
     traffic: Arc<Traffic>,
-    target: Target,
-    login: Login,
+    server: Server,
     worker: AbortHandle,
     _watch: Task<()>,
 }
@@ -52,10 +52,13 @@ impl Tunnels {
         self.running.values().filter(|r| !matches!(r.state, State::Ended(_))).count()
     }
 
-    /// 켜져 있는 터널의 주소, 개인키 파일, 로그인에 쓴 값입니다.
-    pub fn logins(&self) -> impl Iterator<Item = (&Target, &str, &Secrets)> {
-        let open = self.running.values().filter(|r| matches!(r.state, State::Open));
-        open.map(|r| (&r.target, r.login.key_file.as_str(), &r.login.secrets))
+    /// 켠 터널이 로그인할 때 쓰는 계정입니다.
+    pub fn accounts(&self) -> impl Iterator<Item = Account> {
+        self.running.values().flat_map(|Running { server: Server { login, route, .. }, .. }| {
+            let (entry, key_file) = (login.entry(&route.label()), login.key_file.clone());
+            let own = Account { entry, key_file, secrets: login.secrets.clone() };
+            route.accounts().into_iter().chain([own])
+        })
     }
 
     fn stop(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -65,19 +68,16 @@ impl Tunnels {
         cx.notify();
     }
 
-    fn start(&mut self, id: u64, target: Target, login: Login, cx: &mut Context<Self>) {
+    fn start(&mut self, id: u64, server: Server, cx: &mut Context<Self>) {
         self.stop(id, cx);
         let Some(tunnel) = self.saved.get(id).cloned() else { return };
         let traffic = Arc::new(Traffic::default());
         let (ready, is_ready) = tokio::sync::oneshot::channel();
         let (trust, prompts) = (store(cx).trust.clone(), store(cx).prompts.clone());
-        let (count, account) = (traffic.clone(), login.clone());
+        let (count, Server { login, route, .. }) = (traffic.clone(), server.clone());
         let worker = store(cx).rt.spawn(async move {
-            match Client::connect(account, trust, prompts).await {
-                Ok(client) => {
-                    let secrets = client.secrets().clone();
-                    run(client, tunnel, count, move || _ = ready.send(secrets)).await
-                }
+            match Client::connect(login, route, trust, prompts).await {
+                Ok(client) => run(client, tunnel, count, move || _ = ready.send(())).await,
                 Err(e) => e,
             }
         });
@@ -91,18 +91,13 @@ impl Tunnels {
                     cx.notify();
                 });
             };
-            if let Ok(secrets) = is_ready.await {
-                let _ = this.update(cx, |this, _| {
-                    if let Some(running) = this.running.get_mut(&id) {
-                        running.login.secrets = secrets;
-                    }
-                });
+            if is_ready.await.is_ok() {
                 set(State::Open, cx);
             }
             let reason = worker.await.unwrap_or_else(|e| e.to_string());
             set(State::Ended(reason), cx);
         });
-        let running = Running { state: State::Connecting, traffic, target, login, worker: abort, _watch: watch };
+        let running = Running { state: State::Connecting, traffic, server, worker: abort, _watch: watch };
         self.running.insert(id, running);
         cx.notify();
     }
@@ -115,12 +110,11 @@ fn toggle(id: u64, window: &mut Window, cx: &mut App) {
         return tunnels.update(cx, |t, cx| t.stop(id, cx));
     }
     let Some(session) = tunnels.read(cx).saved.get(id).map(|t| t.session) else { return };
-    let Some(target) = store(cx).profiles.get(session).map(|p| p.target.clone()) else {
+    if store(cx).profiles.get(session).is_none() {
         return edit(Some(id), window, cx);
-    };
-    live::with_ssh_login(target, window, cx, move |_, login, cx| {
-        let target = Target::Ssh { host: login.host.clone(), port: login.port, user: login.user.clone() };
-        tunnels.update(cx, |t, cx| t.start(id, target, login, cx));
+    }
+    live::with_ssh_login(Place::Profile(session), window, cx, move |server, cx| {
+        tunnels.update(cx, |t, cx| t.start(id, server, cx));
     });
 }
 
@@ -258,11 +252,52 @@ struct Editor {
 }
 
 /// 고를 수 있는 SSH 세션입니다. 번호, 이름, 주소 순서이고 이름으로 정렬합니다.
-fn ssh_sessions(cx: &App) -> Vec<(u64, String, String)> {
+pub fn ssh_sessions(cx: &App) -> Vec<(u64, String, String)> {
     let profiles = store(cx).profiles.list().iter().filter(|p| p.target.protocol() == Protocol::Ssh);
     let mut sessions: Vec<_> = profiles.map(|p| (p.id, p.name.clone(), p.target.address())).collect();
     sessions.sort_by_key(|(_, name, _)| name.to_lowercase());
     sessions
+}
+
+/// SSH 세션을 고르는 목록입니다. `sessions`는 [`ssh_sessions`]의 값입니다.
+pub fn pick_session(
+    sessions: Vec<(u64, String, String)>,
+    chosen: u64,
+    scroll: &ScrollHandle,
+    cx: &App,
+    choose: impl Fn(u64, &mut App) + Clone + 'static,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (active, hover, radius) = (theme.list_active, theme.list_hover, theme.radius);
+    let none = sessions.is_empty();
+    v_flex()
+        .id("sessions")
+        .max_h(px(140.))
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .p_1()
+        .rounded(radius)
+        .border_1()
+        .border_color(theme.border)
+        .children(sessions.into_iter().map(|(id, name, address)| {
+            let (on, choose) = (chosen == id, choose.clone());
+            h_flex()
+                .id(("session", id))
+                .px_2()
+                .py_1()
+                .gap_2()
+                .rounded(radius)
+                .cursor_pointer()
+                .when(on, |r| r.bg(active))
+                .when(!on, |r| r.hover(move |s| s.bg(hover)))
+                .child(paint::two_lines(name, address, cx))
+                .on_click(move |_, _, cx| choose(id, cx))
+        }))
+        .when(none, |list| {
+            let text = "저장한 SSH 세션이 없습니다. 세션을 먼저 만드십시오.";
+            list.child(div().p_1().text_sm().text_color(theme.muted_foreground).child(text))
+        })
+        .into_any_element()
 }
 
 fn edit(id: Option<u64>, window: &mut Window, cx: &mut App) {
@@ -367,32 +402,15 @@ impl Render for Editor {
             TunnelKind::Remote => ("서버의 포트에 접속하면 이 컴퓨터를 거쳐 연결할 주소로 이어집니다.", "서버에서 여는 주소와 포트"),
             TunnelKind::Dynamic => ("브라우저 등에 SOCKS5 프록시로 지정하면 서버를 거쳐 접속합니다.", "이 컴퓨터에서 여는 주소와 포트"),
         };
-        let sessions = ssh_sessions(cx);
-        let none = sessions.is_empty();
         let public = self.tunnel(cx).is_public();
-        let theme = cx.theme();
-        let (active, hover) = (theme.list_active, theme.list_hover);
-        let sessions: Vec<_> = sessions
-            .into_iter()
-            .map(|(id, name, address)| {
-                let on = self.session == id;
-                h_flex()
-                    .id(("session", id))
-                    .px_2()
-                    .py_1()
-                    .gap_2()
-                    .rounded(cx.theme().radius)
-                    .cursor_pointer()
-                    .when(on, |r| r.bg(active))
-                    .when(!on, |r| r.hover(move |s| s.bg(hover)))
-                    .child(paint::two_lines(name, address, cx))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.session = id;
-                        this.error = None;
-                        cx.notify();
-                    }))
+        let this = cx.entity();
+        let sessions = pick_session(ssh_sessions(cx), self.session, &self.scroll, cx, move |id, cx| {
+            this.update(cx, |this, cx| {
+                this.session = id;
+                this.error = None;
+                cx.notify();
             })
-            .collect();
+        });
         v_flex()
             .gap_3()
             .child(h_flex().gap_1().children(TunnelKind::ALL.map(|kind| {
@@ -408,21 +426,7 @@ impl Render for Editor {
                 v_flex()
                     .gap_1()
                     .child(label("접속할 SSH 세션"))
-                    .child(
-                        v_flex()
-                            .id("sessions")
-                            .max_h(px(140.))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .p_1()
-                            .rounded(cx.theme().radius)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .children(sessions)
-                            .when(none, |list| {
-                                list.child(div().p_1().text_sm().text_color(muted).child("저장한 SSH 세션이 없습니다. 세션을 먼저 만드십시오."))
-                            }),
-                    ),
+                    .child(sessions),
             )
             .child(address(listen, &self.listen_host, &self.listen_port))
             .when(public, |form| {

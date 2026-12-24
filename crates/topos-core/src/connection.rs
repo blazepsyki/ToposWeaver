@@ -3,6 +3,7 @@
 
 use crate::display::FrameUpdate;
 use crate::local_shell::LocalShellOption;
+use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone)]
@@ -53,10 +54,31 @@ impl Secrets {
     }
 }
 
+/// 같은 계정으로 로그인하는 곳들이 함께 쓰는 값입니다. 복제해도 같은 값을 가리키며, 로그인에 성공하면 실제로 쓴
+/// 값으로 바뀝니다. 메모리에만 있습니다.
+#[derive(Clone, Default)]
+pub struct Known(Arc<Mutex<Secrets>>);
+
+impl Known {
+    pub fn get(&self) -> Secrets {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn set(&self, secrets: Secrets) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = secrets;
+    }
+}
+
+impl From<Secrets> for Known {
+    fn from(secrets: Secrets) -> Self {
+        Self(Arc::new(Mutex::new(secrets)))
+    }
+}
+
 /// 화면에서 연결을 시작할 때 넘기는 값입니다. 비밀번호가 있으므로 `Debug`를 구현하지 않습니다.
 #[derive(Clone)]
 pub enum ConnectRequest {
-    Ssh { host: String, port: u16, user: String, secrets: Secrets },
+    Ssh { host: String, port: u16, user: String, secrets: Known },
     Telnet { host: String, port: u16 },
     Serial { port_name: String, baud: u32 },
     Local(LocalShellOption),

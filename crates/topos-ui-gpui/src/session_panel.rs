@@ -482,12 +482,14 @@ impl SessionPanel {
                     })),
             ),
             Target::Vnc { host, .. } => {
-                let host = host.clone();
+                let (host, route) = (host.clone(), live.route.clone());
                 Some(
                     button
                         .label("파일 보내기(SSH)")
                         .tooltip("VNC에는 파일을 보내는 표준 방법이 없어 같은 주소에 SSH로 접속해 전송 탭을 엽니다.")
-                        .on_click(move |_, window, cx| files_tab::open_for_host(&host, window, cx)),
+                        .on_click(move |_, window, cx| {
+                            files_tab::open_for_host(&host, route.clone(), window, cx)
+                        }),
                 )
             }
             _ => None,
@@ -628,7 +630,8 @@ impl SessionPanel {
                                 row.child(Button::new("relogin").small().label("로그인 정보 다시 입력").on_click(
                                     cx.listener(|this, _, window, cx| {
                                         let live = this.live.clone();
-                                        dialogs::login(live.read(cx).target.clone(), window, cx, move |entered, cx| {
+                                        let (target, via) = (live.read(cx).target.clone(), live.read(cx).route.label());
+                                        dialogs::login(target, &via, window, cx, move |entered, cx| {
                                             live.update(cx, |live, cx| live.log_in_again(entered, cx));
                                         });
                                     }),

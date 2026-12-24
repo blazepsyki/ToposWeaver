@@ -8571,6 +8571,7 @@ name = "topos-protocols"
 version = "0.1.2"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "futures",
  "ironrdp",
  "ironrdp-cliprdr",

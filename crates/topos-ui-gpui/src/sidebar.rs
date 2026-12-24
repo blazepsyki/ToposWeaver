@@ -10,8 +10,9 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
-use topos_core::profile::{Profile, Protocol};
+use topos_core::profile::{Profile, Protocol, Via};
 
+use crate::live::{self, Place};
 use crate::store::{Store, store};
 use crate::{dialogs, editor, files_tab, paint, theme, workspace};
 
@@ -73,13 +74,24 @@ impl Sidebar {
     }
 }
 
+/// 거치는 세션이나 프록시의 이름입니다. 바로 접속하면 없습니다.
+pub fn via_text(via: &Via, cx: &App) -> Option<String> {
+    match via {
+        Via::Direct => None,
+        Via::Session { id } => Some(store(cx).profiles.get(*id).map_or("없는 세션".into(), |p| p.name.clone())),
+        Via::Proxy { proxy, host, port, .. } => Some(format!("{} 프록시 {host}:{port}", proxy.label())),
+    }
+}
+
 /// 세션 한 줄입니다. 누르면 접속하고, 오른쪽 단추로 편집합니다.
 pub fn profile_row(p: &Profile, cx: &App) -> impl IntoElement + use<> {
     let id = p.id;
     let protocol = p.target.protocol();
     let tint = theme::protocol_color(protocol, cx);
     let favorite = p.favorite;
-    let ssh = (protocol == Protocol::Ssh).then(|| p.target.clone());
+    let ssh = protocol == Protocol::Ssh;
+    let address = p.target.address();
+    let address = via_text(&p.via, cx).map(|via| format!("{address} · {via} 경유")).unwrap_or(address);
     let hover = cx.theme().list_hover;
     let connected = store(cx).lives.iter().any(|(_, l)| l.read(cx).profile == Some(id) && l.read(cx).is_connected());
     h_flex()
@@ -104,7 +116,7 @@ pub fn profile_row(p: &Profile, cx: &App) -> impl IntoElement + use<> {
                 .bg(tint.opacity(0.14))
                 .child(Icon::new(theme::protocol_icon(protocol)).small().text_color(tint)),
         )
-        .child(paint::two_lines(p.name.clone(), p.target.address(), cx))
+        .child(paint::two_lines(p.name.clone(), address, cx))
         .children(p.tags.iter().take(2).map(|tag| {
             div()
                 .flex_none()
@@ -120,18 +132,18 @@ pub fn profile_row(p: &Profile, cx: &App) -> impl IntoElement + use<> {
         .when(favorite, |row| row.child(Icon::new(IconName::Star).xsmall().text_color(cx.theme().warning)))
         .when(connected, |row| row.child(div().flex_none().size_2().rounded_full().bg(cx.theme().success)))
         .context_menu(move |menu, _, cx| {
-            let entry = store(cx).profiles.get(id).and_then(|p| p.target.password_entry());
+            let entry = store(cx).profiles.get(id).and_then(|p| live::profile_entry(p, cx));
             let kept = entry.is_some_and(|entry| store(cx).vault.get(&entry).is_some());
             menu.item(
                 PopupMenuItem::new("접속")
                     .icon(IconName::Play)
                     .on_click(move |_, window, cx| workspace::open_profile(id, window, cx)),
             )
-            .when_some(ssh.clone(), |menu, target| {
+            .when(ssh, |menu| {
                 menu.item(
                     PopupMenuItem::new("파일 전송 탭 열기")
                         .icon(IconName::ArrowLeftRight)
-                        .on_click(move |_, window, cx| files_tab::open(target.clone(), window, cx)),
+                        .on_click(move |_, window, cx| files_tab::open(Place::Profile(id), window, cx)),
                 )
             })
             .item(

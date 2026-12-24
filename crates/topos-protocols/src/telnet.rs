@@ -2,10 +2,10 @@
 
 use futures::stream::BoxStream;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use topos_core::connection::{ConnectionEvent, ConnectionInput};
 
+use crate::Hooks;
 use crate::task::{self, CONNECT_LIMIT, Events};
 
 const IAC: u8 = 255;
@@ -68,15 +68,15 @@ fn window_size(cols: u16, rows: u16) -> Vec<u8> {
     [&[IAC, SB, NAWS], &size[..], &[IAC, SE]].concat()
 }
 
-pub fn connect_and_subscribe(host: String, port: u16) -> BoxStream<'static, ConnectionEvent> {
-    task::events(move |events| run(host, port, events))
+pub fn connect_and_subscribe(host: String, port: u16, hooks: Hooks) -> BoxStream<'static, ConnectionEvent> {
+    task::events(move |events| run(host, port, hooks, events))
 }
 
-async fn run(host: String, port: u16, events: Events) -> Result<(), String> {
-    let connect = async {
-        TcpStream::connect((host.as_str(), port)).await.map_err(|e| format!("Telnet 서버에 접속하지 못했습니다: {e}"))
-    };
-    let (mut reader, mut writer) = task::within(CONNECT_LIMIT, connect).await?.into_split();
+async fn run(host: String, port: u16, hooks: Hooks, events: Events) -> Result<(), String> {
+    let (asking, paused) = watch::channel(false);
+    let connect = hooks.route.open(&host, port, &hooks.trust, &hooks.prompts, &asking);
+    let stream = task::within_unless(CONNECT_LIMIT, paused, connect).await?;
+    let (mut reader, mut writer) = tokio::io::split(stream);
     let (tx, mut input) = mpsc::unbounded_channel();
     let _ = events.send(ConnectionEvent::Connected(tx)).await;
 

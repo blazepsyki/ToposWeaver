@@ -8,6 +8,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use topos_core::profile::{Protocol, Target};
 use topos_core::session::Screen;
+use topos_protocols::route::Hop;
 use topos_protocols::trust::Kind;
 
 use crate::live::Link;
@@ -55,18 +56,25 @@ impl Render for Info {
         if let Some(t) = live.session.terminal() {
             rows.push(("이전 출력", format!("{}줄", t.history_len())));
         }
+        let via = live.route.label();
+        if !via.is_empty() {
+            rows.insert(1, ("거치는 서버", via.clone()));
+        }
         match protocol {
             Protocol::Ssh | Protocol::Rdp => {
                 if let Target::Ssh { host, port, .. } | Target::Rdp { host, port, .. } = &live.target {
                     let (kind, label) =
                         if protocol == Protocol::Ssh { (Kind::Ssh, "서버 키 지문") } else { (Kind::Rdp, "인증서 지문") };
-                    let saved = store(cx).trust.saved(kind, host, *port);
+                    let saved = store(cx).trust.via(&via).saved(kind, host, *port);
                     // 저장한 것이 없는데 연결됐으면 known_hosts에 있던 키입니다.
                     let text = saved.or_else(|| connected.then(|| ".ssh/known_hosts의 키와 같음".into()));
                     rows.push((label, text.unwrap_or_else(|| "저장한 지문 없음".into())));
                 }
             }
-            Protocol::Telnet | Protocol::Vnc => rows.push(("암호화", "없음".into())),
+            Protocol::Telnet | Protocol::Vnc => {
+                let last = matches!(live.route.0.last(), Some(Hop::Ssh(_)));
+                rows.push(("암호화", if last { "경유 서버까지만 암호화" } else { "없음" }.into()));
+            }
             Protocol::Serial | Protocol::Local => {}
         }
         if let Link::Ended(Some(reason)) = &live.link {
@@ -104,9 +112,9 @@ impl Render for Info {
                         move |_, window, cx| editor::open(Some(profile), window, cx),
                     ),
                     None => {
-                        let target = live.target.clone();
+                        let (target, via) = (live.target.clone(), live.via.clone());
                         Button::new("save").small().icon(IconName::Save).label("세션으로 저장").on_click(
-                            move |_, window, cx| editor::save_as(target.clone(), window, cx),
+                            move |_, window, cx| editor::save_as(target.clone(), via.clone(), window, cx),
                         )
                     }
                 })

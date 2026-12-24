@@ -12,10 +12,11 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use topos_core::moba_import::{self, Import};
-use topos_core::profile::{ProfileStore, Target};
+use topos_core::profile::{ProfileStore, Target, Via};
 use topos_protocols::ssh_auth::{Answer, Field, Prompt};
 use topos_protocols::trust::{Kind, Question};
 
+use crate::live;
 use crate::store::{Store, store};
 
 /// 저장에 실패했으면 이유를 알립니다.
@@ -28,18 +29,18 @@ pub fn report(result: Result<(), String>, window: &mut Window, cx: &mut App) {
 /// 되돌리기 어려운 일을 하기 전에 묻습니다. `danger`면 확인 단추를 붉게 표시합니다.
 pub fn confirm(
     title: String,
-    detail: &'static str,
+    detail: impl Into<SharedString>,
     ok: &'static str,
     danger: bool,
     window: &mut Window,
     cx: &mut App,
     then: impl Fn(&mut Window, &mut App) + 'static,
 ) {
-    let then = Rc::new(then);
+    let (then, detail) = (Rc::new(then), detail.into());
     window.open_alert_dialog(cx, move |alert, _, _| {
         let then = then.clone();
         let look = if danger { ButtonVariant::Danger } else { ButtonVariant::Primary };
-        alert.confirm().ok_variant(look).title(title.clone()).description(detail).ok_text(ok).cancel_text("취소").on_ok(
+        alert.confirm().ok_variant(look).title(title.clone()).description(detail.clone()).ok_text(ok).cancel_text("취소").on_ok(
             move |_, window, cx| {
                 // 이 창이 닫힌 뒤에 실행해야 다른 창을 이어서 열 수 있습니다.
                 let then = then.clone();
@@ -113,7 +114,7 @@ pub fn ask_name(
 
 /// 처음 보는 서버이거나 지문이 바뀐 서버이면 계속할지 묻습니다. 창을 그냥 닫으면 연결하지 않습니다.
 pub fn trust(question: Question, window: &mut Window, cx: &mut App) {
-    let Question { kind, host, port, fingerprint, previous, answer } = question;
+    let Question { kind, host, port, via, fingerprint, previous, answer } = question;
     if answer.is_closed() {
         return;
     }
@@ -156,6 +157,7 @@ pub fn trust(question: Question, window: &mut Window, cx: &mut App) {
                     .gap_3()
                     .child(div().text_sm().when(changed, |d| d.text_color(theme.danger)).child(explain))
                     .child(value("주소", &format!("{host}:{port}")))
+                    .when(!via.is_empty(), |d| d.child(value("거쳐 온 서버", &via)))
                     .children(previous.as_ref().map(|p| value("전에 저장한 지문", p)))
                     .child(value("지금 받은 지문", &fingerprint))
                     .child(
@@ -197,15 +199,17 @@ struct Login {
     _subs: Vec<Subscription>,
 }
 
-/// 사용자 이름과 비밀번호를 묻고, 입력한 값을 `then`에 넘깁니다. SSH는 사용자 이름만 묻습니다.
+/// 사용자 이름과 비밀번호를 묻고, 입력한 값을 `then`에 넘깁니다. SSH는 사용자 이름만 묻습니다. `via`는 거치는
+/// 서버들입니다.
 pub fn login(
     target: Target,
+    via: &str,
     window: &mut Window,
     cx: &mut App,
     then: impl FnOnce(Entered, &mut App) + 'static,
 ) {
     // 전에 보관한 비밀번호가 있으면 새로 입력한 값으로 바꿔 보관합니다.
-    let keep = target.password_entry().is_some_and(|entry| store(cx).vault.get(&entry).is_some());
+    let keep = target.password_entry().is_some_and(|entry| store(cx).vault.get(&entry.via(via)).is_some());
     let title = format!("{} 로그인", target.address());
     let form = cx.new(|cx: &mut Context<Login>| {
         let user = target.user().map(str::to_owned);
@@ -414,15 +418,18 @@ impl Render for Answers {
 // ── 삭제 ────────────────────────────────────────────────────────────────
 
 pub fn delete_profile(id: u64, window: &mut Window, cx: &mut App) {
-    let Some((name, entry)) = store(cx).profiles.get(id).map(|p| (p.name.clone(), p.target.password_entry())) else {
-        return;
-    };
+    let Some(profile) = store(cx).profiles.get(id) else { return };
+    let (name, entry) = (profile.name.clone(), live::profile_entry(profile, cx));
     let title = format!("'{name}' 세션을 삭제하겠습니까?");
-    let detail = "저장한 주소와 설정, 비밀번호가 지워집니다. 열린 연결은 그대로 둡니다.";
+    let through = store(cx).profiles.list().iter().filter(|p| p.via == Via::Session { id }).count();
+    let mut detail = "저장한 주소와 설정, 비밀번호가 지워집니다. 열린 연결은 그대로 둡니다.".to_owned();
+    if through > 0 {
+        detail += &format!(" 이 세션을 거치는 세션 {through}개는 연결 경로를 다시 정해야 접속할 수 있습니다.");
+    }
     confirm(title, detail, "삭제", true, window, cx, move |window, cx| {
         let mut result = cx.global_mut::<Store>().profiles.remove(id);
         // 같은 계정을 쓰는 다른 세션이 있으면 비밀번호를 남깁니다.
-        let used = store(cx).profiles.list().iter().any(|p| p.target.password_entry() == entry);
+        let used = store(cx).profiles.list().iter().any(|p| live::profile_entry(p, cx) == entry);
         if let Some(entry) = entry.as_ref().filter(|_| result.is_ok() && !used) {
             result = store(cx).vault.remove(entry);
         }
@@ -432,7 +439,7 @@ pub fn delete_profile(id: u64, window: &mut Window, cx: &mut App) {
 
 /// 저장한 세션의 비밀번호를 지웁니다. 다음에 접속할 때 다시 묻습니다.
 pub fn forget_password(id: u64, window: &mut Window, cx: &mut App) {
-    let Some(entry) = store(cx).profiles.get(id).and_then(|p| p.target.password_entry()) else { return };
+    let Some(entry) = store(cx).profiles.get(id).and_then(|p| live::profile_entry(p, cx)) else { return };
     match store(cx).vault.remove(&entry) {
         Ok(()) => window.push_notification(Notification::success("저장한 비밀번호를 지웠습니다."), cx),
         Err(e) => window.push_notification(Notification::error(e).title("비밀번호를 지우지 못했습니다"), cx),

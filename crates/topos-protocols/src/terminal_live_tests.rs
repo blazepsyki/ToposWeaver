@@ -86,7 +86,7 @@ async fn ssh(rows: usize, cols: usize) -> Shell {
         host: env("TOPOS_TEST_HOST", "127.0.0.1"),
         port: env("TOPOS_TEST_SSH_PORT", "33822").parse().unwrap(),
         user: env("TOPOS_TEST_USER", "tester"),
-        secrets: topos_core::connection::Secrets::password(env("TOPOS_TEST_PASSWORD", "")),
+        secrets: topos_core::connection::Secrets::password(env("TOPOS_TEST_PASSWORD", "")).into(),
     });
     shell.wait("SSH 접속", |s| s.session.is_connected() && s.text().contains('$')).await;
     shell.session.resize_terminal(rows, cols);

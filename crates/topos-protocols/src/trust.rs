@@ -30,6 +30,8 @@ pub struct Question {
     pub kind: Kind,
     pub host: String,
     pub port: u16,
+    /// 거쳐 온 서버들입니다. 바로 접속했으면 비어 있습니다.
+    pub via: String,
     pub fingerprint: String,
     /// 전에 저장한 지문과 다르면 전에 저장한 값입니다.
     pub previous: Option<String>,
@@ -46,6 +48,7 @@ pub enum Recorded {
 #[derive(Clone)]
 pub struct Trust {
     file: PathBuf,
+    via: String,
     /// 없으면 묻지 않습니다. 이때 처음 보는 서버는 허용하고, 지문이 바뀐 서버는 거절합니다.
     ask: Option<mpsc::UnboundedSender<Question>>,
 }
@@ -65,11 +68,17 @@ impl Trust {
     }
 
     pub fn with_file(file: PathBuf, ask: Option<mpsc::UnboundedSender<Question>>) -> Self {
-        Self { file, ask }
+        Self { file, via: String::new(), ask }
     }
 
-    fn key(kind: Kind, host: &str, port: u16) -> String {
-        format!("{}://{}:{port}", kind.scheme(), host.to_lowercase())
+    /// 다른 서버를 거쳐 접속할 때 씁니다. 사설 주소는 거치는 곳에 따라 다른 서버를 가리키므로 따로 기록합니다.
+    pub fn via(&self, via: &str) -> Self {
+        Self { via: via.to_owned(), ..self.clone() }
+    }
+
+    fn key(&self, kind: Kind, host: &str, port: u16) -> String {
+        let via = if self.via.is_empty() { String::new() } else { format!(" via {}", self.via) };
+        format!("{}://{}:{port}{via}", kind.scheme(), host.to_lowercase())
     }
 
     fn load(&self) -> Result<BTreeMap<String, String>, String> {
@@ -78,7 +87,7 @@ impl Trust {
 
     /// 저장해 둔 지문입니다.
     pub fn saved(&self, kind: Kind, host: &str, port: u16) -> Option<String> {
-        self.load().ok()?.remove(&Self::key(kind, host, port))
+        self.load().ok()?.remove(&self.key(kind, host, port))
     }
 
     pub async fn check(
@@ -89,7 +98,7 @@ impl Trust {
         fingerprint: String,
         recorded: Recorded,
     ) -> Result<(), String> {
-        let key = Self::key(kind, host, port);
+        let key = self.key(kind, host, port);
         if self.load()?.get(&key) == Some(&fingerprint) {
             return Ok(());
         }
@@ -109,8 +118,8 @@ impl Trust {
             };
         };
         let (answer, answered) = oneshot::channel();
-        let question =
-            Question { kind, host: host.to_owned(), port, fingerprint: fingerprint.clone(), previous, answer };
+        let (host, via, shown) = (host.to_owned(), self.via.clone(), fingerprint.clone());
+        let question = Question { kind, host, port, via, fingerprint: shown, previous, answer };
         if ask.send(question).is_err() || !answered.await.unwrap_or(false) {
             return Err("서버를 신뢰하지 않아 연결하지 않았습니다.".into());
         }
@@ -153,8 +162,13 @@ mod tests {
         assert!(check(&trust, "evil").await.is_err());
         assert_eq!(trust.saved(Kind::Ssh, "host", 22).as_deref(), Some("one"));
         assert!(check(&trust, "two").await.is_ok());
-        drop(trust);
-        assert_eq!(asked.await.unwrap(), [None, Some("one".to_owned()), Some("one".to_owned())]);
+        // 다른 서버를 거치면 주소가 같아도 처음 보는 서버입니다.
+        let inner = trust.via("gw:22");
+        assert!(check(&inner, "inner").await.is_ok());
+        assert_eq!(trust.saved(Kind::Ssh, "host", 22).as_deref(), Some("two"));
+        assert_eq!(inner.saved(Kind::Ssh, "host", 22).as_deref(), Some("inner"));
+        drop((trust, inner));
+        assert_eq!(asked.await.unwrap(), [None, Some("one".to_owned()), Some("one".to_owned()), None]);
         let _ = std::fs::remove_file(path);
     }
 

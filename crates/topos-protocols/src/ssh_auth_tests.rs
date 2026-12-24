@@ -18,14 +18,18 @@ use tokio::net::TcpListener;
 use tokio::net::windows::named_pipe::ServerOptions;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use topos_core::connection::{ConnectionEvent, Secrets};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
+use topos_core::connection::{ConnectRequest, ConnectionEvent, Known, Secrets};
+use topos_core::profile::ProxyKind;
 use topos_core::settings::SettingsData;
 use topos_core::vault::{Entry, Vault};
 
 use crate::Hooks;
+use crate::route::{Hop, Proxy, Route};
 use crate::ssh::{Client, Login, connect_and_subscribe};
 use crate::ssh_auth::{Agent, Answer, Prompts};
-use crate::trust::Trust;
+use crate::trust::{Kind, Question, Trust};
 
 const PASSWORD: &str = "맞는 비밀번호";
 const CODE: &str = "123456";
@@ -146,6 +150,30 @@ impl server::Handler for Server {
         Ok(())
     }
 
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), russh::Error> {
+        self.seen.lock().unwrap().push("경유".into());
+        let target = (host.to_owned(), port as u16);
+        tokio::spawn(async move {
+            match TcpStream::connect(target).await {
+                Err(_) => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
+                Ok(mut tcp) => {
+                    reply.accept().await;
+                    let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut tcp).await;
+                }
+            }
+        });
+        Ok(())
+    }
+
     async fn agent_request(&mut self, _: ChannelId, _: &mut Session) -> Result<bool, russh::Error> {
         self.seen.lock().unwrap().push("agent 전달 요청".into());
         Ok(true)
@@ -237,7 +265,7 @@ impl Drop for File {
 }
 
 fn login(port: u16) -> Login {
-    let secrets = Secrets::default();
+    let secrets = Known::default();
     let mut login = Login::new("127.0.0.1".into(), port, "me".into(), secrets, &SettingsData::default());
     login.agent = Agent::Off;
     login
@@ -280,8 +308,18 @@ async fn connect_with(
     answers: &'static [&'static str],
     vault: Option<Vault>,
 ) -> (Result<Client, String>, Vec<String>) {
+    connect_through(login, Route::default(), trust(), answers, vault).await
+}
+
+async fn connect_through(
+    login: Login,
+    route: Route,
+    trust: Trust,
+    answers: &'static [&'static str],
+    vault: Option<Vault>,
+) -> (Result<Client, String>, Vec<String>) {
     let (prompts, asked) = answering_with(answers, vault);
-    let result = tokio::time::timeout(LIMIT, Client::connect(login, trust(), prompts)).await.expect("끝나지 않음");
+    let result = tokio::time::timeout(LIMIT, Client::connect(login, route, trust, prompts)).await.expect("끝나지 않음");
     (result, asked.await.unwrap())
 }
 
@@ -295,13 +333,13 @@ async fn locked_key_file_asks_until_the_passphrase_is_right() {
     let login = Login { key_file: file.path(), ..login(port) };
 
     let (client, asked) = connect(login.clone(), &["틀림", "열쇠"]).await;
-    let secrets = client.unwrap().secrets().clone();
+    assert!(client.is_ok());
     assert_eq!(asked, [format!("{ASK_KEY} | "), format!("{ASK_KEY} | 개인키 암호가 맞지 않습니다.")]);
     // 한 번 쓴 암호는 다시 묻지 않습니다.
-    let (again, asked) = connect(Login { secrets, ..login.clone() }, &[]).await;
+    let (again, asked) = connect(login.clone(), &[]).await;
     assert!(again.is_ok() && asked.is_empty(), "{asked:?}");
     // 답하지 않고 닫으면 취소합니다.
-    let (cancelled, _) = connect(login, &[]).await;
+    let (cancelled, _) = connect(Login { secrets: Known::default(), ..login }, &[]).await;
     assert_eq!(cancelled.err().unwrap(), "로그인을 취소했습니다.");
 }
 
@@ -338,13 +376,14 @@ async fn unwanted_key_is_not_unlocked_and_password_is_asked_again() {
     let port = Server { any: vec![Key, Password], ..Default::default() }.start().await;
     let login = Login { key_file: file.path(), ..login(port) };
     let (client, asked) = connect(login.clone(), &["틀림", PASSWORD]).await;
-    assert_eq!(client.unwrap().secrets().password, PASSWORD);
+    assert!(client.is_ok());
+    assert_eq!(login.secrets.get().password, PASSWORD);
     assert_eq!(
         asked,
         ["비밀번호 | 서버가 개인키를 받아들이지 않았습니다.", "비밀번호 | 사용자 이름이나 비밀번호가 맞지 않습니다."]
     );
     // 알고 있던 비밀번호가 바뀌었으면 묻습니다.
-    let old = Login { secrets: Secrets::password("옛 비밀번호".into()), ..login };
+    let old = Login { secrets: Secrets::password("옛 비밀번호".into()).into(), ..login };
     let (client, asked) = connect(old, &[PASSWORD]).await;
     assert!(client.is_ok());
     assert_eq!(asked, ["비밀번호 | 사용자 이름이나 비밀번호가 맞지 않습니다."]);
@@ -362,12 +401,12 @@ async fn key_then_password_and_one_time_code() {
     };
     let login = Login { key_file: file.path(), ..login(server.start().await) };
     let (client, asked) = connect(login.clone(), &[PASSWORD, "000000", PASSWORD, CODE]).await;
-    let secrets = client.unwrap().secrets().clone();
-    assert_eq!(secrets.password, PASSWORD);
+    assert!(client.is_ok());
+    assert_eq!(login.secrets.get().password, PASSWORD);
     assert_eq!(asked.len(), 4);
     assert_eq!(asked[1], "Verification code: | ");
     // 다시 접속하면 비밀번호는 알고 있으므로 일회용 번호만 묻습니다.
-    let (client, asked) = connect(Login { secrets, ..login }, &[CODE]).await;
+    let (client, asked) = connect(login, &[CODE]).await;
     assert!(client.is_ok());
     assert_eq!(asked, ["Verification code: | "]);
 }
@@ -387,7 +426,7 @@ async fn kept_values_are_used_until_they_stop_working() {
     let vault = Vault::new(&format!("ToposWeaverTestSsh{}", std::process::id()), None);
     let entries = [Entry::password("ssh", "me", "127.0.0.1", port), Entry::passphrase(&login.key_file)];
     let kept = || entries.clone().map(|entry| vault.get(&entry));
-    let connect = |answers| connect_with(login.clone(), answers, Some(vault.clone()));
+    let connect = |answers| connect_with(Login { secrets: Known::default(), ..login.clone() }, answers, Some(vault.clone()));
 
     // 로그인하지 못했으면 보관하지 않습니다.
     let (failed, _) = connect(&["열쇠", PASSWORD]).await;
@@ -421,7 +460,7 @@ async fn closing_while_asking_ends_the_connection() {
         let seen = server.seen.clone();
         let login = Login { key_file: file.path(), ..login(server.start().await) };
         let (ask, mut asked) = mpsc::unbounded_channel();
-        let connecting = tokio::spawn(Client::connect(login, trust(), Prompts::new(ask, None)));
+        let connecting = tokio::spawn(Client::connect(login, Route::default(), trust(), Prompts::new(ask, None)));
         let mut prompt = tokio::time::timeout(LIMIT, asked.recv()).await.unwrap().unwrap();
         connecting.abort();
         let ended = async {
@@ -436,11 +475,11 @@ async fn closing_while_asking_ends_the_connection() {
 
 #[tokio::test]
 async fn without_a_screen_only_known_values_are_used() {
-    let connect = |login| tokio::time::timeout(LIMIT, Client::connect(login, trust(), Prompts::default()));
+    let connect = |login| tokio::time::timeout(LIMIT, Client::connect(login, Route::default(), trust(), Prompts::default()));
     // 답할 수 없는 질문은 건너뛰고 비밀번호로 로그인합니다.
     let any = vec![KeyboardInteractive, Password];
     let port = Server { any, questions: vec![("Code: ", CODE)], ..Default::default() }.start().await;
-    let known = Login { secrets: Secrets::password(PASSWORD.into()), ..login(port) };
+    let known = Login { secrets: Secrets::password(PASSWORD.into()).into(), ..login(port) };
     assert!(connect(known).await.unwrap().is_ok());
     let missing = connect(login(port)).await.unwrap().err().unwrap();
     assert!(missing.contains("필요한 값이 없습니다"), "{missing}");
@@ -497,7 +536,7 @@ async fn agent_is_forwarded_only_when_allowed() {
     for (forward_agent, expected) in [(true, ["agent 전달 요청", "agent 키 1개"].as_slice()), (false, &["agent 거절"])] {
         let server = Server { any: vec![Password], ..Default::default() };
         let seen = server.seen.clone();
-        let secrets = Secrets::password(PASSWORD.into());
+        let secrets = Secrets::password(PASSWORD.into()).into();
         let login = Login { agent: agent.clone(), forward_agent, secrets, ..login(server.start().await) };
         let hooks = Hooks { trust: trust(), ..Default::default() };
         let mut events = connect_and_subscribe(login, "xterm".into(), hooks);
@@ -520,4 +559,145 @@ async fn agent_is_forwarded_only_when_allowed() {
         assert!(tokio::time::timeout(LIMIT, done).await.is_ok(), "{:?}", seen.lock().unwrap());
         assert_eq!(seen.lock().unwrap()[1..], *expected);
     }
+}
+
+// ── 경유 ────────────────────────────────────────────────────────────────
+
+/// `me`의 비밀번호가 맞으면 요청받은 곳에 이어 주는 HTTP 프록시입니다.
+async fn http_proxy(password: &'static str) -> u16 {
+    use base64::Engine as _;
+    let right = base64::engine::general_purpose::STANDARD.encode(format!("me:{password}"));
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(tcp.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(request).unwrap();
+            if !request.contains(&right) {
+                let _ = tcp.write_all(b"HTTP/1.1 407 Login\r\nContent-Length: 0\r\n\r\n").await;
+                continue;
+            }
+            let mut server = TcpStream::connect(request.split(' ').nth(1).unwrap()).await.unwrap();
+            tcp.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+            tokio::spawn(async move { tokio::io::copy_bidirectional(&mut tcp, &mut server).await });
+        }
+    });
+    port
+}
+
+/// 프록시, 경유 서버, 대상 서버를 차례로 거치며 각각 확인하고 로그인합니다.
+#[tokio::test]
+async fn every_hop_is_checked_and_logged_in_separately() {
+    let key = new_key();
+    let file = File::locked(&key, "열쇠");
+    let gateway = Server { any: vec![Password], ..Default::default() };
+    let seen = gateway.seen.clone();
+    let gateway_port = gateway.start().await;
+    let target = Server { key: Some(key.public_key().clone()), any: vec![Key], ..Default::default() };
+    let target_port = target.start().await;
+    let proxy_port = http_proxy("프록시").await;
+
+    let proxy = Proxy {
+        kind: ProxyKind::Http,
+        host: "127.0.0.1".into(),
+        port: proxy_port,
+        user: "me".into(),
+        secrets: Known::default(),
+    };
+    let route = || Route(vec![Hop::Proxy(proxy.clone()), Hop::Ssh(Box::new(login(gateway_port)))]);
+    let target = Login { key_file: file.path(), ..login(target_port) };
+    let vault = Vault::new(&format!("ToposWeaverTestRoute{}", std::process::id()), None);
+    let trusted = std::env::temp_dir().join(format!("topos-route-{}.json", std::process::id()));
+    let (ask, mut questions) = mpsc::unbounded_channel::<Question>();
+    let trust = Trust::with_file(trusted.clone(), Some(ask));
+    let checked = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Some(q) = questions.recv().await {
+            seen.push((q.port, q.via));
+            let _ = q.answer.send(true);
+        }
+        seen
+    });
+
+    let answers = &["틀림", "프록시", PASSWORD, "열쇠"];
+    let (first, asked) = connect_through(target.clone(), route(), trust.clone(), answers, Some(vault.clone())).await;
+    let kept = vault.list().unwrap();
+    // 보관한 값과 저장한 지문으로 다시 접속하면 묻지 않습니다.
+    proxy.secrets.set(Secrets::default());
+    let again = Login { secrets: Known::default(), ..target.clone() };
+    let (second, asked_again) = connect_through(again, route(), trust.clone(), &[], Some(vault.clone())).await;
+    kept.iter().for_each(|entry| vault.remove(entry).unwrap());
+
+    let first = first.unwrap_or_else(|e| panic!("{e}"));
+    assert!(second.is_ok() && asked_again.is_empty(), "{asked_again:?}");
+    let passwords = ["비밀번호 | ", "비밀번호 | 프록시의 사용자 이름이나 비밀번호가 맞지 않습니다.", "비밀번호 | "];
+    assert_eq!(asked[..3], passwords);
+    assert_eq!(asked[3], format!("{ASK_KEY} | "));
+    assert_eq!(kept.len(), 3);
+    let saved = trust.via(&route().label()).saved(Kind::Ssh, "127.0.0.1", target_port);
+    assert!(saved.is_some() && trust.saved(Kind::Ssh, "127.0.0.1", target_port).is_none());
+    // 대상과의 연결이 끝나면 경유 서버와의 연결도 남지 않습니다.
+    first.close().await;
+    drop((first, second));
+    let ended = async {
+        while seen.lock().unwrap().iter().filter(|s| *s == "끝").count() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    assert!(tokio::time::timeout(LIMIT, ended).await.is_ok(), "{:?}", seen.lock().unwrap());
+
+    drop(trust);
+    let proxy_label = format!("127.0.0.1:{proxy_port}");
+    let both = format!("{proxy_label} > 127.0.0.1:{gateway_port}");
+    assert_eq!(checked.await.unwrap(), [(gateway_port, proxy_label), (target_port, both)]);
+    let _ = std::fs::remove_file(trusted);
+}
+
+/// SSH가 아닌 프로토콜도 경유 서버를 거치며, 탭을 닫으면 경유 서버와의 연결까지 끝납니다.
+#[tokio::test]
+async fn telnet_goes_through_a_gateway_and_closes_it() {
+    let gateway = Server { any: vec![Password], ..Default::default() };
+    let seen = gateway.seen.clone();
+    let secrets = Secrets::password(PASSWORD.into()).into();
+    let hop = Login { secrets, ..login(gateway.start().await) };
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connect = |port| {
+        let request = ConnectRequest::Telnet { host: "127.0.0.1".into(), port };
+        let hooks = Hooks { trust: trust(), route: Route(vec![Hop::Ssh(Box::new(hop.clone()))]), ..Default::default() };
+        crate::connect(1, request, &SettingsData::default(), hooks)
+    };
+    let mut events = connect(port);
+    let server = tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        tcp.write_all(b"hello").await.unwrap();
+        // 상대가 끊을 때까지 기다립니다.
+        let _ = tcp.read_to_end(&mut Vec::new()).await;
+    });
+    let mut input = None;
+    let hello = async {
+        loop {
+            match events.next().await.unwrap() {
+                ConnectionEvent::Connected(tx) => input = Some(tx),
+                ConnectionEvent::Data(data) => break data,
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    assert_eq!(tokio::time::timeout(LIMIT, hello).await.unwrap(), b"hello");
+    drop((events, input));
+    tokio::time::timeout(LIMIT, server).await.expect("서버와의 연결이 남았습니다.").unwrap();
+    let ended = async {
+        while seen.lock().unwrap().last().is_none_or(|s| s != "끝") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    assert!(tokio::time::timeout(LIMIT, ended).await.is_ok(), "경유 서버와의 연결이 남았습니다.");
+
+    // 이제 대상 서버가 없습니다. 경유 서버가 접속하지 못한 것을 알립니다.
+    let failed = tokio::time::timeout(LIMIT, connect(port).next()).await.unwrap();
+    assert!(matches!(&failed, Some(ConnectionEvent::Error(e)) if e.contains("경유 서버가 127.0.0.1")), "{failed:?}");
 }

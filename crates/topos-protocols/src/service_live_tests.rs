@@ -14,8 +14,9 @@ use tokio::net::{TcpListener, TcpStream};
 use topos_core::connection::{ConnectionEvent, ConnectionInput};
 use topos_core::tunnel::{Tunnel, TunnelKind};
 
-use crate::live_tests::{env, login, port, trust};
+use crate::live_tests::{env, login, port, through_ssh, trust};
 use crate::Hooks;
+use crate::route::Route;
 use crate::ssh_auth::Prompts;
 use crate::sftp::{CANCELLED, Progress, RemotePath, Sftp, join};
 use crate::ssh::{Client, Login, connect_and_subscribe};
@@ -28,7 +29,7 @@ fn account() -> Login {
 }
 
 async fn client() -> Client {
-    Client::connect(account(), trust(), Prompts::default()).await.unwrap()
+    Client::connect(account(), Route::default(), trust(), Prompts::default()).await.unwrap()
 }
 
 /// 시험이 끝나면 지우는 로컬 폴더입니다.
@@ -83,14 +84,25 @@ async fn terminal_shares_its_connection() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "실제 SSH 서버가 필요합니다"]
 async fn sftp_moves_folders_both_ways() {
-    let client = client().await;
+    sftp_session("direct", client().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn sftp_goes_through_a_gateway() {
+    // 같은 서버를 한 번 거쳐 자기 자신에게 접속합니다.
+    let client = Client::connect(account(), through_ssh().route, trust(), Prompts::default()).await.unwrap();
+    sftp_session("gateway", client).await;
+}
+
+async fn sftp_session(name: &str, client: Client) {
     let sftp = Sftp::open(&client).await.unwrap();
     let home = sftp.canonicalize(".".to_owned()).await.unwrap();
-    let base = join(&home, format!("topos-live-{}", std::process::id()));
+    let base = join(&home, format!("topos-live-{name}-{}", std::process::id()));
     client.exec(&format!("rm -rf '{base}'")).await.unwrap();
     sftp.create_dir(&base).await.unwrap();
 
-    let local = Temp::new("sftp");
+    let local = Temp::new(&format!("sftp-{name}"));
     let tree = local.0.join("보낼 폴더");
     std::fs::create_dir_all(tree.join("안쪽/빈 폴더")).unwrap();
     let big: Vec<u8> = (0..20_000_000u32).map(|i| (i ^ (i >> 9)) as u8).collect();
@@ -262,10 +274,10 @@ async fn unknown_server_is_asked_before_the_password_is_sent() {
         }
         seen
     });
-    let refused = Client::connect(account(), trust.clone(), Prompts::default()).await.err().unwrap();
+    let refused = Client::connect(account(), Route::default(), trust.clone(), Prompts::default()).await.err().unwrap();
     assert!(refused.contains("신뢰하지 않아"), "{refused}");
-    Client::connect(account(), trust.clone(), Prompts::default()).await.unwrap();
-    Client::connect(account(), trust.clone(), Prompts::default()).await.unwrap();
+    Client::connect(account(), Route::default(), trust.clone(), Prompts::default()).await.unwrap();
+    Client::connect(account(), Route::default(), trust.clone(), Prompts::default()).await.unwrap();
     drop(trust);
     let seen = asked.await.unwrap();
     assert!(seen.len() == 2 && seen[0] == seen[1] && seen[0].starts_with("SHA256:"), "{seen:?}");
@@ -282,12 +294,11 @@ async fn real_key_files_and_mfa() {
         let file = File::new(&client.exec(&format!("cat keys/{name}")).await.unwrap());
         let login = Login { key_file: file.path(), user: "keyonly".into(), ..account() };
         let (prompts, asked) = answering(&["wrong", "test-key"]);
-        let key = Client::connect(login.clone(), trust(), prompts).await.unwrap_or_else(|e| panic!("{name}: {e}"));
+        let key = Client::connect(login.clone(), Route::default(), trust(), prompts).await.unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(key.exec("whoami").await.unwrap(), "keyonly\n", "{name}");
         assert_eq!(asked.await.unwrap().len(), if name == "ecdsa" { 0 } else { 2 }, "{name}");
         // 같은 값으로 다시 연결하면 묻지 않으며, 파일 전송도 됩니다.
-        let again = Login { secrets: key.secrets().clone(), ..login };
-        let again = Client::connect(again, trust(), Prompts::default()).await.unwrap();
+        let again = Client::connect(login, Route::default(), trust(), Prompts::default()).await.unwrap();
         Sftp::open(&again).await.unwrap();
     }
     // 개인키와 서버의 질문을 모두 통과해야 하는 사용자입니다. 틀린 비밀번호 뒤에 다시 묻습니다.
@@ -296,12 +307,12 @@ async fn real_key_files_and_mfa() {
     let answers: &'static [&'static str] = Box::leak(Box::new(["wrong", password]));
     let login = Login { key_file: file.path(), user: "mfa".into(), secrets: Default::default(), ..account() };
     let (prompts, asked) = answering(answers);
-    let mfa = Client::connect(login, trust(), prompts).await.unwrap();
+    let mfa = Client::connect(login, Route::default(), trust(), prompts).await.unwrap();
     assert_eq!(mfa.exec("whoami").await.unwrap(), "mfa\n");
     assert_eq!(asked.await.unwrap().len(), 2);
     // 키가 없으면 이유를 알립니다.
     let login = Login { user: "keyonly".into(), ..account() };
-    let refused = Client::connect(login, trust(), Prompts::default()).await.err().unwrap();
+    let refused = Client::connect(login, Route::default(), trust(), Prompts::default()).await.err().unwrap();
     assert!(refused.contains("개인키 로그인만 허용합니다"), "{refused}");
 }
 

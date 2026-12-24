@@ -8,7 +8,7 @@ use futures::StreamExt;
 use log::{info, warn};
 use sha2::{Digest as _, Sha256};
 use x509_cert::der::Encode as _;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::sync::mpsc::error::TryRecvError;
 
 use ironrdp::connector::{self, AudioPlaybackMode, BitmapConfig, ConnectionResult, Credentials};
@@ -47,13 +47,15 @@ use ironrdp_tokio::{
     Framed, FramedWrite, MovableTokioStream,
 };
 
-use crate::task::{CONNECT_LIMIT, while_wanted, within};
+use crate::Hooks;
+use crate::route::Stream;
+use crate::task::{CONNECT_LIMIT, while_wanted, within, within_unless};
 
 use topos_core::input::is_numlock_conflict_scancode;
 use topos_core::connection::{ConnectionEvent, ConnectionInput, KeyboardIndicators, RemoteInput, RemoteMouseButton};
 use topos_core::display::FrameUpdate;
 
-use crate::trust::{Kind, Recorded, Trust};
+use crate::trust::{Kind, Recorded};
 
 pub fn connect_and_subscribe(
     host: String,
@@ -70,7 +72,7 @@ pub fn connect_and_subscribe(
     font_smoothing: bool,
     desktop_composition: bool,
     graphics_pipeline: bool,
-    trust: Trust,
+    hooks: Hooks,
 ) -> futures::stream::BoxStream<'static, ConnectionEvent> {
     let (tx_to_rdp, rx_from_ui) = mpsc::unbounded_channel::<ConnectionInput>();
     let (tx_from_worker, rx_from_worker) = mpsc::unbounded_channel::<ConnectionEvent>();
@@ -82,7 +84,7 @@ pub fn connect_and_subscribe(
         match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(runtime) => runtime.block_on(while_wanted(
                 tx_from_worker.clone(),
-                run_rdp_worker(host, port, username, password, width, height, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, graphics_pipeline, trust),
+                run_rdp_worker(host, port, username, password, width, height, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, graphics_pipeline, hooks),
             )),
             Err(e) => {
                 let _ = tx_from_worker.send(ConnectionEvent::Error(format!("RDP runtime failed: {}", e)));
@@ -150,10 +152,10 @@ async fn run_rdp_worker(
     font_smoothing: bool,
     desktop_composition: bool,
     graphics_pipeline: bool,
-    trust: Trust,
+    hooks: Hooks,
 ) {
     let tx_err = tx_from_worker.clone();
-    if let Err(err) = run_rdp_worker_inner(host, port, username, password, width, height, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, graphics_pipeline, trust).await {
+    if let Err(err) = run_rdp_worker_inner(host, port, username, password, width, height, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, graphics_pipeline, hooks).await {
         let _ = tx_err.send(ConnectionEvent::Error(err));
     }
 }
@@ -176,7 +178,7 @@ async fn run_rdp_worker_inner(
     font_smoothing: bool,
     desktop_composition: bool,
     graphics_pipeline: bool,
-    trust: Trust,
+    hooks: Hooks,
 ) -> Result<(), String> {
     let trace_enabled = topos_core::logging::rdp_trace_enabled();
 
@@ -197,7 +199,7 @@ async fn run_rdp_worker_inner(
     };
 
     let config = build_config(username, password, None, width, height, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, graphics_pipeline);
-    let (connection_result, mut framed) = connect(config, host.clone(), port, cliprdr_factory, trust).await?;
+    let (connection_result, mut framed) = connect(config, host.clone(), port, cliprdr_factory, hooks).await?;
 
     let width = connection_result.desktop_size.width;
     let height = connection_result.desktop_size.height;
@@ -1151,7 +1153,7 @@ fn frame_update_byte_len(update: &FrameUpdate) -> usize {
     }
 }
 
-type TlsStream = ironrdp_tls::TlsStream<tokio::net::TcpStream>;
+type TlsStream = ironrdp_tls::TlsStream<Stream>;
 type UpgradedFramed = Framed<MovableTokioStream<TlsStream>>;
 
 // ── GFX(그래픽 파이프라인) ──────────────────────────────────────────────
@@ -1193,14 +1195,17 @@ async fn connect(
     server_name: String,
     port: u16,
     cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
-    trust: Trust,
+    hooks: Hooks,
 ) -> Result<(ConnectionResult, UpgradedFramed), String> {
-    let started = within(CONNECT_LIMIT, begin(config, &server_name, port, cliprdr_factory)).await?;
+    let (asking, paused) = watch::channel(false);
+    let started = begin(config, &server_name, port, cliprdr_factory, &hooks, &asking);
+    let started = within_unless(CONNECT_LIMIT, paused, started).await?;
     let (mut connector, should_upgrade, tls_stream, tls_cert) = started;
 
     // 비밀번호를 보내기 전에 서버를 확인합니다. 사용자의 대답을 기다리므로 시간을 제한하지 않습니다.
     let der = tls_cert.to_der().map_err(|e| format!("인증서를 읽지 못했습니다: {e}"))?;
     let fingerprint = Sha256::digest(&der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":");
+    let trust = hooks.trust.via(&hooks.route.label());
     trust.check(Kind::Rdp, &server_name, port, fingerprint, Recorded::None).await?;
 
     let server_public_key = ironrdp_tls::extract_tls_server_public_key(&tls_cert)
@@ -1239,14 +1244,12 @@ async fn begin(
     server_name: &str,
     port: u16,
     cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
+    hooks: &Hooks,
+    asking: &watch::Sender<bool>,
 ) -> Result<(connector::ClientConnector, ironrdp_tokio::ShouldUpgrade, TlsStream, x509_cert::Certificate), String> {
-    let tcp_stream = tokio::net::TcpStream::connect((server_name, port))
-        .await
-        .map_err(|e| format!("TCP connect failed: {}", e))?;
-
-    let client_addr = tcp_stream
-        .local_addr()
-        .map_err(|e| format!("local_addr failed: {}", e))?;
+    let stream = hooks.route.open(server_name, port, &hooks.trust, &hooks.prompts, asking).await?;
+    // 서버가 기록에만 쓰는 값입니다. 다른 서버를 거치면 이 컴퓨터의 주소가 뜻이 없으므로 알리지 않습니다.
+    let client_addr = std::net::SocketAddr::from(([0, 0, 0, 0], 0));
 
     let mut dynamic_channels = DrdynvcClient::new();
     if config.support_dyn_vc_gfx_protocol {
@@ -1261,7 +1264,7 @@ async fn begin(
     }
 
     // Phase 1: pre-TLS handshake
-    let mut framed: ironrdp_tokio::TokioFramed<tokio::net::TcpStream> = Framed::new(tcp_stream);
+    let mut framed: ironrdp_tokio::TokioFramed<Stream> = Framed::new(stream);
     let should_upgrade = connect_begin(&mut framed, &mut connector)
         .await
         .map_err(|e| format!("connect_begin failed: {}", e))?;

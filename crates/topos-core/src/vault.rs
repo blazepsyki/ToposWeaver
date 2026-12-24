@@ -17,6 +17,12 @@ impl Entry {
         Self(format!("{scheme}/{user}{}:{port}", host.to_lowercase()))
     }
 
+    /// 다른 서버를 거쳐 접속하는 계정입니다. 거치는 곳이 다르면 주소가 같아도 다른 서버일 수 있습니다. `via`가
+    /// 비어 있으면 그대로입니다.
+    pub fn via(self, via: &str) -> Self {
+        if via.is_empty() { self } else { Self(format!("{} ({via} 경유)", self.0)) }
+    }
+
     /// 개인키 파일의 암호입니다.
     pub fn passphrase(key_file: &str) -> Self {
         Self(format!("key/{}", key_file.to_lowercase()))

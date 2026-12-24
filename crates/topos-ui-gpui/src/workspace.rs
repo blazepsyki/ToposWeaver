@@ -90,8 +90,12 @@ pub fn with_workspace(cx: &mut App, f: impl FnOnce(&mut Workspace, &mut Window, 
 /// 저장한 세션을 엽니다. 필요하면 로그인 정보를 먼저 묻습니다.
 pub fn open_profile(id: u64, window: &mut Window, cx: &mut App) {
     let Some(p) = store(cx).profiles.get(id).cloned() else { return };
-    let Profile { name, target, options, .. } = p;
-    start(Open { name, target, profile: Some(id), options, secrets: Secrets::default(), keep: None }, window, cx);
+    let Profile { name, target, options, via, .. } = p;
+    let route = match live::route(&via, cx) {
+        Ok(route) => route,
+        Err(e) => return live::no_route(e, window, cx),
+    };
+    start(Open { name, target, profile: Some(id), options, via, route, secrets: Secrets::default(), keep: None }, window, cx);
 }
 
 /// 저장하지 않은 주소를 엽니다.
@@ -101,18 +105,19 @@ pub fn open_target(target: Target, window: &mut Window, cx: &mut App) {
 
 pub fn open_named(name: String, target: Target, window: &mut Window, cx: &mut App) {
     let options: SettingsData = store(cx).settings.clone();
-    start(Open { name, target, profile: None, options, secrets: Secrets::default(), keep: None }, window, cx);
+    let (via, route, secrets) = Default::default();
+    start(Open { name, target, profile: None, options, via, route, secrets, keep: None }, window, cx);
 }
 
 fn start(mut open: Open, window: &mut Window, cx: &mut App) {
     // 보관한 비밀번호가 있으면 묻지 않습니다. SSH는 로그인하면서 필요할 때 찾습니다.
-    let entry = open.target.password_entry().filter(|_| open.target.protocol() != Protocol::Ssh);
+    let entry = live::entry(&open.target, &open.route).filter(|_| open.target.protocol() != Protocol::Ssh);
     if let Some(password) = entry.and_then(|entry| store(cx).vault.get(&entry)) {
         open.secrets = Secrets::password(password);
         return cx.defer(move |cx| launch(open, cx));
     }
     if open.target.needs_login() {
-        dialogs::login(open.target.clone(), window, cx, move |entered, cx| {
+        dialogs::login(open.target.clone(), &open.route.label(), window, cx, move |entered, cx| {
             let secrets = Secrets::password(entered.password);
             launch(Open { target: entered.target, secrets, keep: entered.keep, ..open }, cx);
         });

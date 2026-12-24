@@ -73,14 +73,62 @@ impl Prompts {
         Self { ask: Some(ask), vault }
     }
 
-    fn saved(&self, entry: &Entry) -> Option<String> {
+    pub(crate) fn saved(&self, entry: &Entry) -> Option<String> {
         self.vault.as_ref()?.get(entry)
     }
 
     /// 보관할 수 있으면, 앞에서 고른 값이나 전에 보관했는지를 반환합니다.
-    fn keep(&self, entry: &Entry, chosen: Option<bool>) -> Option<bool> {
+    pub(crate) fn keep(&self, entry: &Entry, chosen: Option<bool>) -> Option<bool> {
         self.vault.as_ref().map(|vault| chosen.unwrap_or_else(|| vault.get(entry).is_some()))
     }
+
+    /// 로그인에 성공한 값을 사용자가 고른 대로 보관하거나 지웁니다.
+    pub(crate) fn store(&self, entry: &Entry, value: &str, keep: Option<bool>) {
+        if let (Some(vault), Some(keep)) = (&self.vault, keep) {
+            vault.keep(entry, value, keep);
+        }
+    }
+
+    /// 값을 묻습니다. 기다리는 동안 `asking`을 참으로 바꾸고, `gone`이 참이 되면 그만둡니다.
+    pub(crate) async fn ask(
+        &self,
+        asking: &watch::Sender<bool>,
+        prompt: Request,
+        gone: impl Fn() -> bool,
+    ) -> Result<Answer, String> {
+        let Request { account, text, error, fields, keep } = prompt;
+        let Some(ask) = &self.ask else {
+            return Err(error.unwrap_or_else(|| format!("로그인에 필요한 값이 없습니다: {}", fields[0].label)));
+        };
+        let _pause = Pause::new(asking);
+        // 다른 세션의 질문이 겹치면 엉뚱한 서버의 창에 입력할 수 있으므로 하나씩 묻습니다.
+        let _one_at_a_time = ASKING.lock().await;
+        let (answer, mut answered) = oneshot::channel();
+        let count = fields.len();
+        let cancelled = || "로그인을 취소했습니다.".to_owned();
+        ask.send(Prompt { account, text, error, fields, keep, answer }).map_err(|_| cancelled())?;
+        loop {
+            tokio::select! {
+                answer = &mut answered => {
+                    return answer.ok().filter(|a| a.values.len() == count).ok_or_else(cancelled);
+                }
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {
+                    if gone() {
+                        return Err(HUNG_UP.into());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 물을 내용입니다. 항목의 뜻은 [`Prompt`]와 같습니다.
+pub(crate) struct Request {
+    pub account: String,
+    pub text: String,
+    pub error: Option<String>,
+    pub fields: Vec<Field>,
+    pub keep: Option<bool>,
 }
 
 /// 실제로 쓴 값과, 사용자가 그 값을 보관하라고 했는지입니다. 묻지 않았으면 보관한 값을 바꾸지 않습니다.
@@ -288,36 +336,33 @@ enum Tried {
 pub(crate) struct Session<'a, H: Handler> {
     pub handle: &'a mut Handle<H>,
     pub login: &'a Login,
+    /// 거쳐 온 서버들입니다. 바로 접속했으면 비어 있습니다.
+    pub via: &'a str,
     pub prompts: &'a Prompts,
     /// 사용자나 agent를 기다리는 동안 참으로 바꿉니다.
     pub asking: &'a watch::Sender<bool>,
 }
 
 impl<H: Handler> Session<'_, H> {
-    /// 로그인하고, 실제로 쓴 비밀번호와 개인키 암호를 반환합니다.
-    pub async fn log_in(mut self) -> Result<Secrets, String> {
+    /// 로그인하고, 실제로 쓴 비밀번호와 개인키 암호를 `login.secrets`에 남깁니다.
+    pub async fn log_in(mut self) -> Result<(), String> {
         let mut used = Used::default();
         self.authenticate(&mut used).await?;
         let Used { secrets, keep_password, keep_passphrase } = used;
-        if let Some(vault) = &self.prompts.vault {
-            if let Some(keep) = keep_password {
-                vault.keep(&self.account(), &secrets.password, keep);
-            }
-            if let Some(keep) = keep_passphrase {
-                vault.keep(&Entry::passphrase(&self.login.key_file), &secrets.passphrase, keep);
-            }
-        }
-        Ok(secrets)
+        self.prompts.store(&self.account(), &secrets.password, keep_password);
+        self.prompts.store(&Entry::passphrase(&self.login.key_file), &secrets.passphrase, keep_passphrase);
+        self.login.secrets.set(secrets);
+        Ok(())
     }
 
     fn account(&self) -> Entry {
-        Entry::password("ssh", &self.login.user, &self.login.host, self.login.port)
+        self.login.entry(self.via)
     }
 
     async fn authenticate(&mut self, used: &mut Used) -> Result<(), String> {
         let user = self.login.user.as_str();
         let account = self.account();
-        let known = Some(self.login.secrets.password.clone()).filter(|p| !p.is_empty());
+        let known = Some(self.login.secrets.get().password).filter(|p| !p.is_empty());
         let mut known = known.or_else(|| self.prompts.saved(&account));
         let mut agents = Vec::new();
         let mut candidates: Option<VecDeque<Candidate>> = None;
@@ -490,7 +535,7 @@ impl<H: Handler> Session<'_, H> {
     /// 개인키 파일의 암호를 풉니다. 맞을 때까지 묻습니다.
     async fn unlock(&self, text: String, used: &mut Used) -> Result<Arc<PrivateKey>, String> {
         let entry = Entry::passphrase(&self.login.key_file);
-        let known = Some(self.login.secrets.passphrase.clone()).filter(|p| !p.is_empty());
+        let known = Some(self.login.secrets.get().passphrase).filter(|p| !p.is_empty());
         let mut known = known.or_else(|| self.prompts.saved(&entry));
         let mut error = None;
         loop {
@@ -619,30 +664,10 @@ impl<H: Handler> Session<'_, H> {
         fields: Vec<Field>,
         keep: Option<bool>,
     ) -> Result<Answer, String> {
-        let Some(ask) = &self.prompts.ask else {
-            return Err(error.unwrap_or_else(|| format!("로그인에 필요한 값이 없습니다: {}", fields[0].label)));
-        };
-        let _pause = Pause::new(self.asking);
-        // 다른 세션의 질문이 겹치면 엉뚱한 서버의 창에 입력할 수 있으므로 하나씩 묻습니다.
-        let _one_at_a_time = ASKING.lock().await;
-        let (answer, mut answered) = oneshot::channel();
-        let count = fields.len();
         let Login { host, port, user, .. } = self.login;
         let account = if *port == 22 { format!("{user}@{host}") } else { format!("{user}@{host}:{port}") };
-        let cancelled = || "로그인을 취소했습니다.".to_owned();
-        ask.send(Prompt { account, text, error, fields, keep, answer }).map_err(|_| cancelled())?;
-        loop {
-            tokio::select! {
-                answer = &mut answered => {
-                    return answer.ok().filter(|a| a.values.len() == count).ok_or_else(cancelled);
-                }
-                _ = tokio::time::sleep(Duration::from_millis(500)) => {
-                    if self.handle.is_closed() {
-                        return Err(HUNG_UP.into());
-                    }
-                }
-            }
-        }
+        let request = Request { account, text, error, fields, keep };
+        self.prompts.ask(self.asking, request, || self.handle.is_closed()).await
     }
 }
 

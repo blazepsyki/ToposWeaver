@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use log::{debug, info, warn};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::MissedTickBehavior;
 use vnc::{
     ClientKeyEvent, ClientMouseEvent, PixelFormat, VncClient, VncConnector, VncEncoding,
@@ -15,7 +15,8 @@ use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
-use crate::task::{while_wanted, within};
+use crate::Hooks;
+use crate::task::{while_wanted, within_unless};
 
 use topos_core::connection::{
     ConnectionEvent, ConnectionInput, KeyboardIndicators, RemoteInput, RemoteMouseButton,
@@ -141,6 +142,7 @@ pub fn connect_and_subscribe(
     timeout_secs: u64,
     tuning: VncRuntimeTuning,
     auto_reconnect: bool,
+    hooks: Hooks,
 ) -> futures::stream::BoxStream<'static, ConnectionEvent> {
     let (tx_from_worker, rx_from_worker) = mpsc::unbounded_channel::<ConnectionEvent>();
 
@@ -158,6 +160,7 @@ pub fn connect_and_subscribe(
             timeout_secs,
             tuning,
             auto_reconnect,
+            hooks,
         ),
     ));
 
@@ -212,6 +215,7 @@ async fn run_vnc_worker(
     timeout_secs: u64,
     tuning: VncRuntimeTuning,
     auto_reconnect: bool,
+    hooks: Hooks,
 ) {
     let mut reconnect_attempt = 0u32;
     let mut was_connected = false;
@@ -231,6 +235,7 @@ async fn run_vnc_worker(
             view_only,
             timeout_secs,
             tuning,
+            &hooks,
         )
         .await;
 
@@ -303,6 +308,7 @@ async fn run_vnc_worker_inner(
     view_only: bool,
     timeout_secs: u64,
     tuning: VncRuntimeTuning,
+    hooks: &Hooks,
 ) -> Result<(), String> {
     info!("[VNC] connecting to {}:{}", host, port);
 
@@ -321,11 +327,10 @@ async fn run_vnc_worker_inner(
 
     let copyrect_enabled = use_copyrect;
 
+    let (asking, paused) = watch::channel(false);
     let handshake = async {
-        let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
-            .await
-            .map_err(|e| format!("VNC TCP connect failed: {}", e))?;
-        let mut vnc_builder = VncConnector::new(tcp)
+        let stream = hooks.route.open(&host, port, &hooks.trust, &hooks.prompts, &asking).await?;
+        let mut vnc_builder = VncConnector::new(stream)
             .set_auth_method(async move { Ok::<String, VncError>(auth_password) })
             .set_pixel_format(PixelFormat::rgba())
             .allow_shared(shared_session)
@@ -351,7 +356,7 @@ async fn run_vnc_worker_inner(
             .finish()
             .map_err(|e| format!("VNC client finalize failed: {}", e))
     };
-    let vnc = within(connect_timeout, handshake).await?;
+    let vnc = within_unless(connect_timeout, paused, handshake).await?;
 
     // 연결할 때마다 새 통로를 씁니다. 화면이 보내는 쪽을 버리면 연결도 끝납니다.
     let (tx_to_vnc, mut rx_from_ui) = mpsc::unbounded_channel::<ConnectionInput>();

@@ -7,22 +7,52 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use topos_core::local_shell::{LocalShellOption, detect_local_shells};
-use topos_core::profile::{Profile, Protocol, Target, valid_host};
+use topos_core::profile::{Profile, Protocol, ProxyKind, Step, Target, Via, valid_host};
 use topos_core::settings::SettingsData;
 
 use crate::options::{FIELDS, KEY_FILE, OptionsForm, setting_row};
 use crate::store::{Store, store};
+use crate::tunnels::{pick_session, ssh_sessions};
 use crate::{theme, workspace};
 
 /// 0×0은 연결할 때의 탭 크기에 맞춥니다.
 const RDP_SIZES: [(u16, u16); 8] =
     [(0, 0), (1024, 768), (1280, 720), (1280, 1024), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440)];
 
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Basic,
+    Route,
+    Advanced,
+}
+
+/// 연결 경로에서 고른 방법입니다. 다른 방법을 골라도 입력한 값은 남깁니다.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Direct,
+    Session,
+    Proxy,
+}
+
+fn proxy_port(kind: ProxyKind) -> u16 {
+    match kind {
+        ProxyKind::Socks5 => 1080,
+        ProxyKind::Http => 8080,
+    }
+}
+
 struct Editor {
     /// 새 세션이면 0입니다.
     id: u64,
     protocol: Protocol,
-    advanced: bool,
+    page: Page,
+    way: Way,
+    gateway: u64,
+    gateways: ScrollHandle,
+    proxy: ProxyKind,
+    proxy_host: Entity<InputState>,
+    proxy_port: Entity<InputState>,
+    proxy_user: Entity<InputState>,
     favorite: bool,
     last_used: Option<i64>,
     name: Entity<InputState>,
@@ -49,11 +79,11 @@ pub fn open(id: Option<u64>, window: &mut Window, cx: &mut App) {
 }
 
 /// 주소로 연 세션을 저장할 때 씁니다.
-pub fn save_as(target: Target, window: &mut Window, cx: &mut App) {
+pub fn save_as(target: Target, via: Via, window: &mut Window, cx: &mut App) {
     let options = store(cx).settings.clone();
     let name = target.address();
     let profile =
-        Profile { id: 0, name, folder: String::new(), tags: vec![], favorite: false, last_used: None, target, options };
+        Profile { id: 0, name, folder: String::new(), tags: vec![], favorite: false, last_used: None, target, via, options };
     show(Some(profile), window, cx);
 }
 
@@ -115,6 +145,7 @@ impl Editor {
             favorite: false,
             last_used: None,
             target: Target::Ssh { host: String::new(), port: 22, user: String::new() },
+            via: Via::Direct,
             options: SettingsData::clone(&settings),
         });
         let protocol = p.target.protocol();
@@ -129,13 +160,33 @@ impl Editor {
             Target::Serial { port_name, baud: b } => (device, baud) = (port_name.clone(), *b),
             Target::Local { program: p, args: a } => (program, args) = (p.clone(), join_args(a)),
         }
+        let (mut way, mut gateway, mut proxy) = (Way::Direct, 0, ProxyKind::Socks5);
+        let (mut proxy_at, mut proxy_user) = ((String::new(), proxy_port(proxy)), String::new());
+        match &p.via {
+            Via::Direct => {}
+            Via::Session { id } => (way, gateway) = (Way::Session, *id),
+            Via::Proxy { proxy: kind, host, port, user } => {
+                (way, proxy, proxy_at, proxy_user) = (Way::Proxy, *kind, (host.clone(), *port), user.clone());
+            }
+        }
+        let gateways = ScrollHandle::new();
+        if let Some(ix) = ssh_sessions(cx).iter().filter(|(id, ..)| *id != p.id).position(|(id, ..)| *id == gateway) {
+            gateways.scroll_to_item(ix);
+        }
         let mut input = |value: String, hint: &'static str| {
             cx.new(|cx| InputState::new(window, cx).default_value(value).placeholder(hint))
         };
         let mut this = Self {
             id: p.id,
             protocol,
-            advanced: false,
+            page: Page::Basic,
+            way,
+            gateway,
+            gateways,
+            proxy,
+            proxy_host: input(proxy_at.0, "예: 192.168.0.1"),
+            proxy_port: input(proxy_at.1.to_string(), ""),
+            proxy_user: input(proxy_user, "비우면 로그인하지 않습니다"),
             favorite: p.favorite,
             last_used: p.last_used,
             name: input(p.name, "비우면 주소를 이름으로 씁니다"),
@@ -155,7 +206,9 @@ impl Editor {
             error: None,
             _subs: vec![],
         };
-        for field in [&this.name, &this.host, &this.port, &this.user, &this.device, &this.baud, &this.program] {
+        let proxy = [&this.proxy_host, &this.proxy_port, &this.proxy_user];
+        let fields = [&this.name, &this.host, &this.port, &this.user, &this.device, &this.baud, &this.program];
+        for field in fields.into_iter().chain(proxy) {
             this._subs.push(cx.subscribe_in(field, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.save(true, window, cx),
                 InputEvent::Change if this.error.take().is_some() => cx.notify(),
@@ -221,17 +274,48 @@ impl Editor {
         }
     }
 
+    fn via(&self, cx: &App) -> Result<Via, String> {
+        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+        let via = match self.way {
+            _ if self.protocol.default_port().is_none() => Via::Direct,
+            Way::Direct => Via::Direct,
+            Way::Session if self.gateway == 0 => return Err("거칠 SSH 세션을 고르십시오.".into()),
+            Way::Session => Via::Session { id: self.gateway },
+            Way::Proxy => {
+                let host = text(&self.proxy_host);
+                if !valid_host(&host) {
+                    return Err("프록시의 주소를 확인하십시오.".into());
+                }
+                let port = text(&self.proxy_port).parse().ok().filter(|p| *p != 0);
+                let port = port.ok_or("프록시의 포트 번호를 확인하십시오.")?;
+                Via::Proxy { proxy: self.proxy, host, port, user: text(&self.proxy_user) }
+            }
+        };
+        let steps = store(cx).profiles.steps(&via)?;
+        if self.id != 0 && steps.iter().any(|s| matches!(s, Step::Session(p) if p.id == self.id)) {
+            return Err("고른 세션이 이 세션을 거칩니다. 다른 세션을 고르십시오.".into());
+        }
+        Ok(via)
+    }
+
     fn save(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         let target = match self.target(cx) {
             Ok(target) => target,
             Err(e) => {
-                self.advanced = false;
+                self.page = Page::Basic;
+                return self.error = Some(e);
+            }
+        };
+        let via = match self.via(cx) {
+            Ok(via) => via,
+            Err(e) => {
+                self.page = Page::Route;
                 return self.error = Some(e);
             }
         };
         if let Some(label) = self.options.read(cx).invalid(self.protocol, cx) {
-            self.advanced = true;
+            self.page = Page::Advanced;
             return self.error = Some(format!("'{label}' 값을 확인하십시오."));
         }
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
@@ -245,6 +329,7 @@ impl Editor {
             favorite: self.favorite,
             last_used: self.last_used,
             target,
+            via,
             options: self.options.read(cx).data.clone(),
         };
         match cx.global_mut::<Store>().profiles.save(profile) {
@@ -344,6 +429,61 @@ impl Editor {
         )
     }
 
+    fn route(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let label = |text: &'static str| div().text_xs().text_color(muted).child(text);
+        let field = |text, input: &Entity<InputState>| v_flex().flex_1().gap_1().child(label(text)).child(Input::new(input));
+        let ways = [(Way::Direct, "바로 접속"), (Way::Session, "SSH 세션 경유"), (Way::Proxy, "프록시 경유")];
+        let form = v_flex().gap_3().child(h_flex().gap_1().children(ways.map(|(way, text)| {
+            Button::new(text).small().label(text).selected(self.way == way).on_click(cx.listener(move |this, _, _, cx| {
+                this.way = way;
+                this.error = None;
+                cx.notify();
+            }))
+        })));
+        match self.way {
+            Way::Direct => form.child(label("이 컴퓨터에서 서버에 바로 접속합니다.")),
+            Way::Session => {
+                let sessions = ssh_sessions(cx).into_iter().filter(|(id, ..)| *id != self.id).collect();
+                let this = cx.entity();
+                form.child(label(
+                    "고른 세션의 서버에 먼저 로그인한 뒤, 그 서버에서 이 세션의 주소로 접속합니다. 주소는 그 서버에서 \
+                     보이는 주소로 입력하십시오.",
+                ))
+                .child(pick_session(sessions, self.gateway, &self.gateways, cx, move |id, cx| {
+                    this.update(cx, |this, cx| {
+                        this.gateway = id;
+                        this.error = None;
+                        cx.notify();
+                    })
+                }))
+            }
+            Way::Proxy => form
+                .child(h_flex().gap_1().children(ProxyKind::ALL.map(|kind| {
+                    Button::new(kind.label()).small().label(kind.label()).selected(self.proxy == kind).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            // 기본 포트를 그대로 두었을 때만 새 방식의 기본 포트로 바꿉니다.
+                            if this.proxy_port.read(cx).value().as_ref() == proxy_port(this.proxy).to_string() {
+                                let port = proxy_port(kind).to_string();
+                                this.proxy_port.update(cx, |input, cx| input.set_value(port, window, cx));
+                            }
+                            this.proxy = kind;
+                            cx.notify();
+                        }),
+                    )
+                })))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_start()
+                        .child(field("프록시 주소", &self.proxy_host))
+                        .child(div().w_24().child(field("포트", &self.proxy_port))),
+                )
+                .child(field("프록시 사용자 이름", &self.proxy_user))
+                .child(label("프록시의 비밀번호는 접속할 때 묻습니다. 암호화하지 않은 채로 프록시에 보냅니다.")),
+        }
+    }
+
     fn advanced(&self, cx: &mut Context<Self>) -> Div {
         let rows: Vec<_> = FIELDS
             .iter()
@@ -364,19 +504,25 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let advanced = self.advanced && self.has_advanced();
-        let page = |name: &'static str, label: &'static str, on: bool| {
-            Button::new(name).small().ghost().selected(advanced == on).label(label).on_click(cx.listener(
+        let network = self.protocol.default_port().is_some();
+        let page = match self.page {
+            Page::Advanced if !self.has_advanced() => Page::Basic,
+            Page::Route if !network => Page::Basic,
+            page => page,
+        };
+        let tab = |name: &'static str, label: &'static str, to: Page| {
+            Button::new(name).small().ghost().selected(page == to).label(label).on_click(cx.listener(
                 move |this: &mut Self, _, _, cx| {
-                    this.advanced = on;
+                    this.page = to;
                     cx.notify();
                 },
             ))
         };
         let pages = h_flex()
             .gap_1()
-            .child(page("basic", "기본 설정", false))
-            .when(self.has_advanced(), |tabs| tabs.child(page("advanced", "고급 설정", true)));
+            .child(tab("basic", "기본 설정", Page::Basic))
+            .when(network, |tabs| tabs.child(tab("route", "연결 경로", Page::Route)))
+            .when(self.has_advanced(), |tabs| tabs.child(tab("advanced", "고급 설정", Page::Advanced)));
         v_flex()
             .gap_4()
             .child(h_flex().gap_1().children(Protocol::ALL.map(|p| {
@@ -406,7 +552,11 @@ impl Render for Editor {
                     .min_h(px(290.))
                     .max_h(px(420.))
                     .overflow_y_scroll()
-                    .child(if advanced { self.advanced(cx) } else { self.basic(cx) }),
+                    .child(match page {
+                        Page::Basic => self.basic(cx),
+                        Page::Route => self.route(cx),
+                        Page::Advanced => self.advanced(cx),
+                    }),
             )
             .child(
                 h_flex()

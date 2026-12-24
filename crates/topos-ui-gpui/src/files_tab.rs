@@ -12,18 +12,19 @@ use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use topos_core::profile::{Protocol, Target};
+use topos_protocols::route::Route;
 use topos_protocols::sftp::Sftp;
-use topos_protocols::ssh::{Client, Login};
+use topos_protocols::ssh::Client;
 
-use crate::live::Link;
+use crate::live::{self, Link, Place, Server};
 use crate::pane::{Fs, Pane, PaneEvent, spawn};
 use crate::store::{Store, store};
 use crate::transfer::{self, Finished, Work};
-use crate::{dialogs, live, theme, workspace};
+use crate::{dialogs, theme, workspace};
 
 pub struct FilesTab {
     server: String,
-    login: Login,
+    access: Server,
     link: Link,
     local: Entity<Pane>,
     remote: Entity<Pane>,
@@ -33,27 +34,30 @@ pub struct FilesTab {
     _subs: Vec<Subscription>,
 }
 
-/// SSH 주소의 전송 탭을 엽니다. 같은 주소의 세션이 열려 있으면 비밀번호를 다시 묻지 않습니다.
-pub fn open(target: Target, window: &mut Window, cx: &mut App) {
-    live::with_ssh_login(target, window, cx, |server, login, cx| {
+/// SSH 서버의 전송 탭을 엽니다. 같은 계정의 세션이 열려 있으면 비밀번호를 다시 묻지 않습니다.
+pub fn open(place: Place, window: &mut Window, cx: &mut App) {
+    live::with_ssh_login(place, window, cx, |server, cx| {
         workspace::with_workspace(cx, |workspace, window, cx| {
-            let tab = cx.new(|cx| FilesTab::new(server, login, window, cx));
+            let tab = cx.new(|cx| FilesTab::new(server, window, cx));
             workspace.add_view(tab, window, cx);
         });
     });
 }
 
-/// 화면만 보내는 VNC에서 파일을 보낼 때 씁니다. 같은 주소로 저장한 SSH 세션이 있으면 그 설정을 씁니다.
-pub fn open_for_host(host: &str, window: &mut Window, cx: &mut App) {
-    let saved = store(cx).profiles.list().iter().map(|p| &p.target).find(|t| {
-        matches!(t, Target::Ssh { host: h, .. } if h.eq_ignore_ascii_case(host))
+/// 화면만 보내는 VNC에서 파일을 보낼 때 씁니다. 같은 길로 가는 같은 주소의 SSH 세션을 저장했으면 그 설정을 씁니다.
+pub fn open_for_host(host: &str, route: Route, window: &mut Window, cx: &mut App) {
+    let label = route.label();
+    let saved = store(cx).profiles.list().iter().find(|p| {
+        matches!(&p.target, Target::Ssh { host: h, .. } if h.eq_ignore_ascii_case(host))
+            && live::route(&p.via, cx).is_ok_and(|r| r.label() == label)
     });
     let new = || Target::Ssh { host: host.to_owned(), port: 22, user: String::new() };
-    open(saved.cloned().unwrap_or_else(new), window, cx);
+    let place = saved.map(|p| Place::Profile(p.id)).unwrap_or_else(|| Place::New(new(), route));
+    open(place, window, cx);
 }
 
 impl FilesTab {
-    fn new(server: String, login: Login, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(access: Server, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let local = cx.new(|cx| Pane::new(false, window, cx));
         let remote = cx.new(|cx| Pane::new(false, window, cx));
         local.update(cx, |pane, cx| pane.attach(Fs::Local, window, cx));
@@ -70,8 +74,8 @@ impl FilesTab {
             cx.subscribe_in(&remote, window, |this, _, e, window, cx| this.pane_event(true, e, window, cx)),
         ];
         let mut this = Self {
-            server,
-            login,
+            server: access.name.clone(),
+            access,
             link: Link::Connecting,
             local,
             remote,
@@ -86,9 +90,10 @@ impl FilesTab {
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.link = Link::Connecting;
         self.remote.update(cx, |pane, cx| pane.detach(cx));
-        let (login, trust, prompts) = (self.login.clone(), store(cx).trust.clone(), store(cx).prompts.clone());
+        let Server { login, route, .. } = self.access.clone();
+        let (trust, prompts) = (store(cx).trust.clone(), store(cx).prompts.clone());
         let opened = spawn(cx, async move {
-            let client = Client::connect(login, trust, prompts).await?;
+            let client = Client::connect(login, route, trust, prompts).await?;
             let sftp = Sftp::open(&client).await?;
             Ok((client, sftp))
         });
@@ -97,7 +102,6 @@ impl FilesTab {
                 Ok((client, sftp)) => {
                     let _ = this.update_in(cx, |this, window, cx| {
                         this.link = Link::Connected;
-                        this.login.secrets = client.secrets().clone();
                         this.remote.update(cx, |pane, cx| pane.attach(Fs::Remote(sftp), window, cx));
                         cx.notify();
                     });
