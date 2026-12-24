@@ -51,8 +51,8 @@ cargo build --release --locked
 | Telnet | 바이트 송수신, 명령 해석, NAWS 전송입니다. | 협상 처리가 제한적이며 line ending·local echo 설정이 없습니다. 평문 통신입니다. |
 | Serial | 비동기 송수신과 data bits·stop bits·parity·hardware flow control, 포트 목록입니다. | 실물 검증과 break·신호 제어가 필요합니다. |
 | 로컬 셸 | 실행 파일 탐지, 셸·인자 저장, PTY 입출력·resize입니다. | WSL 배포판을 고를 수 없습니다. |
-| RDP | TLS/CredSSP, 인증서 지문 확인, bitmap·RemoteFX, 기본 GFX, 화면·입력, Windows clipboard(글·파일)·오디오 채널입니다. | GFX의 압축 영역을 표시하지 않고 접속 중에 해상도를 바꿀 수 없습니다. 오디오와 파일 붙여넣기는 Windows 서버에서 확인하지 않았습니다. |
-| VNC | ZRLE·Tight·Raw 협상, CopyRect·커서·view-only, 접속 제한 시간·자동 재시도입니다. | JPEG를 버리며 OS clipboard·SetDesktopSize가 없습니다. 서버별 검증이 필요합니다. |
+| RDP | TLS/CredSSP, 인증서 지문 확인, bitmap·RemoteFX·GFX, 화면·입력, Windows clipboard(글·파일)·오디오 채널입니다. | GFX의 H.264를 쓰지 않으며 접속 중에 해상도를 바꿀 수 없습니다. 오디오와 파일 붙여넣기는 Windows 서버에서 확인하지 않았습니다. |
+| VNC | ZRLE·Tight(JPEG 포함)·Raw 협상, CopyRect·커서·view-only, 접속 제한 시간·자동 재시도입니다. | OS clipboard·SetDesktopSize가 없습니다. 서버별 검증이 필요합니다. |
 | 화면 | 저장 세션(폴더·태그·즐겨찾기·검색), 탭·분할·별도 창, 열린 세션 전체 보기, 동시 입력, 빠른 실행, 원격 파일 패널과 두 칸 전송 탭, 터널 관리, 서버 상태, MobaXterm 세션 가져오기, 테마·배경 이미지, 설정 검색, 닫기 확인입니다. | 배치는 저장하지 않습니다. 정한 내용과 다른 선택지는 [결정 사항](docs/decisions.md)에 있습니다. |
 
 확인 근거와 재현 결과는 [구조와 구현 현황](docs/architecture.md#확인된-문제)에 정리했습니다. 남은 기능은 [작업 목록](docs/development-plan.md#작업-목록)에서 확인하시면 됩니다.
@@ -63,7 +63,7 @@ MobaXterm의 공개 공통 기능과 Professional의 프로그램 기능을 대�
 
 | 마일스톤 | 버전 | 주요 내용 |
 |---|---|---|
-| M1 새 앱으로 교체 | 0.2 | SSH 개인키 로그인(완료), 설정 파일 보호(완료), 원격 화면 누락 수정, 새 앱 릴리즈 |
+| M1 새 앱으로 교체 | 0.2 | SSH 개인키 로그인(완료), 설정 파일 보호(완료), 원격 화면 누락 수정(완료), 새 앱 릴리즈 |
 | M2 서버 관리 | 0.3 | 비밀번호 보관, 경유 서버, 출력 검색·저장, 배치 복원 |
 | M3 일상 업무 대체 | 0.4 | RDP·VNC·Telnet·Serial 보완, 원격 파일 편집 |
 | M4 자동화 | 0.5 | 매크로, 단축키 설정, 명령줄로 세션 열기 |
@@ -95,7 +95,7 @@ cargo test --locked
 
 코드는 네 부분입니다. `crates/topos-ui-gpui`는 화면, `crates/topos-protocols`는 연결, `crates/topos-terminal`은 terminal 상태, `crates/topos-core`는 세션·저장·공통 타입·설정·로그입니다. 위 명령은 모두 시험합니다.
 
-2026-12-24 기준 결과는 **89 passed·0 failed·19 ignored**입니다. ignored는 [실서버·로컬 셸 시험](prototypes/README.md#제품-연결-코드-시험)이며 따로 실행합니다. 다른 검사 명령과 최근 결과, 직접 확인할 항목은 [검증](docs/development-plan.md#검증)에 있습니다.
+2026-12-24 기준 결과는 **89 passed·0 failed·20 ignored**입니다. ignored는 [실서버·로컬 셸 시험](prototypes/README.md#제품-연결-코드-시험)이며 따로 실행합니다. 다른 검사 명령과 최근 결과, 직접 확인할 항목은 [검증](docs/development-plan.md#검증)에 있습니다.
 
 ## 라이선스
 

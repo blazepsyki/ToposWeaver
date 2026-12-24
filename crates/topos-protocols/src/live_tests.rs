@@ -170,7 +170,7 @@ async fn ssh_wrong_password_is_rejected() {
     assert_eq!(c.ended.as_deref(), Some("사용자 이름이나 비밀번호가 맞지 않습니다."));
 }
 
-fn rdp(port: u16, w: u16, h: u16) -> Client {
+fn rdp(port: u16, w: u16, h: u16, graphics_pipeline: bool) -> Client {
     let events = super::rdp::connect_and_subscribe(
         env("TOPOS_TEST_HOST", "127.0.0.1"),
         port,
@@ -185,6 +185,7 @@ fn rdp(port: u16, w: u16, h: u16) -> Client {
         32,
         true,
         false,
+        graphics_pipeline,
         trust(),
     );
     Client::new(events, w.into(), h.into())
@@ -193,30 +194,44 @@ fn rdp(port: u16, w: u16, h: u16) -> Client {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "실제 RDP 서버가 필요합니다"]
 async fn rdp_draws_and_accepts_input() {
-    let mut c = rdp(port("TOPOS_TEST_RDP_PORT", "33890"), 1280, 720);
+    rdp_session("rdp-gfx", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 RDP 서버가 필요합니다"]
+async fn rdp_draws_without_the_graphics_pipeline() {
+    rdp_session("rdp", false).await;
+}
+
+async fn rdp_session(shot: &str, graphics_pipeline: bool) {
+    let mut c = rdp(port("TOPOS_TEST_RDP_PORT", "33890"), 1280, 720, graphics_pipeline);
     assert!(c.run_until(WAIT, |c| c.input.is_some()).await, "연결 실패: {:?}", c.ended);
     c.run_until(Duration::from_secs(4), |_| false).await;
-    c.shot("rdp-1");
+    c.shot(&format!("{shot}-1"));
     assert!(c.colors() > 4, "화면이 비어 있음: 색 {}개, 갱신 {}회, {:?}", c.colors(), c.frames, c.ended);
 
+    // 시험끼리 같은 세션을 이어받으므로 입력 창에 포커스를 줍니다.
+    c.click(400, 250);
+    c.run_until(Duration::from_secs(1), |_| false).await;
     let before = c.screen.2.clone();
-    c.click(640, 360);
     for code in [0x1E, 0x30, 0x2E] {
         c.key(code, false); // a b c
     }
     c.key(0x38, true); // 한/영
     c.key(0x1D, true); // 한자
     c.run_until(Duration::from_secs(2), |_| false).await;
-    c.shot("rdp-2");
+    c.shot(&format!("{shot}-2"));
     assert_eq!(c.ended, None);
-    assert!(c.screen.2 != before, "입력 후 화면이 바뀌지 않음");
+    // 깜빡이는 커서는 글자보다 작습니다.
+    let changed = c.screen.2.chunks_exact(4).zip(before.chunks_exact(4)).filter(|(a, b)| a != b).count();
+    assert!(changed > 200, "입력 후 화면이 바뀌지 않음: {changed}픽셀");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "실제 RDP 서버가 필요합니다"]
 async fn rdp_repeated_sessions() {
     for i in 0..5 {
-        let mut c = rdp(port("TOPOS_TEST_RDP_PORT", "33890"), 1024, 768);
+        let mut c = rdp(port("TOPOS_TEST_RDP_PORT", "33890"), 1024, 768, i % 2 == 0);
         assert!(c.run_until(WAIT, |c| c.frames > 0).await, "{i}번째 연결 실패: {:?}", c.ended);
     }
 }
@@ -313,7 +328,7 @@ async fn nla_login_and_wrong_password() {
         let host = env("TOPOS_TEST_HOST", "127.0.0.1");
         let port = port("TOPOS_TEST_NLA_PORT", "33990");
         let events = super::rdp::connect_and_subscribe(
-            host, port, user.clone(), password, 1280, 720, None, None, true, false, 32, true, false, trust(),
+            host, port, user.clone(), password, 1280, 720, None, None, true, false, 32, true, false, true, trust(),
         );
         Client::new(events, 1280, 720)
     };

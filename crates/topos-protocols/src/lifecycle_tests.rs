@@ -12,6 +12,7 @@ use tokio::time::timeout;
 use topos_core::connection::{ConnectRequest, ConnectionEvent, ConnectionInput, Secrets};
 #[cfg(windows)]
 use topos_core::local_shell::LocalShellOption;
+use topos_core::display::FrameUpdate;
 use topos_core::settings::SettingsData;
 
 use crate::{Hooks, connect};
@@ -68,8 +69,8 @@ async fn closed(tcp: &mut TcpStream, limit: Duration) -> bool {
     timeout(limit, read).await.is_ok()
 }
 
-/// 인증이 없는 1x1 화면의 VNC 서버로 응답합니다.
-async fn serve_vnc(tcp: &mut TcpStream) -> std::io::Result<()> {
+/// 인증이 없는 VNC 서버로 응답합니다. 화면의 가로와 세로는 255 이하입니다.
+async fn serve_vnc(tcp: &mut TcpStream, w: u8, h: u8) -> std::io::Result<()> {
     let mut buf = [0u8; 12];
     tcp.write_all(b"RFB 003.008\n").await?;
     tcp.read_exact(&mut buf).await?;
@@ -77,7 +78,7 @@ async fn serve_vnc(tcp: &mut TcpStream) -> std::io::Result<()> {
     tcp.read_exact(&mut buf[..1]).await?;
     tcp.write_all(&[0; 4]).await?;
     tcp.read_exact(&mut buf[..1]).await?;
-    tcp.write_all(&[0, 1, 0, 1, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0, 0, 0, 0, 1, b'x']).await
+    tcp.write_all(&[0, w, 0, h, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0, 0, 0, 0, 1, b'x']).await
 }
 
 #[tokio::test]
@@ -192,18 +193,70 @@ async fn vnc_reconnects_only_after_it_was_connected_and_stops_when_closed() {
         timeout(LONG, found).await.unwrap_or_else(|_| panic!("{what} 이벤트가 오지 않습니다."));
     };
     let (mut tcp, _) = listener.accept().await.unwrap();
-    serve_vnc(&mut tcp).await.unwrap();
+    serve_vnc(&mut tcp, 1, 1).await.unwrap();
     wait("Connected").await;
     drop(tcp);
     wait("Reconnecting").await;
     let (mut tcp, _) = timeout(LONG, listener.accept()).await.unwrap().unwrap();
-    serve_vnc(&mut tcp).await.unwrap();
+    serve_vnc(&mut tcp, 1, 1).await.unwrap();
     wait("Connected").await;
     drop(tcp);
     wait("Reconnecting").await;
     // 다시 연결하기를 기다리는 중에 닫으면 더 시도하지 않습니다.
     reading.abort();
     assert!(timeout(Duration::from_secs(4), listener.accept()).await.is_err(), "닫은 뒤에 다시 접속했습니다.");
+}
+
+/// 풀지 못하는 JPEG가 섞여도 연결이 이어지고 나머지 영역이 제자리에 제 색으로 그려져야 합니다.
+#[tokio::test(flavor = "multi_thread")]
+async fn vnc_draws_jpeg_rectangles() {
+    const COLOR: &[u8] = include_bytes!("../testdata/color.jpg"); // 왼쪽 빨강, 오른쪽 파랑
+    const GRAY: &[u8] = include_bytes!("../testdata/gray.jpg"); // 왼쪽 64, 오른쪽 192
+    let (listener, port) = listen().await;
+    let mut stream = connect(1, vnc(port), &SettingsData::default(), Hooks::default());
+    let server = tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        serve_vnc(&mut tcp, 32, 48).await.unwrap();
+        // 마지막 영역은 그림의 크기가 영역과 다릅니다.
+        let mut update = vec![0, 0, 0, 3];
+        for (y, h, jpeg) in [(0, 16, COLOR), (16, 16, GRAY), (32, 8, COLOR)] {
+            update.extend([0, 0, 0, y, 0, 32, 0, h, 0, 0, 0, 7, 0x90]);
+            update.extend([(jpeg.len() & 0x7f) as u8 | 0x80, (jpeg.len() >> 7) as u8]);
+            update.extend(jpeg);
+        }
+        tcp.write_all(&update).await.unwrap();
+        closed(&mut tcp, LONG).await
+    });
+    let mut screen = vec![0; 32 * 48 * 4];
+    let mut _input = None;
+    let drawn = async {
+        while screen[(24 * 32 + 24) * 4] == 0 {
+            match stream.next().await.expect("연결이 끝났습니다.") {
+                ConnectionEvent::Connected(tx) => _input = Some(tx),
+                ConnectionEvent::Frames(frames) => for frame in frames {
+                    match frame {
+                        FrameUpdate::Full { rgba, .. } => screen = rgba,
+                        FrameUpdate::Rect { x, y, width, rgba, .. } => {
+                            for (row, line) in rgba.chunks_exact(usize::from(width) * 4).enumerate() {
+                                let at = ((usize::from(y) + row) * 32 + usize::from(x)) * 4;
+                                screen[at..at + line.len()].copy_from_slice(line);
+                            }
+                        }
+                    }
+                },
+                ConnectionEvent::Data(_) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    timeout(LONG, drawn).await.expect("JPEG 영역이 그려지지 않습니다.");
+    for (x, y, color) in [(4, 4, [255, 0, 0]), (28, 12, [0, 0, 255]), (4, 20, [64; 3]), (28, 28, [192; 3]), (4, 34, [0; 3])] {
+        let at = (y * 32 + x) * 4;
+        let near = screen[at..at + 3].iter().zip(color).all(|(got, want)| got.abs_diff(want) <= 4);
+        assert!(near, "({x}, {y}) {:?} != {color:?}", &screen[at..at + 4]);
+    }
+    drop(stream);
+    assert!(server.await.unwrap());
 }
 
 #[cfg(windows)]

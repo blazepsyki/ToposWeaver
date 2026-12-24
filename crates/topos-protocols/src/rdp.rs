@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::time::{Duration, Instant};
@@ -15,7 +14,6 @@ use tokio::sync::mpsc::error::TryRecvError;
 use ironrdp::connector::{self, AudioPlaybackMode, BitmapConfig, ConnectionResult, Credentials};
 use ironrdp::connector::connection_activation::ConnectionActivationState;
 use ironrdp::graphics::image_processing::PixelFormat;
-use ironrdp::graphics::zgfx::Decompressor;
 use ironrdp::pdu::Action;
 use ironrdp::pdu::bitmap::{BitmapUpdateData, Compression};
 use ironrdp::pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
@@ -26,21 +24,18 @@ use ironrdp::pdu::rdp::capability_sets::{
 };
 use ironrdp::pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 use ironrdp::pdu::rdp::headers::{decode_io_channel, IoChannelPdu, ShareDataPdu};
+use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
 use ironrdp_egfx::pdu::{
-    CapabilitiesAdvertisePdu, CapabilitiesV10Flags, CapabilitiesV103Flags, CapabilitiesV104Flags,
-    CapabilitiesV107Flags, CapabilitiesV8Flags, CapabilitiesV81Flags, CapabilitySet, GfxPdu,
-    Codec1Type, FrameAcknowledgePdu, PixelFormat as GfxPixelFormat, QueueDepth,
+    CapabilitiesV10Flags, CapabilitiesV103Flags, CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitiesV8Flags,
+    CapabilitiesV81Flags, CapabilitySet,
 };
 use ironrdp::session::image::DecodedImage;
 use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 
 use ironrdp_cliprdr::backend::{ClipboardMessage, CliprdrBackendFactory};
 use ironrdp_cliprdr::{Cliprdr, CliprdrClient};
-use ironrdp_core::{
-    impl_as_any, Decode as _, Encode as IronEncode, EncodeResult, ReadCursor, WriteBuf, WriteCursor,
-};
-use ironrdp_dvc::ironrdp_pdu as dvc_pdu;
-use ironrdp_dvc::{DrdynvcClient, DvcClientProcessor, DvcEncode, DvcMessage, DvcProcessor};
+use ironrdp_core::{Decode as _, ReadCursor, WriteBuf};
+use ironrdp_dvc::DrdynvcClient;
 use ironrdp_input::{
     synchronize_event, Database, MouseButton as IrdpMouseButton, MousePosition, Operation, Scancode,
     WheelRotations,
@@ -74,6 +69,7 @@ pub fn connect_and_subscribe(
     color_depth: u32,
     font_smoothing: bool,
     desktop_composition: bool,
+    graphics_pipeline: bool,
     trust: Trust,
 ) -> futures::stream::BoxStream<'static, ConnectionEvent> {
     let (tx_to_rdp, rx_from_ui) = mpsc::unbounded_channel::<ConnectionInput>();
@@ -86,7 +82,7 @@ pub fn connect_and_subscribe(
         match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(runtime) => runtime.block_on(while_wanted(
                 tx_from_worker.clone(),
-                run_rdp_worker(host, port, username, password, width, height, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, trust),
+                run_rdp_worker(host, port, username, password, width, height, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, graphics_pipeline, trust),
             )),
             Err(e) => {
                 let _ = tx_from_worker.send(ConnectionEvent::Error(format!("RDP runtime failed: {}", e)));
@@ -153,10 +149,11 @@ async fn run_rdp_worker(
     color_depth: u32,
     font_smoothing: bool,
     desktop_composition: bool,
+    graphics_pipeline: bool,
     trust: Trust,
 ) {
     let tx_err = tx_from_worker.clone();
-    if let Err(err) = run_rdp_worker_inner(host, port, username, password, width, height, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, trust).await {
+    if let Err(err) = run_rdp_worker_inner(host, port, username, password, width, height, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, graphics_pipeline, trust).await {
         let _ = tx_err.send(ConnectionEvent::Error(err));
     }
 }
@@ -178,6 +175,7 @@ async fn run_rdp_worker_inner(
     color_depth: u32,
     font_smoothing: bool,
     desktop_composition: bool,
+    graphics_pipeline: bool,
     trust: Trust,
 ) -> Result<(), String> {
     let trace_enabled = topos_core::logging::rdp_trace_enabled();
@@ -198,14 +196,17 @@ async fn run_rdp_worker_inner(
         None
     };
 
-    let config = build_config(username, password, None, width, height, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition);
-    let (gfx_frame_tx, mut gfx_frame_rx) = mpsc::unbounded_channel::<Vec<topos_core::display::FrameUpdate>>();
-    let (connection_result, mut framed) = connect(config, host.clone(), port, gfx_frame_tx, cliprdr_factory, trust).await?;
+    let config = build_config(username, password, None, width, height, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, graphics_pipeline);
+    let (connection_result, mut framed) = connect(config, host.clone(), port, cliprdr_factory, trust).await?;
 
     let width = connection_result.desktop_size.width;
     let height = connection_result.desktop_size.height;
 
     let mut image = DecodedImage::new(PixelFormat::RgbA32, width, height);
+    // 화면에 마지막으로 알린 원격 화면의 크기입니다.
+    let mut desktop = (width, height);
+    let refresh_support = (connection_result.refresh_rect_support, connection_result.suppress_output_support);
+    let mut dropped_updates = 0;
     let activation_factory = connection_result.activation_factory;
     let mut active_stage = ActiveStageBuilder {
         static_channels: connection_result.static_channels,
@@ -275,6 +276,21 @@ async fn run_rdp_worker_inner(
             }
 
             _ = metrics_tick.tick() => {
+                // 풀지 못한 영역이 있었으면 화면 전체를 다시 받습니다.
+                let dropped = active_stage
+                    .get_dvc::<GraphicsPipelineClient>()
+                    .map_or(0, |channel| channel.processor().dropped_updates());
+                if dropped > dropped_updates {
+                    warn!("[RDP] 풀지 못한 화면 영역이 {}개 있어 화면 전체를 다시 요청합니다.", dropped - dropped_updates);
+                    dropped_updates = dropped;
+                    let frames = active_stage
+                        .request_full_redraw(desktop.0, desktop.1, refresh_support.0, refresh_support.1)
+                        .map_err(|e| format!("redraw request failed: {e}"))?;
+                    for frame in frames {
+                        framed.write_all(&frame).await.map_err(|e| format!("redraw request failed: {e}"))?;
+                    }
+                }
+
                 if trace_enabled {
                     let pdus_delta = processed_pdus.saturating_sub(prev_processed_pdus);
                     let gfx_delta = graphics_updates.saturating_sub(prev_graphics_updates);
@@ -488,6 +504,8 @@ async fn run_rdp_worker_inner(
                                 ui_frame_updates += frame_updates.len();
                                 ui_frame_bytes += frame_updates.iter().map(frame_update_byte_len).sum::<usize>();
                                 let _ = tx_from_worker.send(ConnectionEvent::Frames(frame_updates));
+                            } else {
+                                warn!("[RDP] unhandled PDU #{}: {:?} ({})", processed_pdus, action, e);
                             }
                         } else {
                             warn!("[RDP] unhandled PDU #{}: {:?} ({})", processed_pdus, action, e);
@@ -495,6 +513,19 @@ async fn run_rdp_worker_inner(
                         continue;
                     }
                 };
+
+                // GFX로 그리는 서버는 접속 중에도 화면 크기를 다시 정합니다.
+                if let Some(size) = active_stage.take_graphics_output_reset() {
+                    if size != desktop {
+                        desktop = size;
+                        pending_rect = None;
+                        let update = FrameUpdate::Full { width: size.0, height: size.1, rgba: image.data().to_vec() };
+                        ui_frame_batches += 1;
+                        ui_frame_updates += 1;
+                        ui_frame_bytes += frame_update_byte_len(&update);
+                        let _ = tx_from_worker.send(ConnectionEvent::Frames(vec![update]));
+                    }
+                }
 
                 for out in outputs {
                     match out {
@@ -552,6 +583,7 @@ async fn run_rdp_worker_inner(
                                         PixelFormat::RgbA32, desktop_size.width, desktop_size.height,
                                     );
                                     pending_rect = None;
+                                    desktop = (desktop_size.width, desktop_size.height);
                                     let update = FrameUpdate::Full {
                                         width: desktop_size.width,
                                         height: desktop_size.height,
@@ -583,19 +615,6 @@ async fn run_rdp_worker_inner(
                         _ => {}
                     }
                 }
-            }
-        }
-
-        // Forward GFX DVC frames (Phase 9-B-1) to the UI without blocking.
-        loop {
-            match gfx_frame_rx.try_recv() {
-                Ok(frames) => {
-                    ui_frame_batches += 1;
-                    ui_frame_updates += frames.len();
-                    ui_frame_bytes += frames.iter().map(frame_update_byte_len).sum::<usize>();
-                    let _ = tx_from_worker.send(ConnectionEvent::Frames(frames));
-                }
-                Err(_) => break,
             }
         }
     }
@@ -1135,174 +1154,36 @@ fn frame_update_byte_len(update: &FrameUpdate) -> usize {
 type TlsStream = ironrdp_tls::TlsStream<tokio::net::TcpStream>;
 type UpgradedFramed = Framed<MovableTokioStream<TlsStream>>;
 
-// ── Phase 9-B-1: GFX DVC processor ──────────────────────────────────────────
+// ── GFX(그래픽 파이프라인) ──────────────────────────────────────────────
 
-/// Newtype wrapper so GfxPdu can be sent as a DvcMessage.
-struct GfxClientMsg(GfxPdu);
+/// 서버에 알릴 GFX 기능입니다. 압축을 풀고 화면을 합치는 일은 [`GraphicsPipelineClient`]가 하며,
+/// 결과는 `ActiveStage`가 원격 화면에 반영합니다.
+///
+/// H.264 해독기가 없으므로 모든 버전에서 AVC를 쓰지 않겠다고 알립니다. AVC를 끌 수 없는 10.1은 넣지 않습니다.
+struct GfxCapabilities;
 
-impl IronEncode for GfxClientMsg {
-    fn encode(&self, dst: &mut WriteCursor<'_>) -> EncodeResult<()> {
-        self.0.encode(dst)
-    }
-    fn name(&self) -> &'static str { self.0.name() }
-    fn size(&self) -> usize { self.0.size() }
-}
-impl DvcEncode for GfxClientMsg {}
-
-/// Per-surface state tracked by GfxProcessor.
-struct GfxSurface {
-    output_origin_x: u32,
-    output_origin_y: u32,
-}
-
-/// Minimal EGFX DVC processor: ZGFX decompress + ServerPdu dispatch.
-/// Supports Uncompressed codec and FrameAcknowledge. Other codecs log a warning.
-pub struct GfxProcessor {
-    decompressor: Decompressor,
-    surfaces: BTreeMap<u16, GfxSurface>,
-    frame_tx: mpsc::UnboundedSender<Vec<topos_core::display::FrameUpdate>>,
-    frames_decoded: u32,
-}
-
-impl GfxProcessor {
-    fn new(frame_tx: mpsc::UnboundedSender<Vec<topos_core::display::FrameUpdate>>) -> Self {
-        Self {
-            decompressor: Decompressor::new(),
-            surfaces: BTreeMap::new(),
-            frame_tx,
-            frames_decoded: 0,
-        }
-    }
-}
-
-impl_as_any!(GfxProcessor);
-
-impl DvcProcessor for GfxProcessor {
-    fn channel_name(&self) -> &str {
-        "Microsoft::Windows::RDS::Graphics"
-    }
-
-    fn start(&mut self, _channel_id: u32) -> dvc_pdu::PduResult<Vec<DvcMessage>> {
-        info!("[GFX] channel opened, advertising capabilities V8..V10_7");
-        let caps = GfxPdu::CapabilitiesAdvertise(CapabilitiesAdvertisePdu::from_typed(&[
-            CapabilitySet::V8    { flags: CapabilitiesV8Flags::empty() },
-            CapabilitySet::V8_1  { flags: CapabilitiesV81Flags::empty() },
-            CapabilitySet::V10   { flags: CapabilitiesV10Flags::AVC_DISABLED },
-            CapabilitySet::V10_1,
-            CapabilitySet::V10_2 { flags: CapabilitiesV10Flags::AVC_DISABLED },
-            CapabilitySet::V10_3 { flags: CapabilitiesV103Flags::AVC_DISABLED },
-            CapabilitySet::V10_4 { flags: CapabilitiesV104Flags::AVC_DISABLED },
-            CapabilitySet::V10_5 { flags: CapabilitiesV104Flags::AVC_DISABLED },
-            CapabilitySet::V10_6 { flags: CapabilitiesV104Flags::AVC_DISABLED },
+impl GraphicsPipelineHandler for GfxCapabilities {
+    fn capabilities(&self) -> Vec<CapabilitySet> {
+        vec![
             CapabilitySet::V10_7 { flags: CapabilitiesV107Flags::AVC_DISABLED },
-        ]));
-        Ok(vec![Box::new(GfxClientMsg(caps))])
+            CapabilitySet::V10_6 { flags: CapabilitiesV104Flags::AVC_DISABLED },
+            CapabilitySet::V10_5 { flags: CapabilitiesV104Flags::AVC_DISABLED },
+            CapabilitySet::V10_4 { flags: CapabilitiesV104Flags::AVC_DISABLED },
+            CapabilitySet::V10_3 { flags: CapabilitiesV103Flags::AVC_DISABLED },
+            CapabilitySet::V10_2 { flags: CapabilitiesV10Flags::AVC_DISABLED },
+            CapabilitySet::V10 { flags: CapabilitiesV10Flags::AVC_DISABLED },
+            CapabilitySet::V8_1 { flags: CapabilitiesV81Flags::empty() },
+            CapabilitySet::V8 { flags: CapabilitiesV8Flags::empty() },
+        ]
     }
 
-    fn process(&mut self, _channel_id: u32, payload: &[u8]) -> dvc_pdu::PduResult<Vec<DvcMessage>> {
-        let mut decompressed = Vec::new();
-        if let Err(e) = self.decompressor.decompress(payload, &mut decompressed) {
-            warn!("[GFX] ZGFX decompress error: {:?}", e);
-            return Ok(vec![]);
-        }
-
-        let pdu = match ironrdp_core::decode::<GfxPdu>(&decompressed) {
-            Ok(p) => p,
-            Err(e) => {
-                warn!("[GFX] ServerPdu decode error: {:?}", e);
-                return Ok(vec![]);
-            }
-        };
-
-        let mut responses: Vec<DvcMessage> = Vec::new();
-
-        match pdu {
-            GfxPdu::CapabilitiesConfirm(confirm) => {
-                info!("[GFX] capabilities confirmed: {:?}", confirm);
-            }
-            GfxPdu::CreateSurface(create) => {
-                self.surfaces.insert(create.surface_id, GfxSurface {
-                    output_origin_x: 0,
-                    output_origin_y: 0,
-                });
-            }
-            GfxPdu::DeleteSurface(del) => {
-                self.surfaces.remove(&del.surface_id);
-            }
-            GfxPdu::MapSurfaceToOutput(map) => {
-                if let Some(s) = self.surfaces.get_mut(&map.surface_id) {
-                    s.output_origin_x = map.output_origin_x;
-                    s.output_origin_y = map.output_origin_y;
-                }
-            }
-            GfxPdu::ResetGraphics(reset) => {
-                self.surfaces.clear();
-                info!("[GFX] ResetGraphics: {}x{}", reset.width, reset.height);
-            }
-            GfxPdu::StartFrame(_) => {}
-            GfxPdu::EndFrame(end) => {
-                self.frames_decoded += 1;
-                let ack = GfxPdu::FrameAcknowledge(FrameAcknowledgePdu {
-                    queue_depth: QueueDepth::Unavailable,
-                    frame_id: end.frame_id,
-                    total_frames_decoded: self.frames_decoded,
-                });
-                responses.push(Box::new(GfxClientMsg(ack)));
-            }
-            GfxPdu::WireToSurface1(w2s) => {
-                match w2s.codec_id {
-                    Codec1Type::Uncompressed => {
-                        let surface = match self.surfaces.get(&w2s.surface_id) {
-                            Some(s) => s,
-                            None => return Ok(responses),
-                        };
-                        let rect = &w2s.destination_rectangle;
-                        let rect_w = rect.width();
-                        let rect_h = rect.height();
-                        let rgba = gfx_pixels_to_rgba(
-                            &w2s.bitmap_data,
-                            w2s.pixel_format,
-                            rect_w as usize,
-                            rect_h as usize,
-                        );
-                        let x = (surface.output_origin_x as u16).saturating_add(rect.left);
-                        let y = (surface.output_origin_y as u16).saturating_add(rect.top);
-                        let _ = self.frame_tx.send(vec![
-                            topos_core::display::FrameUpdate::Rect { x, y, width: rect_w, height: rect_h, rgba },
-                        ]);
-                    }
-                    other => {
-                        warn!("[GFX] WireToSurface1: unsupported codec {:?} - Phase 9-B-2/C", other);
-                    }
-                }
-            }
-            GfxPdu::WireToSurface2(w2s2) => {
-                warn!("[GFX] WireToSurface2: unsupported codec {:?} - Phase 9-B-2/C", w2s2.codec_id);
-            }
-            _ => {}
-        }
-
-        Ok(responses)
-    }
-
-    fn close(&mut self, _channel_id: u32) {
-        info!("[GFX] channel closed");
+    fn on_capabilities_confirmed(&mut self, caps: &CapabilitySet) {
+        info!("[RDP] GFX 사용: {caps:?}");
     }
 }
 
-impl DvcClientProcessor for GfxProcessor {}
-
-/// Convert GFX XRGB/ARGB (BGRX/BGRA in memory) pixel data to RGBA.
-fn gfx_pixels_to_rgba(src: &[u8], fmt: GfxPixelFormat, width: usize, height: usize) -> Vec<u8> {
-    let pixel_count = width * height;
-    let mut dst = Vec::with_capacity(pixel_count * 4);
-    for chunk in src.chunks_exact(4).take(pixel_count) {
-        dst.push(chunk[2]); // R
-        dst.push(chunk[1]); // G
-        dst.push(chunk[0]); // B
-        dst.push(match fmt { GfxPixelFormat::ARgb => chunk[3], _ => 255 }); // A
-    }
-    dst
+fn graphics_pipeline_client() -> GraphicsPipelineClient {
+    GraphicsPipelineClient::new(Box::new(GfxCapabilities), None)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1311,11 +1192,10 @@ async fn connect(
     config: connector::Config,
     server_name: String,
     port: u16,
-    gfx_frame_tx: mpsc::UnboundedSender<Vec<topos_core::display::FrameUpdate>>,
     cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
     trust: Trust,
 ) -> Result<(ConnectionResult, UpgradedFramed), String> {
-    let started = within(CONNECT_LIMIT, begin(config, &server_name, port, gfx_frame_tx, cliprdr_factory)).await?;
+    let started = within(CONNECT_LIMIT, begin(config, &server_name, port, cliprdr_factory)).await?;
     let (mut connector, should_upgrade, tls_stream, tls_cert) = started;
 
     // 비밀번호를 보내기 전에 서버를 확인합니다. 사용자의 대답을 기다리므로 시간을 제한하지 않습니다.
@@ -1358,7 +1238,6 @@ async fn begin(
     config: connector::Config,
     server_name: &str,
     port: u16,
-    gfx_frame_tx: mpsc::UnboundedSender<Vec<topos_core::display::FrameUpdate>>,
     cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
 ) -> Result<(connector::ClientConnector, ironrdp_tokio::ShouldUpgrade, TlsStream, x509_cert::Certificate), String> {
     let tcp_stream = tokio::net::TcpStream::connect((server_name, port))
@@ -1369,11 +1248,13 @@ async fn begin(
         .local_addr()
         .map_err(|e| format!("local_addr failed: {}", e))?;
 
+    let mut dynamic_channels = DrdynvcClient::new();
+    if config.support_dyn_vc_gfx_protocol {
+        dynamic_channels = dynamic_channels.with_dynamic_channel(graphics_pipeline_client());
+    }
     let mut connector = connector::ClientConnector::new(config, client_addr)
         .with_static_channel(Rdpsnd::new(Box::new(RdpsndBackend::new())))
-        .with_static_channel(
-            DrdynvcClient::new().with_dynamic_channel(GfxProcessor::new(gfx_frame_tx))
-        );
+        .with_static_channel(dynamic_channels);
 
     if let Some(factory) = cliprdr_factory {
         connector = connector.with_static_channel(Cliprdr::new(factory.build_cliprdr_backend()));
@@ -1417,7 +1298,7 @@ fn pc_keyboard() -> (KeyboardType, u32, u32) {
 
 // `enable_audio_playback` is deprecated but still has to be initialized.
 #[allow(deprecated)]
-fn build_config(username: String, password: String, domain: Option<String>, width: u16, height: u16, enable_credssp: bool, enable_audio: bool, color_depth: u32, font_smoothing: bool, desktop_composition: bool) -> connector::Config {
+fn build_config(username: String, password: String, domain: Option<String>, width: u16, height: u16, enable_credssp: bool, enable_audio: bool, color_depth: u32, font_smoothing: bool, desktop_composition: bool, graphics_pipeline: bool) -> connector::Config {
     let mut perf_flags = PerformanceFlags::empty();
     if font_smoothing {
         perf_flags |= PerformanceFlags::ENABLE_FONT_SMOOTHING;
@@ -1517,49 +1398,28 @@ fn build_config(username: String, password: String, domain: Option<String>, widt
         dynamic_time_zone: None,
         compression_type: None,
         multitransport_flags: None,
-        // GfxProcessor handles only uncompressed surfaces, so do not invite servers to use EGFX.
-        support_dyn_vc_gfx_protocol: false,
+        support_dyn_vc_gfx_protocol: graphics_pipeline,
         rdp_version: RdpVersion::V5_PLUS,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use ironrdp_dvc::DvcProcessor as _;
+    use ironrdp_egfx::pdu::GfxPdu;
+
     use super::*;
 
+    /// H.264를 쓰는 버전이 하나라도 남으면 서버가 앱이 풀 수 없는 화면을 보냅니다.
     #[test]
-    fn gfx_capability_advertisement_preserves_wire_versions() {
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let mut processor = GfxProcessor::new(tx);
-        let messages = processor.start(1).unwrap();
+    fn gfx_is_offered_without_h264() {
+        let messages = graphics_pipeline_client().start(1).unwrap();
         assert_eq!(messages.len(), 1);
-
         let encoded = ironrdp_core::encode_vec(messages[0].as_ref()).unwrap();
-        assert_eq!(&encoded[..4], &[0x12, 0x00, 0x00, 0x00]);
-        let GfxPdu::CapabilitiesAdvertise(caps) = ironrdp_core::decode(&encoded).unwrap() else {
-            panic!("expected capabilities advertisement");
+        let GfxPdu::CapabilitiesAdvertise(offered) = ironrdp_core::decode(&encoded).unwrap() else {
+            panic!("GFX 기능 알림이 아닙니다.");
         };
-        assert_eq!(caps.0.len(), 10);
-        assert_eq!(caps.0[0].parsed().unwrap(), Some(CapabilitySet::V8 {
-            flags: CapabilitiesV8Flags::empty(),
-        }));
-        assert_eq!(caps.0[9].parsed().unwrap(), Some(CapabilitySet::V10_7 {
-            flags: CapabilitiesV107Flags::AVC_DISABLED,
-        }));
-    }
-
-    #[test]
-    fn gfx_frame_acknowledgement_matches_wire_fixture() {
-        let message = GfxClientMsg(GfxPdu::FrameAcknowledge(FrameAcknowledgePdu {
-            queue_depth: QueueDepth::Unavailable,
-            frame_id: 0x12345678,
-            total_frames_decoded: 2,
-        }));
-        let encoded = ironrdp_core::encode_vec(&message).unwrap();
-        assert_eq!(encoded, [
-            0x0d, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x78, 0x56, 0x34, 0x12,
-            0x02, 0x00, 0x00, 0x00,
-        ]);
+        let offered: Vec<_> = offered.0.iter().map(|set| set.parsed().unwrap().unwrap()).collect();
+        assert_eq!(offered, GfxCapabilities.capabilities());
     }
 }

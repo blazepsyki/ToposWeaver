@@ -51,6 +51,7 @@ pub const FIELDS: &[Field] = &[
     field(Protocol::Rdp, Kind::Toggle(Toggle::RdpEnableAudio), "소리 재생", "서버의 소리를 이 PC에서 재생합니다."),
     field(Protocol::Rdp, Kind::Toggle(Toggle::RdpFontSmoothing), "글꼴 다듬기", ""),
     field(Protocol::Rdp, Kind::Toggle(Toggle::RdpDesktopComposition), "창 효과", ""),
+    field(Protocol::Rdp, Kind::Toggle(Toggle::RdpGraphicsPipeline), "그래픽 파이프라인(GFX) 사용", "최신 압축 방식으로 화면을 받습니다. 화면이 깨지거나 비어 보이면 끄십시오."),
     field(Protocol::Vnc, Kind::Toggle(Toggle::VncViewOnly), "보기만 하기", "키와 마우스를 보내지 않습니다."),
     field(Protocol::Vnc, Kind::Toggle(Toggle::VncSharedSession), "다른 접속과 함께 쓰기", "끄면 서버가 기존 접속을 끊을 수 있습니다."),
     field(Protocol::Vnc, Kind::Toggle(Toggle::VncRemoteCursor), "마우스 커서를 PC에서 그리기", ""),

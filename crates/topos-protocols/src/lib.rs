@@ -86,6 +86,7 @@ pub fn connect(
                 settings.rdp_color_depth.parse().unwrap_or(32),
                 settings.rdp_font_smoothing,
                 settings.rdp_desktop_composition,
+                settings.rdp_graphics_pipeline,
                 hooks.trust,
             )
         }

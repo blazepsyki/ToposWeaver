@@ -126,7 +126,7 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 | [Serial](../crates/topos-protocols/src/serial.rs) | 비동기 read/write split, data bits·stop bits·parity·hardware flow control, 포트 목록입니다. | 실물 검증, break·신호 제어가 남아 있습니다. |
 | 로컬 PTY | 탐지한 CMD·PowerShell·Bash 실행, 읽기·쓰기 스레드, 입력·resize, 종료 감지입니다. | WSL 배포판 선택과 자체 Unix runtime이 없습니다. |
 | [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 인증서 지문 확인·공개키 추출 → connect_finalize → ActiveStage입니다. | domain 입력과 접속 중 크기 변경이 없습니다. |
-| [VNC](../crates/topos-protocols/src/vnc.rs) | 접속 제한 시간, 인증, ZRLE·Tight·Raw·DesktopSizePseudo, 선택적 CopyRect·CursorPseudo, view-only·shared·재시도입니다. | JPEG·OS clipboard·SetDesktopSize와 서버별 검증이 남아 있습니다. |
+| [VNC](../crates/topos-protocols/src/vnc.rs) | 접속 제한 시간, 인증, ZRLE·Tight(JPEG 포함)·Raw·DesktopSizePseudo, 선택적 CopyRect·CursorPseudo, view-only·shared·재시도입니다. | OS clipboard·SetDesktopSize와 서버별 검증이 남아 있습니다. |
 
 ### SSH 로그인
 
@@ -145,7 +145,8 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 
 - 세션에 저장한 해상도를 쓰고, 정하지 않았으면 패널 크기에 맞춥니다.
 - FastPath·slow-path bitmap fallback, RDP6 32bpp·RLE 16/24bpp·비압축 pixel 변환과 RemoteFX 경로가 있습니다. NSCodec은 현재 협상하지 않습니다.
-- GFX PDU는 ironrdp-egfx에서 가져옵니다. Drdynvc의 `GfxProcessor`에 ZGFX 처리·surface 생성/삭제/매핑·frame acknowledge와 Uncompressed WireToSurface1 경로가 있습니다. 다른 codec과 일부 명령은 처리하지 않습니다.
+- GFX는 `ironrdp-egfx`의 `GraphicsPipelineClient`가 처리하고 `ActiveStage`가 결과를 원격 화면에 합칩니다. ClearCodec·Planar·RemoteFX·RemoteFX Progressive·Alpha·비압축 영역과 surface 명령을 처리합니다. H.264 해독기가 없으므로 AVC를 쓰지 않겠다고 알립니다. 설정에서 끄면 서버에 GFX를 쓰지 않는다고 알리고 채널도 등록하지 않습니다.
+- GFX에서 풀지 못한 영역이 생기면 최대 2초 뒤에 화면 전체를 다시 요청합니다. 서버가 화면 크기를 다시 정하면 새 크기의 화면을 바로 넘깁니다.
 - NLA 옵션을 `enable_credssp`에 전달합니다. domain과 Kerberos config는 `None`이며 TLS 신뢰는 별개입니다.
 - Windows `WinClipboard`와 `CliprdrClient`가 연결됩니다. **기존 기록:** Windows 텍스트 양방향 복사·붙여넣기를 확인했습니다. 파일 복사는 양방향으로 켰습니다. xrdp가 파일 목록을 받는 것까지 확인했으며, 시험한 Ubuntu의 xrdp가 파일 내용 읽기를 지원하지 않아 실제 붙여넣기는 확인하지 못했습니다. Linux/macOS backend는 구현 대상입니다.
 - rdpsnd와 native audio backend 코드가 있으나 실제 재생 테스트 완료 기록은 없습니다.
@@ -177,7 +178,7 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 
 | 상태 | 설정 |
 |---|---|
-| 연결에 반영됩니다. | SSH 개인키 파일·agent 사용·agent 전달·keepalive·terminal type, Serial data/stop bits·parity·flow control, RDP NLA·audio·color depth·font smoothing·composition, VNC cursor·CopyRect·shared·view-only·접속 제한 시간·튜닝값입니다. |
+| 연결에 반영됩니다. | SSH 개인키 파일·agent 사용·agent 전달·keepalive·terminal type, Serial data/stop bits·parity·flow control, RDP NLA·audio·color depth·font smoothing·composition·GFX, VNC cursor·CopyRect·shared·view-only·접속 제한 시간·튜닝값입니다. |
 | VNC에만 반영됩니다. | 전역 AutoReconnect입니다. |
 
 ## 확인된 문제
@@ -189,8 +190,6 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 | ID | 확인한 사실 | 영향 | 작업 |
 |---|---|---|---|
 | RDP-01 | `encode_resize` 호출은 있으나 DisplayControlClient를 등록하지 않아 요청이 만들어지지 않습니다. | 접속 중에 창 크기를 바꿔도 원격 해상도가 그대로입니다. | K15 |
-| RDP-02 | GFX에서 비압축 영역만 처리하고 다른 codec은 로그만 남기고 버립니다. | GFX를 쓰는 서버에서 화면 일부가 빠질 수 있습니다. | K06 |
-| VNC-01 | Tight 협상 뒤 받은 JPEG 영역을 버립니다. | 서버가 JPEG를 보내면 그 영역이 갱신되지 않습니다. | K06 |
 | PERF-01 | RDP·VNC 작업이 화면 갱신을 넘기는 채널에는 크기 제한이 없습니다. Telnet·Serial·로컬 셸은 16개, 화면으로 넘기는 채널은 64개로 제한합니다. 설정은 바꿀 때마다 바로 씁니다. | 화면보다 빠르게 쏟아지는 갱신에서 메모리가 늘 수 있습니다. 측정하지 않았습니다. | K17 |
 
 위 항목은 소스에서 확인했습니다.
@@ -211,6 +210,8 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 | TELNET-01 | 출력의 줄바꿈과 255 바이트가 사라지고, 협상 메시지가 나뉘어 오면 panic하던 문제입니다. 해석기를 직접 만들었습니다. |
 | CFG-02 | 읽지 못한 설정 파일을 다음 저장 때 기본값으로 덮어쓰던 문제입니다. 손상된 파일은 다른 이름으로 남기고, 열지 못한 파일에는 저장하지 않습니다. |
 | CFG-03 | 진단 로그가 실행한 위치마다 흩어지던 문제입니다. 자료 폴더에 모읍니다. |
+| RDP-02 | GFX에서 비압축 영역만 그리던 문제입니다. 압축 해제와 화면 합치기를 `ironrdp-egfx`의 `GraphicsPipelineClient`에 맡깁니다. H.264는 쓰지 않는다고 서버에 알립니다. |
+| VNC-01 | Tight 인코딩의 JPEG 영역을 버리던 문제입니다. RGBA로 풀어 다른 영역처럼 그립니다. |
 | VNC-02 | 첫 화면이 조각조각 천천히 나타나던 문제입니다. [측정값](development-log.md#2026-12-24-vnc-화면-속도-수정)이 있습니다. |
 
 ### terminal 재현 결과
@@ -284,8 +285,9 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | vnc-rs | 0.6.1 | MIT OR Apache-2.0 |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 |
 | x509-cert | 0.3.2 | Apache-2.0 OR MIT |
+| zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib |
 
-역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 이동된 GFX PDU 타입을 사용하기 위해 추가했으며 OpenH264 feature는 켜지 않았습니다. picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 변경 내용은 [업그레이드 기록](development-log.md#의존성-업그레이드-기록)에 있습니다.
+역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 GFX 화면 처리에, zune-jpeg는 VNC의 JPEG 해독에 씁니다. ironrdp-egfx의 OpenH264 feature는 켜지 않았습니다. picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 변경 내용은 [업그레이드 기록](development-log.md#의존성-업그레이드-기록)에 있습니다.
 
 ### MPL-2.0과 간접 의존성
 

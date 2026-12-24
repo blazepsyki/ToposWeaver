@@ -10,6 +10,10 @@ use vnc::{
     ClientKeyEvent, ClientMouseEvent, PixelFormat, VncClient, VncConnector, VncEncoding,
     VncError, VncEvent, X11Event,
 };
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::bytestream::ZCursor;
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+use zune_jpeg::zune_core::options::DecoderOptions;
 
 use crate::task::{while_wanted, within};
 
@@ -494,14 +498,7 @@ async fn run_vnc_worker_inner(
                 metrics_events += std::mem::take(&mut events_this_tick);
                 time_this_tick = Duration::ZERO;
 
-                if jpeg_event_count > 0 {
-                    metrics_jpeg_events += jpeg_event_count;
-                    warn!(
-                        "[VNC] received {} JPEG event(s) in one refresh tick (decoder path not enabled yet)",
-                        jpeg_event_count
-                    );
-                }
-
+                metrics_jpeg_events += jpeg_event_count;
                 if event_budget_hit {
                     metrics_budget_hit_batches += 1;
                 }
@@ -656,6 +653,33 @@ struct VncEventEffect {
     cursor_dirty: bool,
 }
 
+/// 받은 영역을 원격 화면에 그리고 화면에 넘길 갱신을 만듭니다. `rgba`의 크기는 영역과 같아야 합니다.
+fn draw_rect(framebuffer: &mut VncFramebuffer, rect: vnc::Rect, rgba: Vec<u8>) -> VncEventEffect {
+    let vnc::Rect { x, y, width, height } = rect;
+    write_raw_rect_to_framebuffer(framebuffer, x, y, width, height, &rgba);
+    let full = VNC_CONSERVATIVE_FULL_UPLOAD.then(|| framebuffer.as_full_update());
+    let updates = match full {
+        Some(full) => full.into_iter().collect(),
+        None => vec![FrameUpdate::Rect { x, y, width, height, rgba }],
+    };
+    VncEventEffect { updates, request_sync_refresh: false, cursor_dirty: true }
+}
+
+/// Tight 인코딩의 JPEG 영역을 RGBA로 풉니다. 그림의 크기가 영역과 다르면 오류입니다.
+fn decode_jpeg(width: u16, height: u16, data: &[u8]) -> Result<Vec<u8>, String> {
+    let (width, height) = (usize::from(width), usize::from(height));
+    let options = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGBA)
+        .set_max_width(width)
+        .set_max_height(height);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(data), options);
+    let rgba = decoder.decode().map_err(|e| e.to_string())?;
+    if decoder.dimensions() != Some((width, height)) || rgba.len() != width * height * 4 {
+        return Err(format!("그림 크기가 다릅니다: {:?}", decoder.dimensions()));
+    }
+    Ok(rgba)
+}
+
 async fn handle_vnc_event(
     framebuffer: &mut VncFramebuffer,
     cursor: &mut VncCursorState,
@@ -697,28 +721,7 @@ async fn handle_vnc_event(
                 data[..expected].to_vec()
             };
 
-            write_raw_rect_to_framebuffer(framebuffer, rect.x, rect.y, rect.width, rect.height, &rgba);
-
-            let updates = if VNC_CONSERVATIVE_FULL_UPLOAD {
-                framebuffer
-                    .as_full_update()
-                    .map(|f| vec![f])
-                    .unwrap_or_else(Vec::new)
-            } else {
-                vec![FrameUpdate::Rect {
-                    x: rect.x,
-                    y: rect.y,
-                    width: rect.width,
-                    height: rect.height,
-                    rgba,
-                }]
-            };
-
-            return Ok(VncEventEffect {
-                updates,
-                request_sync_refresh: false,
-                cursor_dirty: true,
-            });
+            return Ok(draw_rect(framebuffer, rect, rgba));
         }
         VncEvent::SetPixelFormat(format) => {
             info!(
@@ -782,15 +785,14 @@ async fn handle_vnc_event(
             return Ok(VncEventEffect::default());
         }
         VncEvent::JpegImage(rect, data) => {
-            warn!(
-                "[VNC] JPEG image event received: rect={}x{} at ({}, {}), bytes={} (ignored)",
-                rect.width,
-                rect.height,
-                rect.x,
-                rect.y,
-                data.len()
-            );
-            return Ok(VncEventEffect::default());
+            return Ok(match decode_jpeg(rect.width, rect.height, &data) {
+                Ok(rgba) => draw_rect(framebuffer, rect, rgba),
+                Err(e) => {
+                    // 주기적으로 화면 전체를 다시 요청하므로 다음 갱신에서 채워집니다.
+                    warn!("[VNC] JPEG 영역 {}x{}을 풀지 못했습니다: {e}", rect.width, rect.height);
+                    VncEventEffect::default()
+                }
+            });
         }
         VncEvent::Error(msg) => {
             if msg.to_ascii_lowercase().contains("password") {

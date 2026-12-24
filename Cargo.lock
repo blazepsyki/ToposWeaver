@@ -8596,6 +8596,7 @@ dependencies = [
  "vnc-rs",
  "windows-sys 0.61.2",
  "x509-cert",
+ "zune-jpeg",
 ]
 
 [[package]]

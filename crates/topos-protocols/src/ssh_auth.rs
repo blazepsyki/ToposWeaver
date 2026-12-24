@@ -128,10 +128,12 @@ impl Agent {
     /// 키가 있는 agent와 그 공개키입니다.
     async fn keys(&self) -> Vec<(AgentConnection, Vec<PublicKey>)> {
         let mut found = Vec::new();
-        for agent in [self.pipe().await, self.pageant().await].into_iter().flatten() {
-            let mut agent = agent;
+        for (agent, pageant) in [(self.pipe().await, false), (self.pageant().await, true)] {
+            let Some(mut agent) = agent else { continue };
             let identities = match timeout(AGENT_LIMIT, agent.request_identities()).await {
                 Ok(Ok(identities)) => identities,
+                // Pageant는 실행 중이 아니어도 여기까지 옵니다. 기록하면 다른 agent의 문제로 보입니다.
+                Ok(Err(_)) if pageant => continue,
                 Ok(Err(e)) => {
                     log::info!("[SSH] agent의 키 목록을 읽지 못했습니다: {e}");
                     continue;

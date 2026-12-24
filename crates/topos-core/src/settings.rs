@@ -15,6 +15,7 @@ pub enum SettingsToggleKey {
     RdpEnableAudio,
     RdpFontSmoothing,
     RdpDesktopComposition,
+    RdpGraphicsPipeline,
     VncRemoteCursor,
     VncUseCopyRect,
     VncSharedSession,
@@ -71,6 +72,10 @@ pub struct SettingsData {
 
     #[serde(skip_serializing_if = "is_true")]
     pub rdp_desktop_composition: bool,
+
+    /// GFX(그래픽 파이프라인)로 화면을 받습니다.
+    #[serde(skip_serializing_if = "is_true")]
+    pub rdp_graphics_pipeline: bool,
 
     #[serde(skip_serializing_if = "is_true")]
     pub vnc_remote_cursor: bool,
@@ -169,6 +174,7 @@ impl Default for SettingsData {
             rdp_enable_audio: true,
             rdp_font_smoothing: true,
             rdp_desktop_composition: true,
+            rdp_graphics_pipeline: true,
             vnc_remote_cursor: true,
             vnc_use_copyrect: false,
             vnc_shared_session: true,
@@ -207,6 +213,7 @@ impl SettingsData {
             SettingsToggleKey::RdpEnableAudio => self.rdp_enable_audio,
             SettingsToggleKey::RdpFontSmoothing => self.rdp_font_smoothing,
             SettingsToggleKey::RdpDesktopComposition => self.rdp_desktop_composition,
+            SettingsToggleKey::RdpGraphicsPipeline => self.rdp_graphics_pipeline,
             SettingsToggleKey::VncRemoteCursor => self.vnc_remote_cursor,
             SettingsToggleKey::VncUseCopyRect => self.vnc_use_copyrect,
             SettingsToggleKey::VncSharedSession => self.vnc_shared_session,
@@ -224,6 +231,7 @@ impl SettingsData {
             SettingsToggleKey::RdpEnableAudio => self.rdp_enable_audio = !self.rdp_enable_audio,
             SettingsToggleKey::RdpFontSmoothing => self.rdp_font_smoothing = !self.rdp_font_smoothing,
             SettingsToggleKey::RdpDesktopComposition => self.rdp_desktop_composition = !self.rdp_desktop_composition,
+            SettingsToggleKey::RdpGraphicsPipeline => self.rdp_graphics_pipeline = !self.rdp_graphics_pipeline,
             SettingsToggleKey::VncRemoteCursor => self.vnc_remote_cursor = !self.vnc_remote_cursor,
             SettingsToggleKey::VncUseCopyRect => self.vnc_use_copyrect = !self.vnc_use_copyrect,
             SettingsToggleKey::VncSharedSession => self.vnc_shared_session = !self.vnc_shared_session,
