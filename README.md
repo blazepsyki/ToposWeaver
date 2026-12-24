@@ -12,7 +12,7 @@ ToposWeaver는 Windows에서 MobaXterm을 대체하는 것을 목표로 하는 R
 |---|---|
 | [README.md](README.md) | 프로젝트 목표, 실행 방법, 기능과 주요 제약입니다. |
 | [구조와 구현 현황](docs/architecture.md) | 모듈·데이터 흐름, 프로토콜·설정 구현, 확인된 문제, 의존성·라이선스입니다. |
-| [개발·검증 계획](docs/development-plan.md) | 현재 상태, 다음 작업 순서, 작업 목록과 완료 조건, 검증, 릴리즈 체크리스트, MobaXterm 기능 비교입니다. |
+| [개발·검증 계획](docs/development-plan.md) | 현재 상태와 진척도, 마일스톤, 작업 목록과 완료 조건, 검증, 릴리즈 체크리스트, MobaXterm 기능 비교입니다. |
 | [개발 기록](docs/development-log.md) | 날짜별 구현 내용과 시험 결과, 의존성 변경 기록입니다. |
 | [결정 사항](docs/decisions.md) | 새 앱을 만들면서 정한 동작과 이유, 다른 선택지, 바꿀 위치입니다. |
 | [Alacritty 구성요소 재사용 검토](docs/alacritty-integration-review.md) | Rust terminal 후보, 재사용 가능한 API·주변 crate, 교체 경계와 도입 검증 조건입니다. 2026-12-23에 적용했습니다. |
@@ -63,16 +63,20 @@ cargo build --release --locked
 
 확인 근거와 재현 결과는 [구조와 구현 현황](docs/architecture.md#확인된-문제)에 정리했습니다. 남은 기능은 [작업 목록](docs/development-plan.md#작업-목록)에서 확인하시면 됩니다.
 
-## 개발 순서
+## 마일스톤
 
-MobaXterm의 공개 공통 기능과 Professional의 프로그램 기능을 대체하는 것이 최종 목표입니다. 다음 순서로 진행하는 것을 제안합니다.
+MobaXterm의 공개 공통 기능과 Professional의 프로그램 기능을 대체하는 것이 최종 목표입니다. 마일스톤이 끝날 때마다 릴리즈하며, 우선 목표는 M3까지입니다. 지금은 M1을 진행하고 있습니다.
 
-1. 실제 키보드와 Windows RDP 서버에서 새 앱을 확인합니다.
-2. SSH 개인키·agent·MFA 로그인을 추가합니다(K09).
-3. 릴리즈를 새 앱으로 바꾸고 이전 앱을 지웁니다(K17).
-4. 비밀번호 보관, 출력 검색·저장, gateway를 추가합니다(K10·K14·K12).
+| 마일스톤 | 버전 | 주요 내용 |
+|---|---|---|
+| M1 새 앱으로 교체 | 0.2 | SSH 개인키 로그인, 설정 파일 보호, 원격 화면 누락 수정, 새 앱 릴리즈 |
+| M2 서버 관리 | 0.3 | 비밀번호 보관, 경유 서버, 출력 검색·저장, 배치 복원 |
+| M3 일상 업무 대체 | 0.4 | RDP·VNC·Telnet·Serial 보완, 원격 파일 편집 |
+| M4 자동화 | 0.5 | 매크로, 단축키 설정, 명령줄로 세션 열기 |
+| M5 X11·Unix | 0.6 | X11 서버, Unix 도구 |
+| M6 전체 범위 | 1.0 | 추가 프로토콜, RDP 장치 연결, 기업 배포, 내장 도구 |
 
-전체 순서와 이유는 [다음 작업 순서](docs/development-plan.md#다음-작업-순서), K01~K29의 상태와 완료 조건은 [작업 목록](docs/development-plan.md#작업-목록)에 있습니다.
+진척도와 완료 조건은 [마일스톤](docs/development-plan.md#마일스톤), K01~K29의 상태는 [작업 목록](docs/development-plan.md#작업-목록)에 있습니다.
 
 ## 설정과 로그
 
