@@ -155,7 +155,7 @@ async fn sftp_session(name: &str, client: Client) {
     assert!(sftp.rename(&to("same"), &to("SAME")).await.is_err());
     sftp.rename(&to("same"), &to("새 이름")).await.unwrap();
 
-    // 취소하면 받던 임시 파일이 남지 않아야 합니다.
+    // 취소하면 받던 파일이 남고, 버리기로 하면 지워야 합니다.
     let progress = Arc::new(Progress::default());
     let cancel = progress.clone();
     let stopper = tokio::spawn(async move {
@@ -168,7 +168,16 @@ async fn sftp_session(name: &str, client: Client) {
     std::fs::create_dir(&dir).unwrap();
     assert_eq!(sftp.download(&find("큰 파일.bin"), &dir, &progress).await.unwrap_err(), CANCELLED);
     stopper.await.unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    progress.discard();
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+    // 권한을 바꿉니다. 실행할 수 없던 파일에는 실행 권한을 주지 않습니다.
+    sftp.set_mode(&folder, 0o750, true).await.unwrap();
+    let modes = client.exec(&format!("cd '{base}'; stat -c %a '보낼 폴더' '보낼 폴더/안쪽' '보낼 폴더/안쪽/a.txt' outside/keep")).await;
+    let modes: Vec<String> = modes.unwrap().lines().map(str::to_owned).collect();
+    assert_eq!(modes[..3], ["750", "750", "640"]);
+    assert_ne!(modes[3], "640", "링크가 가리키는 폴더까지 바꿈");
 
     // 지울 때 링크가 가리키는 폴더의 내용은 남아야 합니다.
     sftp.remove(&folder).await.unwrap();
@@ -176,6 +185,55 @@ async fn sftp_session(name: &str, client: Client) {
     let denied = sftp.create_dir(&RemotePath::from("/etc/topos-live".to_owned())).await;
     assert_eq!(denied.unwrap_err(), "권한이 없습니다.");
     client.exec(&format!("rm -rf '{base}'")).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn sftp_continues_after_the_connection_is_cut() {
+    let control = client().await;
+    let first = client().await;
+    let sftp = Sftp::open(&first).await.unwrap();
+    let home = sftp.canonicalize(".".to_owned()).await.unwrap();
+    let base = join(&home, format!("topos-live-cut-{}", std::process::id()));
+    control.exec(&format!("rm -rf '{base}'")).await.unwrap();
+    sftp.create_dir(&base).await.unwrap();
+    let local = Temp::new("sftp-cut");
+    let big: Vec<u8> = (0..60_000_000u32).map(|i| (i ^ (i >> 9)) as u8).collect();
+    let file = local.0.join("큰 파일.bin");
+    std::fs::write(&file, &big).unwrap();
+
+    // 옮긴 양이 늘어난 뒤에 연결을 끊습니다.
+    async fn cut(client: Client, progress: Arc<Progress>) {
+        while progress.moved.load(Relaxed) < 10_000_000 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        client.close().await;
+    }
+    let progress = Arc::new(Progress::default());
+    let (sent, ()) = tokio::join!(sftp.upload(&file, &base, &progress), cut(first, progress.clone()));
+    println!("보내다가 끊김: {}", sent.unwrap_err());
+    let second = client().await;
+    let sftp = Sftp::open(&second).await.unwrap();
+    let progress = progress.again();
+    sftp.upload(&file, &base, &progress).await.unwrap();
+    assert!(progress.moved.load(Relaxed) < big.len() as u64, "처음부터 다시 보냄");
+    let entry = sftp.list(&base).await.unwrap().remove(0);
+    let sum = control.exec(&format!("sha256sum < '{base}/큰 파일.bin'")).await.unwrap();
+
+    let into = local.0.join("받은 곳");
+    std::fs::create_dir(&into).unwrap();
+    let progress = Arc::new(Progress::default());
+    let (got, ()) = tokio::join!(sftp.download(&entry, &into, &progress), cut(second, progress.clone()));
+    println!("받다가 끊김: {}", got.unwrap_err());
+    let third = client().await;
+    let sftp = Sftp::open(&third).await.unwrap();
+    let progress = progress.again();
+    sftp.download(&entry, &into, &progress).await.unwrap();
+    assert!(progress.moved.load(Relaxed) < big.len() as u64, "처음부터 다시 받음");
+    assert!(std::fs::read(into.join("큰 파일.bin")).unwrap() == big, "받은 내용이 다름");
+    let expected: String = <sha2::Sha256 as sha2::Digest>::digest(&big).iter().map(|b| format!("{b:02x}")).collect();
+    assert!(sum.starts_with(&expected), "보낸 내용이 다름");
+    control.exec(&format!("rm -rf '{base}'")).await.unwrap();
 }
 
 struct Running(tokio::task::JoinHandle<String>, Arc<Traffic>);

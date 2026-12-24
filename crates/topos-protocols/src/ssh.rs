@@ -219,6 +219,7 @@ impl AsyncWrite for Wire {
 pub struct Client {
     handle: Arc<client::Handle<Handler>>,
     forwards: RemoteForwards,
+    origin: Arc<str>,
 }
 
 impl Client {
@@ -275,7 +276,13 @@ impl Client {
         let hung_up = |e: String| if e == HUNG_UP { e.into() } else { Failure::refused(e) };
         session.log_in().await.map_err(hung_up)?;
         guard.disarm();
-        Ok(Self { handle: Arc::new(handle), forwards })
+        let origin = format!("{}@{}:{} {via}", login.user, login.host, login.port).into();
+        Ok(Self { handle: Arc::new(handle), forwards, origin })
+    }
+
+    /// 접속한 계정, 서버, 거쳐 온 길입니다.
+    pub(crate) fn origin(&self) -> Arc<str> {
+        self.origin.clone()
     }
 
     pub fn is_closed(&self) -> bool {

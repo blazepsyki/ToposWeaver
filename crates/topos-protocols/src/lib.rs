@@ -22,6 +22,8 @@ mod lifecycle_tests;
 mod live_tests;
 #[cfg(test)]
 mod service_live_tests;
+#[cfg(test)]
+mod sftp_tests;
 #[cfg(all(test, windows))]
 mod ssh_auth_tests;
 #[cfg(test)]

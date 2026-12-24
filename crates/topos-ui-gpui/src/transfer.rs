@@ -15,7 +15,11 @@ use gpui_component::progress::Progress as Bar;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use topos_protocols::sftp::{CANCELLED, Entry, Progress, RemotePath, Sftp, local_name};
+use topos_protocols::ssh::Client;
+use topos_protocols::ssh_auth::Prompts;
+use topos_protocols::trust::Trust;
 
+use crate::live::Server;
 use crate::pane::{At, Fs, Row, size_text, spawn};
 use crate::store::store;
 
@@ -81,26 +85,30 @@ impl Work {
     }
 
     async fn run(self, sftp: Sftp, progress: Arc<Progress>, remove_source: bool) -> Result<(), String> {
+        // 이어서 전송할 때는 전에 마친 항목을 건너뜁니다.
+        let finished = progress.items_done();
         // 옮기지 않은 것이 있으면 원본을 지우지 않습니다.
         let complete = |before: usize| progress.skipped().len() == before;
         match self {
             Self::Upload { items, to } => {
-                for item in items {
+                for item in items.into_iter().skip(finished) {
                     let before = progress.skipped().len();
                     sftp.upload(&item, &to, &progress).await?;
                     if remove_source && complete(before) {
                         let done = tokio::task::spawn_blocking(move || crate::local_files::recycle(vec![item])).await;
                         done.map_err(|e| e.to_string())??;
                     }
+                    progress.item_done();
                 }
             }
             Self::Download { items, to } => {
-                for item in items {
+                for item in items.into_iter().skip(finished) {
                     let before = progress.skipped().len();
                     sftp.download(&item, &to, &progress).await?;
                     if remove_source && complete(before) {
                         sftp.remove(&item).await?;
                     }
+                    progress.item_done();
                 }
             }
         }
@@ -117,8 +125,8 @@ enum Status {
 
 struct Job {
     id: u64,
-    upload: bool,
     title: String,
+    task: Transfer,
     progress: Arc<Progress>,
     status: Status,
     /// 초당 바이트이며 최근 값에 무게를 둡니다.
@@ -126,11 +134,32 @@ struct Job {
     seen: u64,
 }
 
+/// 멈춘 뒤에 이어 갈 수 있도록 남겨 두는 내용입니다.
+#[derive(Clone)]
+struct Transfer {
+    server: Server,
+    sftp: Sftp,
+    work: Work,
+    /// 다 옮긴 뒤 원본을 지웁니다.
+    remove_source: bool,
+}
+
 #[derive(Default)]
 pub struct Transfers {
     jobs: Vec<Job>,
     next: u64,
     tick: Option<Task<()>>,
+}
+
+impl Job {
+    fn upload(&self) -> bool {
+        matches!(self.task.work, Work::Upload { .. })
+    }
+
+    /// 이어서 전송할 수 있는 상태입니다.
+    fn stopped(&self) -> bool {
+        matches!(self.status, Status::Cancelled | Status::Failed(_))
+    }
 }
 
 /// 전송 하나가 끝났습니다. 목록을 새로 읽을 때입니다.
@@ -147,24 +176,67 @@ impl Transfers {
         self.jobs.is_empty()
     }
 
-    fn start(&mut self, server: String, sftp: Sftp, work: Work, remove_source: bool, cx: &mut Context<Self>) {
-        let names = work.names();
+    fn start(&mut self, task: Transfer, cx: &mut Context<Self>) {
+        let names = task.work.names();
         let Some(first) = names.first() else { return };
         let what = if names.len() == 1 { first.clone() } else { format!("{first} 외 {}개", names.len() - 1) };
-        let upload = matches!(work, Work::Upload { .. });
-        let progress = Arc::new(Progress::default());
         let id = self.next;
         self.next += 1;
         self.jobs.push(Job {
             id,
-            upload,
-            title: format!("{what} · {server}"),
-            progress: progress.clone(),
+            title: format!("{what} · {}", task.server.name),
+            task,
+            progress: Arc::default(),
             status: Status::Running,
             speed: 0.,
             seen: 0,
         });
-        let done = spawn(cx, work.run(sftp, progress, remove_source));
+        self.run(id, None, cx);
+    }
+
+    /// 멈춘 전송을 이어 갑니다. 연결이 끊겼으면 새로 연결합니다.
+    fn resume(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(job) = self.jobs.iter_mut().find(|j| j.id == id && j.stopped()) else { return };
+        job.progress = Arc::new(job.progress.again());
+        job.status = Status::Running;
+        (job.speed, job.seen) = (0., 0);
+        let keys = (store(cx).trust.clone(), store(cx).prompts.clone());
+        self.run(id, Some(keys), cx);
+    }
+
+    /// 이어 가지 않을 전송을 목록에서 뺍니다. 받다가 만 임시 파일도 지웁니다.
+    fn forget(&mut self, gone: impl Fn(&Job) -> bool) {
+        self.jobs.retain(|job| {
+            let gone = !matches!(job.status, Status::Running) && gone(job);
+            if gone {
+                job.progress.discard();
+            }
+            !gone
+        });
+    }
+
+    fn run(&mut self, id: u64, again: Option<(Trust, Prompts)>, cx: &mut Context<Self>) {
+        let Some(job) = self.jobs.iter().find(|j| j.id == id) else { return };
+        let (Transfer { server, sftp, work, remove_source }, progress) = (job.task.clone(), job.progress.clone());
+        let done = spawn(cx, async move {
+            let mut sftp = sftp;
+            // 새로 연결했으면 전송이 끝날 때까지 갖고 있어야 합니다.
+            let mut _client = None;
+            if let Some((trust, prompts)) = again {
+                let opened = async {
+                    if sftp.is_alive().await {
+                        return Ok(None);
+                    }
+                    let client = Client::connect(server.login, server.route, trust, prompts).await?;
+                    let sftp = Sftp::open(&client).await?;
+                    Ok(Some((client, sftp)))
+                };
+                if let Some((client, new)) = progress.run(opened).await? {
+                    (_client, sftp) = (Some(client), new);
+                }
+            }
+            work.run(sftp, progress, remove_source).await
+        });
         cx.spawn(async move |this, cx| {
             let result = done.await;
             let _ = this.update(cx, |this, cx| {
@@ -186,7 +258,7 @@ impl Transfers {
                     cx.background_executor().timer(TICK).await;
                     let more = this.update(cx, |this, cx| {
                         for job in this.jobs.iter_mut().filter(|j| matches!(j.status, Status::Running)) {
-                            let done = job.progress.done.load(Relaxed);
+                            let done = job.progress.moved.load(Relaxed);
                             let now = done.saturating_sub(job.seen) as f64 / TICK.as_secs_f64();
                             job.speed = if job.speed == 0. { now } else { job.speed * 0.7 + now * 0.3 };
                             job.seen = done;
@@ -209,46 +281,40 @@ impl Transfers {
 }
 
 /// 겹치는 이름이 있으면 어떻게 할지 묻고 전송을 시작합니다.
-pub fn request(server: String, fs: &Fs, work: Work, remove_source: bool, window: &mut Window, cx: &mut App) {
+pub fn request(server: Server, fs: &Fs, work: Work, remove_source: bool, window: &mut Window, cx: &mut App) {
     let Fs::Remote(sftp) = fs.clone() else { return };
     let found = spawn(cx, work.clone().conflicts(sftp.clone()));
+    let task = Transfer { server, sftp, work, remove_source };
     window
         .spawn(cx, async move |cx| {
             let found = found.await;
             let _ = cx.update(|window, cx| match found {
-                Ok(names) if names.is_empty() => begin(server, sftp, work, remove_source, cx),
-                Ok(names) => ask_overwrite(names, server, sftp, work, remove_source, window, cx),
+                Ok(names) if names.is_empty() => begin(task, cx),
+                Ok(names) => ask_overwrite(names, task, window, cx),
                 Err(e) => window.push_notification(Notification::error(e).title("전송하지 못했습니다"), cx),
             });
         })
         .detach();
 }
 
-fn begin(server: String, sftp: Sftp, work: Work, remove_source: bool, cx: &mut App) {
+fn begin(task: Transfer, cx: &mut App) {
     let transfers = store(cx).transfers.clone();
-    transfers.update(cx, |t, cx| t.start(server, sftp, work, remove_source, cx));
+    transfers.update(cx, |t, cx| t.start(task, cx));
 }
 
-fn ask_overwrite(
-    names: HashSet<String>,
-    server: String,
-    sftp: Sftp,
-    work: Work,
-    remove_source: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn ask_overwrite(names: HashSet<String>, task: Transfer, window: &mut Window, cx: &mut App) {
     let mut sorted: Vec<_> = names.iter().cloned().collect();
     sorted.sort();
     window.open_dialog(cx, move |dialog, _, cx| {
         let go = |skip: HashSet<String>| {
-            let (server, sftp, work) = (server.clone(), sftp.clone(), work.clone());
+            let task = task.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
-                begin(server.clone(), sftp.clone(), work.clone().without(&skip), remove_source, cx);
+                let work = task.work.clone().without(&skip);
+                begin(Transfer { work, ..task.clone() }, cx);
             }
         };
-        let rest = names.len() < work.names().len();
+        let rest = names.len() < task.work.names().len();
         dialog.w(px(460.)).title(format!("같은 이름이 {}개 있습니다", names.len())).child(
             v_flex()
                 .gap_3()
@@ -289,15 +355,15 @@ pub fn list(cx: &App) -> Option<impl IntoElement + use<>> {
     let muted = theme.muted_foreground;
     let clear = transfers.clone();
     let jobs = t.jobs.iter().rev().map(|job| {
-        let (id, entity) = (job.id, transfers.clone());
+        let (id, entity, resume) = (job.id, transfers.clone(), transfers.clone());
         let (done, total) = (job.progress.done.load(Relaxed), job.progress.total.load(Relaxed));
         let counted = job.progress.counted.load(Relaxed);
         let running = matches!(job.status, Status::Running);
         let (detail, tint) = match &job.status {
-            Status::Running if !counted => ("파일을 세는 중".to_owned(), muted),
+            Status::Running if !counted => ("준비하는 중".to_owned(), muted),
             Status::Running => (format!("{} / {} · {}/s", size_text(done), size_text(total), size_text(job.speed as u64)), muted),
             Status::Done => (format!("마침 · {}", size_text(done)), theme.success),
-            Status::Cancelled if job.upload => ("취소함 · 서버에 일부만 보낸 파일이 남을 수 있습니다".into(), muted),
+            Status::Cancelled if job.upload() => ("취소함 · 서버에 일부만 보낸 파일이 남을 수 있습니다".into(), muted),
             Status::Cancelled => ("취소함".into(), muted),
             Status::Failed(e) => (format!("실패: {e}"), theme.danger),
         };
@@ -311,7 +377,7 @@ pub fn list(cx: &App) -> Option<impl IntoElement + use<>> {
                 h_flex()
                     .gap_2()
                     .text_xs()
-                    .child(Icon::new(if job.upload { IconName::Upload } else { IconName::Download }).xsmall().text_color(muted))
+                    .child(Icon::new(if job.upload() { IconName::Upload } else { IconName::Download }).xsmall().text_color(muted))
                     .child(div().flex_1().min_w_0().truncate().child(job.title.clone()))
                     .child(
                         Button::new(("job", id))
@@ -323,7 +389,7 @@ pub fn list(cx: &App) -> Option<impl IntoElement + use<>> {
                                 entity.update(cx, |t, cx| {
                                     match t.jobs.iter().find(|j| j.id == id) {
                                         Some(job) if matches!(job.status, Status::Running) => job.progress.cancel(),
-                                        _ => t.jobs.retain(|j| j.id != id),
+                                        _ => t.forget(|j| j.id == id),
                                     }
                                     cx.notify();
                                 })
@@ -334,7 +400,17 @@ pub fn list(cx: &App) -> Option<impl IntoElement + use<>> {
             .when(running && counted, |v| {
                 v.child(div().text_xs().truncate().text_color(muted).child(job.progress.current()))
             })
-            .child(div().text_xs().text_color(tint).child(detail))
+            .child(
+                h_flex().gap_2().text_xs().child(div().flex_1().min_w_0().text_color(tint).child(detail)).when(job.stopped(), |row| {
+                    row.child(
+                        Button::new(("resume", id))
+                            .xsmall()
+                            .outline()
+                            .label("이어서 전송")
+                            .on_click(move |_, _, cx| resume.update(cx, |t, cx| t.resume(id, cx))),
+                    )
+                }),
+            )
             .when(skipped > 0, |v| {
                 v.child(div().text_xs().text_color(theme.warning).child(format!("폴더를 가리키는 링크 {skipped}개는 옮기지 않았습니다.")))
             })
@@ -349,7 +425,7 @@ pub fn list(cx: &App) -> Option<impl IntoElement + use<>> {
                 h_flex().px_2().py_1().text_xs().text_color(muted).child(div().flex_1().child("전송")).child(
                     Button::new("clear").xsmall().ghost().label("끝난 항목 지우기").on_click(move |_, _, cx| {
                         clear.update(cx, |t, cx| {
-                            t.jobs.retain(|j| matches!(j.status, Status::Running));
+                            t.forget(|_| true);
                             cx.notify();
                         })
                     }),

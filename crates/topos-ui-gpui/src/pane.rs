@@ -10,6 +10,7 @@ use futures::future::BoxFuture;
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -138,6 +139,14 @@ impl Fs {
         }
     }
 
+    async fn set_mode(self, rows: Vec<Row>, mode: u32, inside: bool) -> Result<(), String> {
+        let Self::Remote(sftp) = self else { return Err("서버의 파일만 권한을 바꿀 수 있습니다.".into()) };
+        for entry in rows.iter().filter_map(Row::entry) {
+            sftp.set_mode(&entry, mode, inside).await?;
+        }
+        Ok(())
+    }
+
     pub async fn remove(self, rows: Vec<Row>) -> Result<(), String> {
         match self {
             Self::Local => {
@@ -259,6 +268,7 @@ impl Pane {
     pub fn detach(&mut self, cx: &mut Context<Self>) {
         self.fs = None;
         self.busy = None;
+        self.error = None;
         self.work = Task::ready(());
         cx.notify();
     }
@@ -463,6 +473,19 @@ impl Pane {
         });
     }
 
+    /// 서버에 있는 항목의 권한을 바꿉니다.
+    fn change_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.selection();
+        let (Some(fs @ Fs::Remote(_)), Some(first)) = (self.fs.clone(), rows.first()) else { return };
+        let title = if rows.len() == 1 { format!("'{}'의 권한", first.name) } else { format!("{}개 항목의 권한", rows.len()) };
+        let (mode, folder) = (first.mode.unwrap_or(0o644) & 0o777, rows.iter().any(|r| r.dir));
+        let this = cx.weak_entity();
+        dialogs::ask_mode(title, mode, folder, window, cx, move |mode, inside, window, cx| {
+            let work = fs.clone().set_mode(rows.clone(), mode, inside);
+            let _ = this.update(cx, |this, cx| this.change("권한을 바꾸는 중", None, work, window, cx));
+        });
+    }
+
     // ── 고르기 ──────────────────────────────────────────────────────────
 
     fn select_to(&mut self, ix: usize, extend: bool, cx: &mut Context<Self>) {
@@ -584,8 +607,38 @@ impl Pane {
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                 this.press(ix, e.modifiers, window, cx);
             }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                if !this.selected.contains(&ix) {
+                    this.select_to(ix, false, cx);
+                }
+            }))
             .on_click(cx.listener(move |this, e, window, cx| this.click(ix, e, window, cx)))
             .on_drag(dragged, |d, _, _, cx| cx.new(|_| DragLabel(d.label.clone())))
+    }
+
+    /// 목록을 오른쪽 단추로 눌렀을 때의 메뉴입니다.
+    fn menu(this: &Entity<Self>, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let pane = this.read(cx);
+        let (remote, count) = (matches!(pane.fs, Some(Fs::Remote(_))), pane.selected.len());
+        let item = |label: &'static str, icon: IconName, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let this = this.clone();
+            PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| this.update(cx, |pane, cx| run(pane, window, cx)))
+        };
+        let (copy, icon) = if remote { ("받기 (F5)", IconName::Download) } else { ("서버로 보내기 (F5)", IconName::Upload) };
+        menu.when(count > 0, |menu| {
+            menu.item(item(copy, icon, |_, _, cx| cx.emit(PaneEvent::Copy)))
+                .when(!pane.compact, |menu| {
+                    menu.item(item("이동 (F6)", IconName::ArrowLeftRight, |_, _, cx| cx.emit(PaneEvent::Move)))
+                })
+                .separator()
+                .when(count == 1, |menu| menu.item(item("이름 바꾸기 (F2)", IconName::Pencil, Self::rename)))
+                .when(remote, |menu| menu.item(item("권한 변경", IconName::KeyRound, Self::change_mode)))
+                .item(item("지우기 (F8)", IconName::Trash, Self::remove).danger())
+                .separator()
+        })
+        .item(item("새 폴더 (F7)", IconName::FolderPlus, Self::create_dir))
+        .item(item("새로 고침 (Ctrl+R)", IconName::RefreshCw, Self::refresh))
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -658,7 +711,8 @@ impl Render for Pane {
             (None, 0) => format!("{count}개"),
             (None, n) => {
                 let size: u64 = self.selection().iter().filter(|r| !r.dir).map(|r| r.size).sum();
-                format!("{count}개 중 {n}개 선택 ({})", size_text(size))
+                let mode = self.selection().first().filter(|_| n == 1).and_then(|r| r.mode).map(|m| format!(" · {}", sftp::mode_text(m)));
+                format!("{count}개 중 {n}개 선택 ({}){}", size_text(size), mode.unwrap_or_default())
             }
         };
         v_flex()
@@ -706,7 +760,11 @@ impl Render for Pane {
                         })
                         .track_scroll(&self.scroll)
                         .size_full(),
-                    ),
+                    )
+                    .context_menu({
+                        let this = cx.entity();
+                        move |menu, _, cx| Self::menu(&this, menu, cx)
+                    }),
             )
             .child(
                 h_flex()

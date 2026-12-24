@@ -10,7 +10,7 @@ use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use topos_core::moba_import::{self, Import};
 use topos_core::profile::{ProfileStore, Target, Via};
 use topos_protocols::ssh_auth::{Answer, Field, Prompt};
@@ -105,6 +105,108 @@ pub fn ask_name(
                         .gap_2()
                         .child(Button::new("cancel").ghost().label("취소").on_click(|_, window, cx| window.close_dialog(cx)))
                         .child(Button::new("ok").primary().label(ok).on_click(move |_, window, cx| accept(window, cx))),
+                ),
+        )
+    });
+}
+
+/// 서버 파일의 권한을 받습니다. `then`에는 새 권한과 폴더 안까지 적용할지를 넘깁니다.
+pub fn ask_mode(
+    title: String,
+    mode: u32,
+    folder: bool,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl Fn(u32, bool, &mut Window, &mut App) + 'static,
+) {
+    let input = cx.new(|cx| InputState::new(window, cx).default_value(format!("{mode:03o}")));
+    let inside = Rc::new(Cell::new(false));
+    let read = |input: &Entity<InputState>, cx: &App| {
+        let text = input.read(cx).value();
+        (text.len() == 3).then(|| u32::from_str_radix(&text, 8).ok()).flatten()
+    };
+    let accept: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new({
+        let (input, inside) = (input.clone(), inside.clone());
+        move |window, cx| {
+            if let Some(mode) = read(&input, cx) {
+                window.close_dialog(cx);
+                then(mode, inside.get(), window, cx);
+            }
+        }
+    });
+    let enter = accept.clone();
+    let sub = Rc::new(window.subscribe(&input, cx, move |_, event: &InputEvent, window, cx| match event {
+        InputEvent::PressEnter { .. } => enter(window, cx),
+        InputEvent::Change => window.refresh(),
+        _ => {}
+    }));
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let _keep = &sub;
+        let mode = read(&input, cx);
+        let muted = cx.theme().muted_foreground;
+        let cell = || div().w(px(84.)).flex_none();
+        let line = |who: usize, name: &'static str| {
+            let boxes = ["읽기", "쓰기", "실행"].into_iter().enumerate().map(|(what, label)| {
+                let (bit, input) = (0o400u32 >> (who * 3 + what), input.clone());
+                let check = Checkbox::new(("mode", who * 3 + what)).label(label).accessibility_label(format!("{name} {label}"));
+                cell().child(check.checked(mode.is_some_and(|m| m & bit != 0)).disabled(mode.is_none()).on_click(
+                    move |on, window, cx| {
+                        let mode = mode.unwrap_or(0);
+                        let mode = if *on { mode | bit } else { mode & !bit };
+                        input.update(cx, |input, cx| input.set_value(format!("{mode:03o}"), window, cx));
+                        window.refresh();
+                    },
+                ))
+            });
+            h_flex().child(cell().text_sm().child(name)).children(boxes)
+        };
+        let (accept, inside) = (accept.clone(), inside.clone());
+        dialog.w(px(420.)).title(title.clone()).child(
+            v_flex()
+                .gap_3()
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(line(0, "소유자"))
+                        .child(line(1, "그룹"))
+                        .child(line(2, "다른 사용자")),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(cell().child("숫자로"))
+                        .child(div().w(px(84.)).child(Input::new(&input).small()))
+                        .when(mode.is_none(), |row| {
+                            row.child(div().text_color(cx.theme().danger).child("0~7 숫자 세 자리로 적으십시오."))
+                        }),
+                )
+                .when(folder, |v| {
+                    let state = inside.clone();
+                    v.child(
+                        Checkbox::new("inside").label("폴더 안까지 모두 바꾸기").checked(inside.get()).on_click(move |on, window, _| {
+                            state.set(*on);
+                            window.refresh();
+                        }),
+                    )
+                    .when(inside.get(), |v| {
+                        v.child(div().text_xs().text_color(muted).child(
+                            "지금 실행할 수 없는 파일에는 실행 권한을 주지 않고, 링크는 건너뜁니다.",
+                        ))
+                    })
+                })
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(Button::new("cancel").ghost().label("취소").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(
+                            Button::new("ok")
+                                .primary()
+                                .label("바꾸기")
+                                .disabled(mode.is_none())
+                                .on_click(move |_, window, cx| accept(window, cx)),
+                        ),
                 ),
         )
     });

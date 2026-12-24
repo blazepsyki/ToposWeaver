@@ -147,7 +147,7 @@ impl FilesTab {
                 match (remote, remote_pane.fs().cloned(), remote_pane.dir().cloned()) {
                     (true, Some(fs), Some(crate::pane::At::Remote(to))) => {
                         let work = Work::Upload { items: paths.clone(), to };
-                        transfer::request(self.server.clone(), &fs, work, false, window, cx);
+                        transfer::request(self.access.clone(), &fs, work, false, window, cx);
                     }
                     _ => window.push_notification(Notification::warning("서버로 보내려면 오른쪽 목록에 놓으십시오."), cx),
                 }
@@ -165,7 +165,7 @@ impl FilesTab {
             let text = if rows.is_empty() { "보낼 항목을 먼저 고르십시오." } else { "받을 폴더를 먼저 여십시오." };
             return window.push_notification(Notification::warning(text), cx);
         };
-        let server = self.server.clone();
+        let server = self.access.clone();
         if !remove_source {
             return transfer::request(server, &fs, work, false, window, cx);
         }
@@ -191,7 +191,7 @@ impl FilesTab {
         if running == 0 || !store(cx).prefs.confirm_close {
             return close(cx);
         }
-        let detail = "이 탭에서 시작한 전송이 끊깁니다.";
+        let detail = "이 탭에서 시작한 전송이 끊깁니다. 전송 목록에서 이어서 전송할 수 있습니다.";
         dialogs::confirm(format!("전송 {running}개가 진행 중입니다. 탭을 닫겠습니까?"), detail, "닫기", true, window, cx, move |_, cx| {
             close(cx)
         });

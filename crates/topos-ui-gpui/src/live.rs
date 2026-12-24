@@ -258,6 +258,11 @@ pub fn with_ssh_login(place: Place, window: &mut Window, cx: &mut App, then: imp
     }
 }
 
+/// 열린 세션과 같은 서버에 따로 접속할 정보입니다.
+pub fn live_server(id: u64, cx: &App) -> Option<Server> {
+    server(find(Place::Live(id), cx).ok()?, cx)
+}
+
 /// 묻지 않고 저장한 세션의 로그인 정보를 준비합니다.
 pub fn known_ssh_login(profile: u64, cx: &App) -> Result<Server, String> {
     let found = find(Place::Profile(profile), cx)?;

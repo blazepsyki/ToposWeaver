@@ -12,7 +12,7 @@ use gpui_kit_assets::IconName;
 use topos_core::profile::Protocol;
 use topos_protocols::sftp::Sftp;
 
-use crate::live::Place;
+use crate::live::{self, Place, Server};
 use crate::pane::{At, Fs, Pane, PaneEvent, spawn};
 use crate::store::{Store, store};
 use crate::transfer::{self, Finished, Work};
@@ -81,9 +81,9 @@ impl Files {
         cx.notify();
     }
 
-    fn pane(&self, cx: &App) -> Option<(String, Entity<Pane>)> {
+    fn pane(&self, cx: &App) -> Option<(Server, Entity<Pane>)> {
         let id = store(cx).active?;
-        Some((store(cx).live(id)?.read(cx).name.clone(), self.views.get(&id)?.pane.clone()))
+        Some((live::live_server(id, cx)?, self.views.get(&id)?.pane.clone()))
     }
 
     fn upload(&mut self, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {

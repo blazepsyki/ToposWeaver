@@ -3,14 +3,15 @@
 //! SFTP로 서버의 파일을 보고 옮깁니다. 이름이 UTF-8이 아닌 파일도 다룰 수 있도록 경로는 바이트로
 //! 갖고, 화면에 보일 이름만 글자로 바꿉니다.
 
-use std::collections::HashSet;
-use std::io::ErrorKind;
+use std::collections::{HashMap, HashSet};
+use std::io::{ErrorKind, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use russh_sftp::client::{Config, SftpSession};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use russh_sftp::protocol::{FileAttributes, OpenFlags};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeek, AsyncSeekExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_util::sync::CancellationToken;
 
 use crate::ssh::Client;
@@ -20,7 +21,12 @@ pub type RemotePath = russh_sftp::protocol::SftpString;
 
 const CHUNK: usize = 256 * 1024;
 /// 받는 중인 파일의 이름 끝에 붙입니다. 모두 받은 뒤 원래 이름으로 바꿉니다.
-const PARTIAL: &str = ".topos-part";
+const PARTIAL: &str = "topos-part";
+/// 이어서 전송하기 전에 양쪽이 같은지 비교하는 끝부분의 크기입니다.
+const TAIL: u64 = 64 * 1024;
+/// 끊긴 순간 서버가 순서대로 저장하지 않았을 수 있는 크기입니다. 보내기는 이만큼 앞에서 이어 갑니다.
+/// 응답을 기다리지 않고 보내는 양(32 KB씩 16개)보다 커야 합니다.
+const REWIND: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -35,16 +41,42 @@ pub struct Entry {
     pub mode: Option<u32>,
 }
 
+/// 원본이 그대로인지 확인하는 값입니다. 수정 시각을 모르면 확인할 수 없습니다.
+#[derive(Clone, Copy, PartialEq)]
+struct Stamp {
+    size: u64,
+    modified: Option<u128>,
+}
+
+/// 멈춘 전송을 이어 갈 때 필요한 기록입니다.
+#[derive(Clone, Default)]
+struct Ledger {
+    /// 끝까지 옮긴 항목 수와 그때까지의 크기, 건너뛴 이름입니다.
+    items: usize,
+    bytes: u64,
+    skipped: Vec<String>,
+    /// 옮기던 항목 안에서 마친 파일입니다.
+    finished: HashMap<Vec<u8>, Stamp>,
+    /// 서버에 쓰기 시작한 파일입니다.
+    writing: Option<(Vec<u8>, Stamp)>,
+    /// 받는 중인 임시 파일입니다.
+    partial: Option<PathBuf>,
+}
+
 /// 전송 상황입니다. 화면이 수시로 읽습니다.
 #[derive(Default)]
 pub struct Progress {
     pub total: AtomicU64,
+    /// 이어서 전송할 때는 전에 옮긴 크기도 포함합니다.
     pub done: AtomicU64,
+    /// 이번에 실제로 주고받은 크기입니다.
+    pub moved: AtomicU64,
     /// 옮길 파일을 모두 세었으면 참입니다.
     pub counted: AtomicBool,
     current: Mutex<String>,
     /// 옮기지 않은 항목입니다.
     skipped: Mutex<Vec<String>>,
+    ledger: Mutex<Ledger>,
     cancel: CancellationToken,
 }
 
@@ -67,8 +99,49 @@ impl Progress {
         self.skipped.lock().unwrap().push(name);
     }
 
+    /// 멈춘 전송을 이어 갈 때 쓸 새 상황을 만듭니다.
+    pub fn again(&self) -> Self {
+        let ledger = self.ledger.lock().unwrap().clone();
+        Self {
+            total: ledger.bytes.into(),
+            done: ledger.bytes.into(),
+            skipped: Mutex::new(ledger.skipped.clone()),
+            ledger: Mutex::new(ledger),
+            ..Default::default()
+        }
+    }
+
+    /// 끝까지 옮긴 항목 수입니다. 이어서 전송할 때 건너뜁니다.
+    pub fn items_done(&self) -> usize {
+        self.ledger.lock().unwrap().items
+    }
+
+    /// 항목 하나를 끝까지 옮겼을 때 부릅니다.
+    pub fn item_done(&self) {
+        let mut ledger = self.ledger.lock().unwrap();
+        let (items, bytes) = (ledger.items + 1, self.done.load(Relaxed));
+        *ledger = Ledger { items, bytes, skipped: self.skipped(), ..Default::default() };
+    }
+
+    /// 이어받지 않기로 했을 때 받다가 만 임시 파일을 지웁니다.
+    pub fn discard(&self) {
+        if let Some(path) = self.ledger.lock().unwrap().partial.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    fn is_finished(&self, key: &[u8], stamp: Stamp) -> bool {
+        stamp.modified.is_some() && self.ledger.lock().unwrap().finished.get(key) == Some(&stamp)
+    }
+
+    fn finish(&self, key: Vec<u8>, stamp: Stamp) {
+        let mut ledger = self.ledger.lock().unwrap();
+        (ledger.writing, ledger.partial) = (None, None);
+        ledger.finished.insert(key, stamp);
+    }
+
     /// 취소하면 `work`를 버리고 오류를 반환합니다.
-    async fn run<T>(&self, work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    pub async fn run<T>(&self, work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
         tokio::select! {
             biased;
             _ = self.cancel.cancelled() => Err(CANCELLED.into()),
@@ -79,18 +152,78 @@ impl Progress {
     async fn copy(&self, from: &mut (impl AsyncRead + Unpin), to: &mut (impl AsyncWrite + Unpin)) -> Result<(), String> {
         let mut buffer = vec![0; CHUNK];
         loop {
-            let n = from.read(&mut buffer).await.map_err(text)?;
+            let n = from.read(&mut buffer).await.map_err(io_error)?;
             if n == 0 {
-                return to.flush().await.map_err(text);
+                return to.flush().await.map_err(io_error);
             }
-            to.write_all(&buffer[..n]).await.map_err(text)?;
+            to.write_all(&buffer[..n]).await.map_err(io_error)?;
             self.done.fetch_add(n as u64, Relaxed);
+            self.moved.fetch_add(n as u64, Relaxed);
+        }
+    }
+}
+
+/// 양쪽의 앞 `at`바이트가 같은지 끝부분으로 확인하고 둘 다 이어 갈 자리로 옮깁니다. 다르면 처음부터이므로
+/// 0을 반환합니다.
+async fn align<A, B>(a: &mut A, b: &mut B, at: u64) -> Result<u64, String>
+where
+    A: AsyncRead + AsyncSeek + Unpin,
+    B: AsyncRead + AsyncSeek + Unpin,
+{
+    async fn tail(file: &mut (impl AsyncRead + AsyncSeek + Unpin), at: u64) -> Result<Option<Vec<u8>>, String> {
+        let mut tail = vec![0; at.min(TAIL) as usize];
+        file.seek(SeekFrom::Start(at - tail.len() as u64)).await.map_err(io_error)?;
+        match file.read_exact(&mut tail).await {
+            Ok(_) => Ok(Some(tail)),
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(None),
+            Err(e) => Err(io_error(e)),
+        }
+    }
+    let (x, y) = (tail(a, at).await?, tail(b, at).await?);
+    let at = if x.is_some() && x == y { at } else { 0 };
+    a.seek(SeekFrom::Start(at)).await.map_err(io_error)?;
+    b.seek(SeekFrom::Start(at)).await.map_err(io_error)?;
+    Ok(at)
+}
+
+/// 원본과 받는 쪽을 함께 가리키는 이름입니다.
+fn key(from: &[u8], to: &[u8]) -> Vec<u8> {
+    [from, b"\0", to].concat()
+}
+
+/// 받는 중인 파일을 엽니다. Windows에서는 두 전송이 같은 파일에 쓰지 못합니다.
+async fn open_partial(path: &Path, create: bool) -> std::io::Result<tokio::fs::File> {
+    #[cfg(windows)]
+    const SHARING_VIOLATION: i32 = 32;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true).write(true).create(create).truncate(false);
+    #[cfg(windows)]
+    options.share_mode(0);
+    let mut tries = 0;
+    loop {
+        match options.open(path).await {
+            // 방금 취소한 전송이 마지막 쓰기를 마칠 때까지는 파일이 잠겨 있습니다.
+            #[cfg(windows)]
+            Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) && tries < 10 => {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            result => return result,
         }
     }
 }
 
 fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+/// 파일을 읽고 쓸 때의 오류입니다. 서버 파일이면 안에 든 SFTP 오류로 설명합니다.
+fn io_error(e: std::io::Error) -> String {
+    use russh_sftp::client::error::Error;
+    match e.get_ref().and_then(|inner| inner.downcast_ref::<Error>()) {
+        Some(inner) => sftp_error(inner.clone()),
+        None => e.to_string(),
+    }
 }
 
 fn sftp_error(e: russh_sftp::client::error::Error) -> String {
@@ -104,6 +237,10 @@ fn sftp_error(e: russh_sftp::client::error::Error) -> String {
             _ => status.error_message,
         },
         Error::Timeout => "서버가 응답하지 않습니다.".into(),
+        // russh-sftp는 연결이 끊긴 것을 따로 구분하지 않습니다.
+        Error::UnexpectedBehavior(e) if ["session closed", "sender dropped", "SendError", "RecvError"].iter().any(|p| e.starts_with(p)) => {
+            "서버와 연결이 끊겼습니다.".into()
+        }
         e => e.to_string(),
     }
 }
@@ -154,35 +291,71 @@ fn unused(path: PathBuf, used: &mut HashSet<String>) -> PathBuf {
     candidate
 }
 
+/// `rwxr-xr-x`처럼 적은 권한입니다.
+pub fn mode_text(mode: u32) -> String {
+    let mut text: Vec<char> = "rwxrwxrwx".chars().collect();
+    for (i, c) in text.iter_mut().enumerate() {
+        if mode & (0o400 >> i) == 0 {
+            *c = '-';
+        }
+    }
+    for (bit, at, letter) in [(0o4000, 2, 's'), (0o2000, 5, 's'), (0o1000, 8, 't')] {
+        if mode & bit != 0 {
+            text[at] = if text[at] == 'x' { letter } else { letter.to_ascii_uppercase() };
+        }
+    }
+    text.into_iter().collect()
+}
+
 #[derive(Clone)]
-pub struct Sftp(Arc<SftpSession>);
+pub struct Sftp {
+    session: Arc<SftpSession>,
+    /// 접속한 계정과 서버입니다. 다른 서버에서 받던 파일을 이어받지 않게 합니다.
+    origin: Arc<str>,
+}
 
 impl Sftp {
     pub async fn open(client: &Client) -> Result<Self, String> {
         let channel = client.channel().await?;
         channel.request_subsystem(true, "sftp").await.map_err(text)?;
+        Self::over(channel.into_stream(), client.origin()).await
+    }
+
+    pub(crate) async fn over(
+        stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        origin: Arc<str>,
+    ) -> Result<Self, String> {
         let config = Config { request_timeout_secs: 30, ..Default::default() };
-        let session = SftpSession::new_with_config(channel.into_stream(), config).await;
-        session.map(|s| Self(Arc::new(s))).map_err(|_| "서버가 SFTP를 지원하지 않습니다.".into())
+        let session = SftpSession::new_with_config(stream, config).await;
+        let session = session.map_err(|_| "서버가 SFTP를 지원하지 않습니다.")?;
+        Ok(Self { session: Arc::new(session), origin })
+    }
+
+    /// 서버가 곧바로 응답하는지 확인합니다.
+    pub async fn is_alive(&self) -> bool {
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+        tokio::time::timeout(LIMIT, self.canonicalize(".".to_owned())).await.is_ok_and(|r| r.is_ok())
     }
 
     /// `.`과 `..`이 없는 전체 경로로 바꿉니다. `"."`은 로그인한 사용자의 폴더입니다.
     pub async fn canonicalize(&self, path: impl Into<RemotePath>) -> Result<RemotePath, String> {
-        self.0.canonicalize(path).await.map_err(sftp_error)
+        self.session.canonicalize(path).await.map_err(sftp_error)
     }
 
     /// 폴더를 앞에 두고 이름 순으로 반환합니다.
     pub async fn list(&self, dir: &RemotePath) -> Result<Vec<Entry>, String> {
-        let found = self.0.read_dir(dir.clone()).await.map_err(sftp_error)?;
+        let found = self.session.read_dir(dir.clone()).await.map_err(sftp_error)?;
         let mut entries: Vec<Entry> = found.map(|e| {
             let name = e.file_name();
             entry(name.to_string_lossy().into_owned(), join(dir, &name), &e.metadata())
         }).collect();
         // 링크가 가리키는 것이 폴더인지는 따로 물어야 합니다. 끊어진 링크는 파일로 둡니다.
         let links = entries.iter_mut().filter(|e| e.link).map(|e| async {
-            if let Ok(target) = self.0.metadata(e.path.clone()).await {
+            if let Ok(target) = self.session.metadata(e.path.clone()).await {
                 e.dir = target.is_dir();
                 e.size = target.len();
+                e.modified = target.mtime.map(u64::from);
+                e.mode = target.permissions;
             }
         });
         futures::future::join_all(links).await;
@@ -191,44 +364,80 @@ impl Sftp {
     }
 
     pub async fn create_dir(&self, path: &RemotePath) -> Result<(), String> {
-        self.0.create_dir(path.clone()).await.map_err(sftp_error)
+        self.session.create_dir(path.clone()).await.map_err(sftp_error)
     }
 
     /// 같은 이름이 이미 있으면 덮어쓰지 않고 오류를 반환합니다.
     pub async fn rename(&self, from: &RemotePath, to: &RemotePath) -> Result<(), String> {
-        if self.0.symlink_metadata(to.clone()).await.is_ok() {
+        if self.session.symlink_metadata(to.clone()).await.is_ok() {
             return Err("같은 이름이 이미 있습니다.".into());
         }
-        self.0.rename(from.clone(), to.clone()).await.map_err(sftp_error)
+        self.session.rename(from.clone(), to.clone()).await.map_err(sftp_error)
     }
 
     /// 폴더는 안에 든 것까지 지웁니다. 링크는 링크만 지우고 가리키는 것은 그대로 둡니다.
     pub async fn remove(&self, entry: &Entry) -> Result<(), String> {
         let failed = |path: &RemotePath, e| format!("{}: {}", path.to_string_lossy(), sftp_error(e));
         if !entry.dir || entry.link {
-            return self.0.remove_file(entry.path.clone()).await.map_err(|e| failed(&entry.path, e));
+            return self.session.remove_file(entry.path.clone()).await.map_err(|e| failed(&entry.path, e));
         }
         let (mut dirs, mut at) = (vec![entry.path.clone()], 0);
         while at < dirs.len() {
             let dir = dirs[at].clone();
-            for e in self.0.read_dir(dir.clone()).await.map_err(|e| failed(&dir, e))? {
+            for e in self.session.read_dir(dir.clone()).await.map_err(|e| failed(&dir, e))? {
                 let path = join(&dir, e.file_name());
                 // 여기서 얻는 속성은 링크를 따라가지 않으므로 링크는 폴더로 보이지 않습니다.
                 if e.metadata().is_dir() {
                     dirs.push(path);
                 } else {
-                    self.0.remove_file(path.clone()).await.map_err(|e| failed(&path, e))?;
+                    self.session.remove_file(path.clone()).await.map_err(|e| failed(&path, e))?;
                 }
             }
             at += 1;
         }
         for dir in dirs.into_iter().rev() {
-            self.0.remove_dir(dir.clone()).await.map_err(|e| failed(&dir, e))?;
+            self.session.remove_dir(dir.clone()).await.map_err(|e| failed(&dir, e))?;
         }
         Ok(())
     }
 
-    /// 파일이나 폴더를 `dir` 안으로 보냅니다. 폴더가 이미 있으면 합치고, 파일은 덮어씁니다.
+    /// 읽기·쓰기·실행 권한을 바꿉니다. 링크는 가리키는 것의 권한을 바꿉니다. `inside`이면 폴더 안까지 바꾸되
+    /// 링크는 건너뛰고, 실행할 수 없던 파일에는 실행 권한을 주지 않습니다.
+    pub async fn set_mode(&self, entry: &Entry, mode: u32, inside: bool) -> Result<(), String> {
+        let mode = mode & 0o777;
+        // 폴더를 열 수 없게 되는 권한이면 안쪽을 모두 바꾼 뒤에 적용합니다.
+        let opens = mode & 0o500 == 0o500;
+        let mut later = Vec::new();
+        let mut pending = vec![(entry.path.clone(), entry.dir, entry.mode.unwrap_or(0))];
+        while let Some((path, dir, old)) = pending.pop() {
+            let failed = |e| format!("{}: {}", path.to_string_lossy(), sftp_error(e));
+            let runs = dir || path == entry.path || old & 0o111 != 0;
+            // setuid, setgid, sticky는 그대로 둡니다.
+            let new = (old & 0o7000) | if runs { mode } else { mode & !0o111 };
+            let attrs = FileAttributes { permissions: Some(new), ..FileAttributes::empty() };
+            if !dir || opens || !inside {
+                self.session.set_metadata(path.clone(), attrs).await.map_err(failed)?;
+            } else {
+                later.push((path.clone(), attrs));
+            }
+            if dir && inside {
+                for e in self.session.read_dir(path.clone()).await.map_err(failed)? {
+                    let meta = e.metadata();
+                    if !meta.is_symlink() {
+                        pending.push((join(&path, e.file_name()), meta.is_dir(), meta.permissions.unwrap_or(0)));
+                    }
+                }
+            }
+        }
+        for (path, attrs) in later.into_iter().rev() {
+            let result = self.session.set_metadata(path.clone(), attrs).await;
+            result.map_err(|e| format!("{}: {}", path.to_string_lossy(), sftp_error(e)))?;
+        }
+        Ok(())
+    }
+
+    /// 파일이나 폴더를 `dir` 안으로 보냅니다. 폴더가 이미 있으면 합치고, 파일은 덮어씁니다. `progress`가
+    /// [`Progress::again`]으로 만든 것이면 멈춘 곳부터 이어서 보냅니다.
     pub async fn upload(&self, local: &Path, dir: &RemotePath, progress: &Progress) -> Result<(), String> {
         progress.run(self.upload_all(local, dir, progress)).await
     }
@@ -242,7 +451,9 @@ impl Sftp {
             let meta = tokio::fs::metadata(&from).await.map_err(failed)?;
             if !meta.is_dir() {
                 progress.total.fetch_add(meta.len(), Relaxed);
-                files.push((from, to, meta.len()));
+                let since = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_nanos());
+                let modified = meta.modified().ok().and_then(since);
+                files.push((from, to, Stamp { size: meta.len(), modified }));
                 continue;
             }
             let mut entries = tokio::fs::read_dir(&from).await.map_err(failed)?;
@@ -261,43 +472,98 @@ impl Sftp {
         progress.counted.store(true, Relaxed);
         for dir in dirs {
             if let Err(e) = self.create_dir(&dir).await
-                && !self.0.metadata(dir.clone()).await.is_ok_and(|m| m.is_dir())
+                && !self.session.metadata(dir.clone()).await.is_ok_and(|m| m.is_dir())
             {
                 return Err(format!("{}: {e}", dir.to_string_lossy()));
             }
         }
-        for (from, to, size) in files {
+        for (from, to, stamp) in files {
+            let size = stamp.size;
             *progress.current.lock().unwrap() = from.display().to_string();
             let failed = |e: String| format!("{}: {e}", to.to_string_lossy());
+            let stored = || async { self.session.metadata(to.clone()).await.map(|m| m.len()) };
+            let key = key(from.to_string_lossy().as_bytes(), to.as_bytes());
+            if progress.is_finished(&key, stamp) && stored().await.is_ok_and(|n| n == size) {
+                progress.done.fetch_add(size, Relaxed);
+                continue;
+            }
             let mut source = tokio::fs::File::open(&from).await.map_err(|e| format!("{}: {e}", from.display()))?;
-            let mut target = self.0.create(to.clone()).await.map_err(|e| failed(sftp_error(e)))?;
+            let started = progress.ledger.lock().unwrap().writing.as_ref() == Some(&(key.clone(), stamp));
+            let resumed = match started && stamp.modified.is_some() {
+                true => self.reopen(&to, &mut source, size).await.map_err(failed)?,
+                false => None,
+            };
+            let mut target = match resumed {
+                Some((target, at)) => {
+                    progress.done.fetch_add(at, Relaxed);
+                    target
+                }
+                None => {
+                    source.seek(SeekFrom::Start(0)).await.map_err(|e| format!("{}: {e}", from.display()))?;
+                    self.session.create(to.clone()).await.map_err(|e| failed(sftp_error(e)))?
+                }
+            };
+            progress.ledger.lock().unwrap().writing = Some((key.clone(), stamp));
             progress.copy(&mut source, &mut target).await.map_err(failed)?;
-            target.close().await.map_err(|e| failed(text(e)))?;
-            let sent = self.0.metadata(to.clone()).await.map_err(|e| failed(sftp_error(e)))?.len();
+            target.close().await.map_err(|e| failed(io_error(e)))?;
+            let sent = stored().await.map_err(|e| failed(sftp_error(e)))?;
             if sent < size {
                 return Err(failed(format!("{size}바이트 중 {sent}바이트만 저장됐습니다.")));
             }
+            progress.finish(key, stamp);
         }
         Ok(())
     }
 
-    /// 파일이나 폴더를 `dir` 안으로 받습니다. 폴더가 이미 있으면 합치고, 파일은 덮어씁니다.
+    /// 보내다가 만 서버 파일을 열고 이어 쓸 자리로 옮깁니다. 이어 갈 수 없으면 `None`입니다.
+    async fn reopen(
+        &self,
+        to: &RemotePath,
+        source: &mut tokio::fs::File,
+        size: u64,
+    ) -> Result<Option<(russh_sftp::client::fs::File, u64)>, String> {
+        let Ok(mut target) = self.session.open_with_flags(to.clone(), OpenFlags::READ | OpenFlags::WRITE).await else {
+            return Ok(None);
+        };
+        let stored = target.metadata().await.map_err(sftp_error)?.len();
+        let at = if stored > size { 0 } else { stored.saturating_sub(REWIND) };
+        let at = align(source, &mut target, at).await?;
+        Ok((at > 0).then_some((target, at)))
+    }
+
+    /// 파일이나 폴더를 `dir` 안으로 받습니다. 폴더가 이미 있으면 합치고, 파일은 덮어씁니다. 중간에 멈추면 받던
+    /// 임시 파일을 남기고, 같은 파일을 다시 받을 때 원본이 그대로이면 이어서 받습니다.
     pub async fn download(&self, entry: &Entry, dir: &Path, progress: &Progress) -> Result<(), String> {
-        let mut partial = None;
-        let result = progress.run(self.download_all(entry, dir, progress, &mut partial)).await;
-        if let Some(path) = partial {
-            let _ = tokio::fs::remove_file(path).await;
+        let result = progress.run(self.download_all(entry, dir, progress)).await;
+        let partial = progress.ledger.lock().unwrap().partial.clone();
+        if let Some(path) = partial.filter(|_| result.is_err()) {
+            // 마지막 쓰기가 끝나 파일이 풀려야 이어받거나 지울 수 있습니다.
+            let _ = open_partial(&path, false).await;
         }
         result
     }
 
-    async fn download_all(
-        &self,
-        entry: &Entry,
-        dir: &Path,
-        progress: &Progress,
-        partial: &mut Option<PathBuf>,
-    ) -> Result<(), String> {
+    /// 받는 중에 쓰는 이름입니다. 원본이 바뀌면 이름도 달라지므로 다른 내용을 이어 붙이지 않습니다.
+    fn partial(&self, from: &Entry, to: &Path) -> PathBuf {
+        let (size, modified) = (from.size.to_le_bytes(), from.modified.unwrap_or(0).to_le_bytes());
+        // FNV-1a입니다. 앱을 다시 켜도 같은 값이어야 합니다.
+        let bytes = self.origin.bytes().chain([0]).chain(from.path.as_bytes().iter().copied()).chain([0]);
+        let hash = bytes.chain(size).chain(modified).fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        });
+        let mut name = to.as_os_str().to_owned();
+        name.push(format!(".{hash:016x}.{PARTIAL}"));
+        name.into()
+    }
+
+    async fn download_all(&self, entry: &Entry, dir: &Path, progress: &Progress) -> Result<(), String> {
+        let mut entry = entry.clone();
+        if !entry.dir {
+            // 목록을 읽은 뒤에 바뀌었을 수 있습니다.
+            let failed = |e| format!("{}: {}", entry.path.to_string_lossy(), sftp_error(e));
+            let now = self.session.metadata(entry.path.clone()).await.map_err(failed)?;
+            (entry.size, entry.modified) = (now.len(), now.mtime.map(u64::from));
+        }
         let mut used = HashSet::new();
         let (mut dirs, mut files) = (Vec::new(), Vec::new());
         let mut pending = vec![(entry.clone(), dir.join(local_name(&entry.name)))];
@@ -328,22 +594,30 @@ impl Sftp {
             let path = from.path.to_string_lossy().into_owned();
             *progress.current.lock().unwrap() = path.clone();
             let failed = |e: String| format!("{path}: {e}");
-            let mut temp = to.clone().into_os_string();
-            temp.push(PARTIAL);
-            let temp = PathBuf::from(temp);
-            let mut source = self.0.open(from.path.clone()).await.map_err(|e| failed(sftp_error(e)))?;
-            // 이름이 같은 파일이 있으면 지우지 않고 오류로 끝냅니다.
-            let create = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&temp).await;
-            let mut target = create.map_err(|e| match e.kind() {
-                ErrorKind::AlreadyExists => format!("{}: 받다가 만 파일이 남아 있습니다.", temp.display()),
-                _ => format!("{}: {e}", temp.display()),
-            })?;
-            *partial = Some(temp.clone());
+            let stamp = Stamp { size: from.size, modified: from.modified.map(u128::from) };
+            let key = key(from.path.as_bytes(), to.to_string_lossy().as_bytes());
+            if progress.is_finished(&key, stamp) && tokio::fs::metadata(&to).await.is_ok_and(|m| m.len() == from.size) {
+                progress.done.fetch_add(from.size, Relaxed);
+                continue;
+            }
+            let temp = self.partial(&from, &to);
+            let local = |e: std::io::Error| format!("{}: {e}", temp.display());
+            let mut source = self.session.open(from.path.clone()).await.map_err(|e| failed(sftp_error(e)))?;
+            let mut target = open_partial(&temp, true).await.map_err(local)?;
+            let old = progress.ledger.lock().unwrap().partial.replace(temp.clone());
+            if let Some(old) = old.filter(|old| *old != temp) {
+                let _ = tokio::fs::remove_file(old).await;
+            }
+            let stored = target.metadata().await.map_err(local)?.len();
+            let at = if stamp.modified.is_none() || stored > from.size { 0 } else { stored };
+            let at = align(&mut target, &mut source, at).await.map_err(failed)?;
+            target.set_len(at).await.map_err(local)?;
+            progress.done.fetch_add(at, Relaxed);
             progress.copy(&mut source, &mut target).await.map_err(failed)?;
             drop(target);
             let _ = source.close().await;
             tokio::fs::rename(&temp, &to).await.map_err(|e| format!("{}: {e}", to.display()))?;
-            *partial = None;
+            progress.finish(key, stamp);
         }
         Ok(())
     }
@@ -364,6 +638,19 @@ fn entry(name: String, path: RemotePath, meta: &russh_sftp::client::fs::Metadata
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modes_are_written_like_ls() {
+        for (mode, expected) in [
+            (0o644, "rw-r--r--"),
+            (0o100755, "rwxr-xr-x"),
+            (0o41777, "rwxrwxrwt"),
+            (0o4711, "rws--x--x"),
+            (0o2640, "rw-r-S---"),
+        ] {
+            assert_eq!(mode_text(mode), expected, "{mode:o}");
+        }
+    }
 
     #[test]
     fn remote_paths_keep_bytes() {
