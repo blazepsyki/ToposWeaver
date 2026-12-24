@@ -2,7 +2,7 @@
 
 - 검토일: 2026-11-09, 한국 시간 기준입니다.
 - ToposWeaver 기준: `d5fb4954377ab1824b8674c6f094a80848c98f71`, 버전 0.1.2입니다.
-- 상태: **2026-12-23에 채택해 적용했습니다.** 결과는 [K05 기록](development-plan.md#k05-terminal-교체-기록)에 있습니다. 아래 본문은 채택 전의 검토 내용이며 "현재"는 검토일 기준입니다.
+- 상태: **2026-12-23에 채택해 적용했습니다.** 결과는 [K05 기록](development-log.md#k05-terminal-교체-기록)에 있습니다. 아래 본문은 채택 전의 검토 내용이며 "현재"는 검토일 기준입니다.
 - 확인 범위: 로컬 소스, 공식 저장소의 manifest·구현·API 문서와 crates.io metadata입니다. 후보를 연결한 Windows 빌드, GUI·실서버 동작, 성능은 검증하지 않았습니다.
 - **확인**은 조회한 소스·API의 사실, **판단**은 ToposWeaver에 대한 적용 제안, **미검증**은 추가 실행이 필요한 항목입니다.
 
@@ -12,7 +12,7 @@
 
 Alacritty renderer와 창·입력 계층을 함께 가져오면 OpenGL·`winit`·앱 내부 타입의 통합 범위가 커집니다. core 교체와 renderer·PTY 교체는 별도 작업으로 검증합니다. `crossfont`와 `copypasta`는 기존 `iced` 기능으로 충족하지 못하는 요구가 확인될 때 검토합니다.
 
-이 검토는 [개발 계획의 K05](development-plan.md#개발-우선순위)에 해당합니다. K03의 서버 신뢰 검증과 K04의 연결 취소·종료 문제는 terminal core 변경과 별도로 남습니다.
+이 검토는 [개발 계획의 K05](development-plan.md#작업-목록)에 해당합니다. K03의 서버 신뢰 검증과 K04의 연결 취소·종료 문제는 terminal core 변경과 별도로 남습니다.
 
 ## 현재 ToposWeaver와 교체 경계
 
@@ -143,4 +143,4 @@ flowchart LR
 - WezTerm 소스: `458a100c1bf4134d36cb5c42dd90e4c8266d9e1a`입니다.
 - crates.io 조회: [alacritty](https://crates.io/api/v1/crates/alacritty), [alacritty_terminal](https://crates.io/api/v1/crates/alacritty_terminal), [alacritty_config](https://crates.io/api/v1/crates/alacritty_config), [alacritty_config_derive](https://crates.io/api/v1/crates/alacritty_config_derive), [iced_term](https://crates.io/api/v1/crates/iced_term), [wezterm-term](https://crates.io/api/v1/crates/wezterm-term)입니다.
 
-실제 채택 결과는 [개발·검증 계획](development-plan.md)의 K05 및 검증 기록에 날짜·commit·target·환경·통과/실패/미검증을 구분해 남깁니다. 이 문서의 제안을 구현 완료로 옮기지 않습니다.
+실제 채택 결과는 [개발 기록](development-log.md#k05-terminal-교체-기록)에 날짜·commit·target·환경·통과/실패/미검증을 구분해 남깁니다. 이 문서의 제안을 구현 완료로 옮기지 않습니다.

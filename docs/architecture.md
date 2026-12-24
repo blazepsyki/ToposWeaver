@@ -1,14 +1,13 @@
 # 구조와 구현 현황
 
-현재 구현은 이 문서에서, 추가 기능·검증 계획은 [개발·검증 계획](development-plan.md), 실행 방법은 [README](../README.md)에서 관리합니다.
+현재 구현은 이 문서에서, 남은 작업과 검증은 [개발·검증 계획](development-plan.md), 날짜별 기록은 [개발 기록](development-log.md), 실행 방법은 [README](../README.md)에서 관리합니다.
 
-- 정리일: 2026-10-06, 한국 시간 기준입니다.
-- 현재 버전: ToposWeaver 0.1.2입니다(이전 이름: kterm). 분석 출발점은 commit `6f4ec55d3d084746febf14ae2e0815875107c0b0`이며 이후 의존성·API 변경을 반영했습니다.
-- **확인**은 소스·의존성·실행 결과, **기존 기록**은 과거 문서의 검증 기록, **추론**은 예상 영향입니다. 문서 통합 후 의존성을 업그레이드하고 RDP API 호환 코드를 수정했습니다. 현재 검증·예외는 개발 계획에 기록합니다.
+- 기준: 2026-12-24, 버전 0.1.2, commit `00f0c7d`입니다. 이전 프로젝트 이름은 kterm입니다.
+- **확인**은 소스·의존성·실행 결과, **기존 기록**은 과거 문서의 검증 기록, **추론**은 예상 영향입니다.
 
 ## 새 화면(GPUI)
 
-실행 파일은 `topos-weaver-gpui`이며 연결·terminal·저장은 아래의 공통 crate를 사용합니다. 이전 `iced` 앱은 새 앱이 대신할 수 있을 때까지 유지합니다.
+실행 파일은 `topos-weaver-gpui`이며 연결·terminal·저장은 아래의 공통 crate를 사용합니다. 이전 `iced` 앱은 [릴리즈를 새 앱으로 바꿀 때](development-plan.md#새-앱으로-전환)까지 유지합니다.
 
 | `topos-ui-gpui` | 역할 |
 |---|---|
@@ -24,7 +23,7 @@
 | [tunnels.rs](../crates/topos-ui-gpui/src/tunnels.rs), [status.rs](../crates/topos-ui-gpui/src/status.rs) | 터널 관리 패널과 서버 상태 패널입니다. |
 | [editor.rs](../crates/topos-ui-gpui/src/editor.rs), [options.rs](../crates/topos-ui-gpui/src/options.rs), [settings_view.rs](../crates/topos-ui-gpui/src/settings_view.rs), [dialogs.rs](../crates/topos-ui-gpui/src/dialogs.rs) | 세션 편집, 연결 설정 항목, 설정 탭, 로그인·서버 신뢰·가져오기·삭제 확인입니다. |
 
-연결 stream은 tokio 작업에서 읽고, 크기를 제한한 채널로 화면 스레드에 넘깁니다. 화면 스레드는 6ms 단위로 처리하고 쉬므로 출력이 많아도 조작할 수 있습니다. 세션을 닫으면 연결에 Shutdown을 보냅니다.
+연결 stream은 tokio 작업에서 읽고, 크기를 제한한 채널로 화면 스레드에 넘깁니다. 화면 스레드는 6ms 단위로 처리하고 쉬므로 출력이 많아도 조작할 수 있습니다. 세션을 닫으면 연결에 Shutdown을 보내고 2초 뒤 읽기 작업을 중단합니다. 연결되기 전이면 바로 중단합니다. 남은 문제는 [LIFE-02·03](#확인된-문제)에 있습니다.
 
 파일 패널과 상태 패널은 terminal이 연 SSH 연결에 channel을 추가해 사용합니다. 전송 탭과 터널은 각각 SSH 연결을 새로 엽니다.
 
@@ -58,7 +57,7 @@ flowchart LR
 | [model.rs](../src/app/model.rs), [state.rs](../src/app/state.rs), [message.rs](../src/app/message.rs) | 탭, 프로토콜·설정 종류, 전역 상태와 메시지입니다. |
 | [update.rs](../src/app/update.rs) | 연결 시작, 세션 ID 라우팅, 입력 송신과 화면·설정·탭 상태 변경입니다. |
 | [subscription.rs](../src/app/subscription.rs) | 화면별 keyboard·mouse·IME·window 이벤트 수집입니다. |
-| [remote_keys.rs](../src/app/remote_keys.rs) | `iced` 키 이벤트를 scancode·Unicode 입력으로 바꿉니다. GPUI는 scancode를 직접 받으므로 전환할 때 제거합니다. |
+| [remote_keys.rs](../src/app/remote_keys.rs) | `iced` 키 이벤트를 scancode·Unicode 입력으로 바꿉니다. 새 앱은 Windows 메시지에서 scancode를 읽으므로 쓰지 않습니다. |
 | [terminal_keys.rs](../src/app/terminal_keys.rs) | `iced` 키 이벤트를 `topos_terminal::input::Key`로 바꿉니다. |
 | [view.rs](../src/ui/view.rs), [settings.rs](../src/ui/settings.rs) | Welcome·terminal·원격 화면·설정·탭·창 컨트롤입니다. |
 | [terminal.rs](../src/terminal.rs) | terminal 화면을 Canvas로 그리고 마우스·IME를 연결하는 위젯입니다. |
@@ -95,20 +94,20 @@ flowchart LR
 
 ### 세션과 연결 계약
 
-앱의 탭은 Welcome·Settings·Session 중 하나입니다. `Session`은 ID, 이름, 화면(terminal 또는 원격 화면)과 입력 sender를 가지며, 없어질 때 연결에 Shutdown을 보냅니다. 이전 앱에는 저장 연결 프로필이나 명시적인 연결 수명주기 상태가 없습니다. 새 앱은 저장 세션과 `Link`(연결 중·연결됨·끝남)를 사용합니다. Welcome 입력값과 protocol 선택은 전역 `State`에서 공유합니다.
+`Session`은 ID, 이름, 화면(terminal 또는 원격 화면)과 입력 sender를 가지며, 없어질 때 연결에 Shutdown을 보냅니다. 새 앱은 저장 세션(`Profile`)과 연결 상태 `Link`(연결 중·연결됨·끝남)를 따로 둡니다. 이전 앱에는 둘 다 없습니다.
 
 `ConnectionEvent`는 Connected·Data·Frames·Disconnected·Error이고, `ConnectionInput`은 Data·Resize·RemoteInput·SyncKeyboardIndicators·ReleaseAllModifiers·Shutdown입니다. terminal은 바이트를, 원격 화면은 scancode·Unicode·mouse 입력을 주로 사용합니다. Resize의 cols/rows는 terminal에서 문자 수, 원격 화면에서 pixel 크기입니다.
 
-연결 이벤트는 `Task::run`의 stream으로 앱에 전달됩니다. SSH·Telnet·Serial·PTY는 unfold 기반 상태를, RDP/VNC는 worker와 채널을 사용합니다. VNC worker는 앱의 Tokio runtime에서, RDP worker는 세션별 전용 스레드에서 실행합니다. 구조가 같다고 종료·재시도 정책도 같지는 않습니다.
+연결 이벤트는 stream으로 앱에 전달됩니다. 새 앱은 stream이 끝날 때까지 읽습니다. SSH·Telnet·Serial·PTY는 unfold 기반 상태를, RDP/VNC는 worker와 채널을 사용합니다. VNC worker는 앱의 Tokio runtime에서, RDP worker는 세션별 전용 스레드에서 실행합니다. SSH는 끝난 뒤 stream을 끝내지만 Telnet·Serial·PTY는 처음 상태로 돌아가 다시 연결합니다.
 
 ### terminal 경로
 
 1. 앱이 연결 이벤트를 세션 ID로 찾아 `Session::handle_event`에 넘깁니다.
 2. `Session`이 바이트를 `Terminal::advance`에 넣고, 프로그램에 돌려줄 응답을 연결로 보냅니다.
-3. `TerminalView`가 `Terminal::cells`와 `cursor`를 읽어 그립니다. `revision`이 바뀌었을 때만 다시 그립니다.
+3. 화면이 `Terminal::cells`와 `cursor`를 읽어 그립니다. 새 앱은 `session_panel.rs`와 `paint.rs`, 이전 앱은 `TerminalView`입니다.
 4. 키·확정된 글자·붙여넣기·마우스·포커스는 `Session`을 거쳐 현재 terminal mode에 맞는 바이트로 나갑니다.
 
-화면 상태와 제어 시퀀스 처리는 `alacritty_terminal 0.26.0`이 맡습니다. history 상한은 10,000줄이며 폰트·셀 크기는 고정입니다. 래퍼에서 더하거나 정한 동작은 다음과 같습니다.
+화면 상태와 제어 시퀀스 처리는 `alacritty_terminal 0.26.0`이 맡습니다. history 상한은 10,000줄이며 글꼴은 D2Coding입니다. 새 앱에서는 글자 크기를 바꿀 수 있습니다. 래퍼에서 더하거나 정한 동작은 다음과 같습니다.
 
 - 폭이 두 칸인 글자의 한쪽만 지워지면 나머지 반쪽도 지웁니다. core는 반쪽을 남깁니다.
 - 동기화 출력(`?2026`)이 끝나지 않으면 150ms 뒤에 앱이 `flush_expired_sync`를 호출해 화면에 표시합니다.
@@ -123,22 +122,24 @@ flowchart LR
 
 RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다. RGBA는 `Arc<Vec<u8>>` 기반이며 `source_id`는 세션 간 texture 혼합을 방지하고 `frame_seq`는 중복 업로드를 줄입니다. 첫 rect-only 배치와 큰 rect 배치는 full upload로 승격합니다.
 
-Renderer는 full 또는 dirty rectangle을 texture에 업로드하고 WGSL에서 화면비를 유지합니다. 공통 keyboard 정책 뒤 RDP는 FastPath 입력, VNC는 key/pointer 이벤트로 변환합니다. mouse 좌표는 현재 고정 sidebar·header offset으로 계산합니다. pane별 viewport·focus 정책은 없습니다.
+새 앱은 바뀐 영역이 걸친 조각 이미지만 다시 올리고 화면비를 유지해 그립니다. 마우스 좌표는 패널이 실제로 그려진 위치에서 계산하며, 키는 포커스가 있는 패널의 세션에만 보냅니다. RDP는 FastPath 입력, VNC는 key/pointer 이벤트로 변환합니다.
+
+이전 앱은 full 또는 dirty rectangle을 texture에 업로드하고 WGSL에서 화면비를 유지합니다. 마우스 좌표를 고정된 sidebar·header 크기로 계산합니다.
 
 ## 프로토콜별 구현
 
 | 프로토콜 | 현재 구현 | 누락·검증 상태 |
 |---|---|---|
-| [SSH](../crates/topos-protocols/src/ssh.rs) | `russh` password 인증, 서버 키 확인, PTY/shell, keepalive, window change입니다. `Client` 하나를 여러 channel이 함께 쓰며 SFTP·터널·상태 읽기가 이를 사용합니다. | 개인키·agent·MFA·gateway가 없습니다. 채널이 닫히면 연결 종료로 처리합니다. |
-| [Telnet](../crates/topos-protocols/src/telnet.rs) | `nectar` codec, TCP 송수신, IAC escape, NAWS 전송입니다. | 옵션 이벤트를 대부분 무시하고 echo·line ending 설정이 반영되지 않습니다. 평문 통신입니다. |
-| [Serial](../crates/topos-protocols/src/serial.rs) | 비동기 read/write split, data bits·stop bits·parity·hardware flow control입니다. | 실물 검증, 포트 탐색·break·신호 제어가 남아 있습니다. |
-| 로컬 PTY | 탐지한 CMD·PowerShell·Bash 실행, reader thread, 입력·resize입니다. | 셸 설정 적용·자식 종료 확인·EOF 전파가 부족하며 자체 Unix runtime은 없습니다. |
-| [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 인증서 지문 확인·공개키 추출 → connect_finalize → ActiveStage입니다. | domain·오류 분류·취소·재접속·종료가 부족합니다. |
+| [SSH](../crates/topos-protocols/src/ssh.rs) | `russh` password 인증, 서버 키 확인, PTY/shell, keepalive, window change입니다. `Client` 하나를 여러 channel이 함께 쓰며 SFTP·터널·상태 읽기가 이를 사용합니다. | 개인키·agent·MFA·gateway와 접속 제한 시간이 없습니다. |
+| [Telnet](../crates/topos-protocols/src/telnet.rs) | `nectar` codec, TCP 송수신, IAC escape, NAWS 전송입니다. | 옵션 이벤트를 대부분 무시하고 echo·line ending 설정이 없습니다. 끝난 뒤 다시 접속합니다(LIFE-03). 평문 통신입니다. |
+| [Serial](../crates/topos-protocols/src/serial.rs) | 비동기 read/write split, data bits·stop bits·parity·hardware flow control, 포트 목록입니다. | 실물 검증, break·신호 제어가 남아 있습니다. 끝난 뒤 다시 엽니다(LIFE-03). |
+| 로컬 PTY | 탐지한 CMD·PowerShell·Bash 실행, reader thread, 입력·resize입니다. | 셸이 끝나도 알리지 않습니다(LIFE-03). WSL 배포판 선택과 자체 Unix runtime이 없습니다. |
+| [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 인증서 지문 확인·공개키 추출 → connect_finalize → ActiveStage입니다. | domain 입력, 접속 중 크기 변경, 접속 제한 시간이 없습니다. 접속 중에 닫으면 바로 끊지 않습니다(LIFE-02). |
 | [VNC](../crates/topos-protocols/src/vnc.rs) | TCP timeout, 인증, ZRLE·Tight·Raw·DesktopSizePseudo, 선택적 CopyRect·CursorPseudo, view-only·shared·재시도입니다. | JPEG·OS clipboard·SetDesktopSize와 서버별 검증이 남아 있습니다. |
 
 ### RDP 상세
 
-- 초기 해상도는 Welcome preset에서 선택합니다. 1280×720 고정이라는 과거 기록은 현재와 다릅니다.
+- 새 앱은 세션에 저장한 해상도를 쓰고, 정하지 않았으면 패널 크기에 맞춥니다. 이전 앱은 Welcome preset에서 선택합니다.
 - FastPath·slow-path bitmap fallback, RDP6 32bpp·RLE 16/24bpp·비압축 pixel 변환과 RemoteFX 경로가 있습니다. NSCodec은 현재 협상하지 않습니다.
 - GFX PDU는 ironrdp-egfx에서 가져옵니다. Drdynvc의 `GfxProcessor`에 ZGFX 처리·surface 생성/삭제/매핑·frame acknowledge와 Uncompressed WireToSurface1 경로가 있습니다. 다른 codec과 일부 명령은 처리하지 않습니다.
 - NLA 옵션을 `enable_credssp`에 전달합니다. domain과 Kerberos config는 `None`이며 TLS 신뢰는 별개입니다.
@@ -151,38 +152,61 @@ Renderer는 full 또는 dirty rectangle을 texture에 업로드하고 WGSL에서
 
 원본 framebuffer에 RawImage·CopyRect를 반영하고 cursor overlay를 합성합니다. 주기 Refresh와 healing FullRefresh, rect 배치 병합·full-upload 승격, 성능 계측 경로가 있습니다. 튜닝값 일부는 전역 설정으로 변경할 수 있습니다.
 
-자동 재시도는 설정이 켜진 경우 오류 분류와 지수 backoff를 사용합니다. TCP connect만 timeout으로 감싸며 handshake·재시도 대기·연결 전 취소 정책은 부족합니다. 서버 크기 변경 수신과 클라이언트 SetDesktopSize 요청은 다른 기능입니다. 현재 Resize는 FullRefresh만 요청합니다.
+자동 재시도는 설정이 켜진 경우 오류 분류와 지수 backoff를 사용합니다. TCP connect에만 제한 시간이 있으며 handshake와 재시도 대기는 취소할 수 없습니다(LIFE-02). 서버 크기 변경 수신과 클라이언트 SetDesktopSize 요청은 다른 기능입니다. 현재 Resize는 FullRefresh만 요청합니다.
 
 ## 설정과 저장
 
-기본값과 다른 필드만 실행 파일 옆 JSON에 저장합니다. 파일 미존재·read/parse 실패 시 기본값으로 시작하고 write 실패는 로그만 남깁니다. text 변경마다 update에서 동기 write를 호출하며 atomic replace·debounce·schema version은 없습니다. 연결 profile과 비밀번호는 포함되지 않습니다.
+파일은 실행 파일 옆 또는 `--data-dir`로 정한 폴더에 둡니다. 비밀번호는 어느 파일에도 저장하지 않습니다.
+
+| 파일 | 내용 | 읽지 못했을 때 |
+|---|---|---|
+| `topos_weaver_settings.json` | 연결 설정의 전역 값입니다. 기본값과 다른 항목만 저장합니다. 두 앱이 함께 씁니다. | 기본값으로 시작하고, 다음에 저장할 때 덮어씁니다(CFG-02). |
+| `topos_weaver_ui.json` | 새 앱의 화면 설정입니다. | 위와 같습니다. |
+| `topos_weaver_sessions.json` | 저장 세션입니다. 형식 버전이 있습니다. | 저장을 막아 원래 파일을 보존합니다. |
+| `topos_weaver_tunnels.json`, `topos_weaver_trusted.json` | 터널과 승인한 서버의 지문입니다. | 오류를 표시하고 파일을 보존합니다. |
+
+새 앱은 임시 파일에 쓴 뒤 이름을 바꾸고, 저장에 실패하면 화면에 알립니다. 이전 앱은 바로 덮어쓰고 실패를 로그에만 남깁니다. 진단 로그는 실행한 위치의 `logs` 폴더에 생깁니다.
+
+연결 설정이 실제로 반영되는 범위입니다. 새 앱은 반영되는 항목만 화면에 표시합니다.
 
 | 상태 | 설정 |
 |---|---|
 | 연결에 반영됩니다. | SSH keepalive·terminal type, Serial data/stop bits·parity·flow control, RDP NLA·audio·color depth·font smoothing·composition, VNC cursor·CopyRect·shared·view-only·TCP timeout·튜닝값입니다. |
 | VNC에만 반영됩니다. | 전역 AutoReconnect입니다. |
-| 저장되지만 실행에 반영되지 않습니다. | CommonTimeout, SSH UseAgentForwarding, Telnet LineEnding·EchoLocally, Local DefaultShell·StartupArgs·LoginMode, CompactTabStyle입니다. |
-| 화면 placeholder입니다. | Theme 폰트·색상, View/Help 더미 항목입니다. |
+| 이전 앱에만 있고 실행에 반영되지 않습니다. | CommonTimeout, SSH UseAgentForwarding, Telnet LineEnding·EchoLocally, Local DefaultShell·StartupArgs·LoginMode, CompactTabStyle입니다. |
+| 이전 앱의 동작하지 않는 화면입니다. | Theme 폰트·색상, View/Help 더미 항목입니다. |
 
 ## 확인된 문제
 
-이 절은 사실과 예상 영향을 기록합니다. 수정 순서·완료 조건은 [개발 우선순위](development-plan.md#개발-우선순위)에서 관리합니다.
+사실과 예상 영향을 기록합니다. 수정 순서와 완료 조건은 [작업 목록](development-plan.md#작업-목록)에서 관리합니다.
 
-| ID | 확인한 사실 | 영향·추론 |
-|---|---|---|
-| SEC-01 | 해결했습니다. 수정 전에는 SSH 서버 키를 무조건 허용했습니다. 새 앱은 처음 보는 키를 묻고 바뀐 키를 경고합니다. | 이전 앱은 묻는 창이 없어 처음 보는 키를 허용하고, 저장한 지문이나 `known_hosts`와 다른 키만 거절합니다. |
-| SEC-02 | 해결했습니다. 수정 전에는 RDP의 모든 인증서를 허용했습니다. 지금은 비밀번호를 보내기 전에 인증서의 SHA-256 지문을 SEC-01과 같은 방식으로 확인합니다. | 발급 기관은 검사하지 않습니다. 이유와 다른 선택지는 [결정 사항](decisions.md#서버-신뢰와-비밀번호)에 있습니다. |
-| SEC-03 | 수정 전 VNC Text 본문이 Data → update info 로그 → 파일로 전달되었습니다. K02에서 해당 경로를 제거하고 byte 길이만 debug 로그에 남깁니다. | 본문·개행을 포함한 clipboard 입력의 진단 로그 제외 회귀가 통과했습니다. OS clipboard 연동은 아직 없습니다. |
-| TERM-01~04 | 아래 최초 분석에서 4건을 재현했습니다. K05에서 terminal을 교체한 뒤 네 건의 회귀 시험이 모두 통과합니다. | 확인한 프로그램은 [K05 기록](development-plan.md#k05-terminal-교체-기록)에 있습니다. |
-| LIFE-01 | `rdp.rs`의 handle_rdp_input에서 Shutdown은 Ok(())만 반환하고 worker 루프를 종료하지 않습니다. | 종료가 지연될 수 있습니다. 실제 누수는 미측정입니다. |
-| LIFE-02 | 연결 전 sender가 없고 VNC handshake·retry sleep은 취소·전체 timeout이 부족합니다. | 연결 중 탭 닫기·인증 대기에서 취소가 지연될 수 있습니다. |
-| LIFE-03 | Telnet·Serial 오류 후 초기 상태로 돌아갑니다. SSH는 2026-12-23부터 채널이 닫히면 종료 상태로 바꿉니다. PTY kill/wait는 명시적으로 관리하지 않습니다. | 재시도·상태 불일치·프로세스 종료 문제의 빈도와 누수는 미측정입니다. |
-| RDP-01 | encode_resize 호출은 있으나 DisplayControlClient 등록이 없습니다. | ironrdp-session 0.15.0은 채널이 없으면 None을 반환합니다. 동적 resize가 미완입니다. |
-| RDP-02 | GFX capability 광고보다 codec·명령 처리가 좁습니다. | 서버별 화면 누락 가능성을 검증하고 협상·fallback을 보완해야 합니다. |
-| VNC-01 | Tight 협상 후 `vnc.rs`의 JpegImage를 무시합니다. | JPEG 영역 갱신이 누락될 수 있습니다. 모든 Tight 접속 실패를 뜻하지는 않습니다. |
-| CFG-01 | 일부 저장 설정을 연결·layout에서 읽지 않습니다. | UI와 실제 동작이 다릅니다. |
-| PERF-01 | unbounded 채널·frame clone·설정 동기 write가 있습니다. CSI별 파일 쓰기는 K02에서 제거했습니다. | 대량 출력·고해상도에서 메모리·입력 지연 증가 가능성이 있습니다. 성능은 미측정입니다. |
-| INPUT-01 | mouse 고정 offset, 원격 keyboard·CursorMoved의 viewport 제한 부재입니다. | 분할·sidebar·focus 변경에서 좌표·라우팅 오류가 예상됩니다. |
+### 남은 문제
+
+| ID | 확인한 사실 | 영향 | 작업 |
+|---|---|---|---|
+| LIFE-02 | 접속 중인 RDP와 VNC는 탭을 닫아도 바로 끊기지 않습니다. 응답이 없는 서버에서는 20초 뒤에도 연결이 남아 있었습니다. VNC 작업은 자기 입력 채널의 송신 쪽을 갖고 있어, 닫은 뒤에 접속되면 계속 유지됩니다. SSH는 바로 끊습니다. | 보이지 않는 연결이 남습니다. | K04 |
+| LIFE-03 | Telnet과 Serial은 끊기거나 실패한 뒤 stream을 계속 읽으면 처음부터 다시 연결합니다. 없는 Serial 포트는 쉬지 않고 반복합니다. 로컬 셸은 프로그램이 끝나도 알리지 않습니다. | 원하지 않는 재접속, 불필요한 CPU 사용과 로그 증가, 잘못된 연결 표시가 생깁니다. | K04 |
+| LIFE-04 | VNC의 TCP 접속을 빼면 접속과 로그인에 제한 시간이 없습니다. | 응답이 없는 서버를 오래 기다립니다. 화면에서 취소할 수는 있습니다. | K04 |
+| RDP-01 | `encode_resize` 호출은 있으나 DisplayControlClient를 등록하지 않아 요청이 만들어지지 않습니다. | 접속 중에 창 크기를 바꿔도 원격 해상도가 그대로입니다. | K15 |
+| RDP-02 | GFX에서 비압축 영역만 처리하고 다른 codec은 로그만 남기고 버립니다. | GFX를 쓰는 서버에서 화면 일부가 빠질 수 있습니다. | K06 |
+| VNC-01 | Tight 협상 뒤 받은 JPEG 영역을 버립니다. | 서버가 JPEG를 보내면 그 영역이 갱신되지 않습니다. | K06 |
+| CFG-02 | 읽을 수 없는 전역 설정과 화면 설정 파일은 기본값으로 바뀌고, 다음 저장 때 덮어씁니다. | 손상된 파일에 남아 있던 값을 잃습니다. | K07 |
+| CFG-03 | 진단 로그를 실행한 위치의 `logs` 폴더에 만듭니다. | 바로가기나 다른 폴더에서 실행하면 로그가 흩어집니다. | K07 |
+| PERF-01 | 연결 작업 안의 채널에는 크기 제한이 없습니다. 새 앱의 화면으로 넘기는 채널만 64개로 제한합니다. 설정은 바꿀 때마다 바로 씁니다. | 화면보다 빠르게 쏟아지는 출력에서 메모리가 늘 수 있습니다. 측정하지 않았습니다. | K17 |
+
+LIFE-02·03은 2026-12-24에 가짜 서버로 재현했습니다. 조건과 결과는 [개발 기록](development-log.md#2026-12-24-연결-종료-점검)에 있습니다. LIFE-04, RDP, VNC, CFG, PERF 항목은 소스에서 확인했습니다.
+
+이전 `iced` 앱에만 있는 문제는 두 가지입니다. 일부 설정이 저장만 되고 반영되지 않으며(CFG-01), 원격 화면의 마우스 좌표를 고정 크기로 계산합니다(INPUT-01). 새 앱에서는 해결했으므로 이전 앱은 고치지 않습니다.
+
+### 해결한 문제
+
+| ID | 해결한 내용 |
+|---|---|
+| SEC-01 | SSH 서버 키를 무조건 허용하던 문제입니다. 새 앱은 처음 보는 키를 묻고 바뀐 키를 경고합니다. 이전 앱은 묻는 창이 없어 처음 보는 키를 허용하고, 저장한 지문이나 `known_hosts`와 다른 키만 거절합니다. |
+| SEC-02 | RDP의 모든 인증서를 허용하던 문제입니다. 비밀번호를 보내기 전에 SHA-256 지문을 같은 방식으로 확인합니다. 발급 기관은 검사하지 않습니다. 이유는 [결정 사항](decisions.md#서버-신뢰와-비밀번호)에 있습니다. |
+| SEC-03 | VNC clipboard 본문이 로그에 남던 문제입니다. byte 길이만 debug 로그에 남깁니다. |
+| TERM-01~04 | 이전 terminal의 오류 네 건입니다. terminal을 교체한 뒤 회귀 시험이 모두 통과합니다. [K05 기록](development-log.md#k05-terminal-교체-기록)에 있습니다. |
+| LIFE-01 | RDP가 Shutdown을 받고도 끝나지 않던 문제입니다. 세션이 입력 채널을 함께 닫으므로 연결된 RDP는 끝납니다. xrdp에 연속 5회 접속하는 시험도 통과합니다. 접속 중에 닫는 경우는 LIFE-02입니다. |
 
 ### terminal 재현 결과
 
@@ -260,7 +284,7 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 |
 | x509-cert | 0.3.2 | Apache-2.0 OR MIT |
 
-역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 이동된 GFX PDU 타입을 사용하기 위해 추가했으며 OpenH264 feature는 켜지 않았습니다. picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 적용 예외는 [업그레이드 기록](development-plan.md#의존성-업그레이드-기록)에 있습니다.
+역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 이동된 GFX PDU 타입을 사용하기 위해 추가했으며 OpenH264 feature는 켜지 않았습니다. picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 변경 내용은 [업그레이드 기록](development-log.md#의존성-업그레이드-기록)에 있습니다.
 
 ### MPL-2.0과 간접 의존성
 
@@ -274,10 +298,8 @@ MPL 코드를 변경하지 않고 직접 컴파일하여 외부 배포하는 경
 - MPL 원문: [LICENSE-MPL-2.0](license/LICENSE-MPL-2.0)입니다.
 - D2Coding: 2026-10-08에 공식 [1.4.0 릴리즈](https://github.com/naver/d2-coding-font/releases/tag/VER1.4.0)의 일반 Regular 파일로 갱신했습니다. `assets/fonts/D2Coding.ttf`로 포함하며 family는 기존과 같은 `D2Coding`입니다. [OFL 원문](../assets/fonts/OFL-1.1.txt)과 [출처·SHA-256·폰트 고지](../assets/fonts/D2Coding-LICENSE-NOTICE.txt)를 함께 배포합니다.
 - [deny.toml](../deny.toml)은 allowlist·exception을 선언합니다. 고지·source 제공 완료를 의미하지는 않습니다.
-- **업그레이드 검증:** `cargo deny check licenses`가 통과했습니다. allowlist의 OpenSSL이 현재 graph에 없어 license-not-encountered 경고가 있습니다. 최초 문서 통합의 offline 실패와 과거 unescaper 경고는 현재 결과와 구분합니다. 과거 기록은 [원본](archived/THIRD_PARTY_LICENSES.md)에 보관합니다.
+- 2026-12-23에 `cargo deny check licenses bans sources`가 통과했습니다. 과거 기록은 [원본](archived/THIRD_PARTY_LICENSES.md)에 보관합니다.
 
-## 근거와 갱신 원칙
+## 갱신 원칙
 
-source 행 번호는 기준 commit입니다. 업그레이드 후 TLS는 Cargo registry의 `ironrdp-tls-0.3.2/src/rustls.rs`, resize는 `ironrdp-session-0.15.0/src/active_stage.rs`, Serial 간접 의존성은 metadata에서 재확인했습니다. 최초 분석의 source 행 번호는 API 변경으로 달라질 수 있습니다.
-
-기능 변경 시 이 문서의 구현·제약과 개발 계획의 검증 결과를 함께 갱신하셔야 합니다. 코드 구현만으로 실서버 검증까지 완료 처리하지 않으셔야 합니다. 이번 업그레이드에서 ironrdp-egfx 0.3.0 게시와 PDU 이동을 확인했습니다. codec 추가 기능은 활성화하지 않았으며 과거 “게시 대기” 기록을 현재 사실로 사용하지 않습니다.
+기능을 바꾸면 이 문서의 구현과 제약, [개발·검증 계획](development-plan.md)의 상태를 함께 고칩니다. 코드 작성만으로 실서버 확인까지 끝난 것으로 적지 않습니다. 의존성을 올리면 위의 표와 라이선스 검사를 다시 확인합니다.

@@ -1,0 +1,246 @@
+# 개발 기록
+
+날짜별 구현 내용과 당시의 검증 결과입니다. 각 기록은 그 시점의 사실이며 현재 상태와 다를 수 있습니다. 지금의 상태와 남은 작업은 [개발·검증 계획](development-plan.md), 현재 구조는 [구조와 구현 현황](architecture.md)에서 확인합니다.
+
+- 새 기록은 위에 추가합니다.
+- 구현, 자동 시험, 실서버 시험, 직접 확인을 구분하고 확인하지 못한 것도 적습니다.
+- 비밀번호, 토큰, clipboard 본문은 적지 않습니다.
+
+## 2026-12-24 연결 종료 점검
+
+개발 계획을 현재 상태에 맞게 고치면서 K04의 남은 문제를 코드로 확인하고 재현했습니다. commit `00f0c7d`의 `topos_protocols::connect`를 새 앱과 같은 방식으로 끝까지 읽고, 127.0.0.1에 만든 가짜 서버를 상대로 시험했습니다. 앱 화면에서는 확인하지 않았으며 제품 코드는 고치지 않았습니다.
+
+| 조건 | 결과 |
+|---|---|
+| Telnet 서버가 연결을 닫음 | 끊김을 알린 뒤 바로 다시 접속합니다. 서버가 닫을 때마다 반복합니다. |
+| Telnet 서버가 접속을 거부 | 오류를 알린 뒤 계속 다시 시도합니다. 약 2초마다 반복했습니다. |
+| 없는 Serial 포트 | 쉬지 않고 오류를 반복합니다. |
+| 로컬 셸 종료(`cmd /c echo hi`) | 10초를 기다려도 끊김을 알리지 않습니다. |
+| 응답이 없는 서버에 접속하는 중에 닫음 | SSH는 바로 끊습니다. RDP와 VNC는 20초 뒤에도 연결이 남아 있습니다. |
+| 접속 중에 닫은 VNC에 서버가 뒤늦게 응답 | 로그인까지 마치고 15초 동안 화면 요청을 계속 보냈습니다. 닫힌 탭의 연결이 남습니다. |
+
+같은 날 `cargo test --locked`는 69 passed·0 failed·16 ignored입니다. GitHub CI는 푸시한 마지막 commit `3606799`까지 성공했습니다. 이후 9개 commit은 푸시하지 않아 CI를 실행하지 않았습니다.
+
+## GPUI 화면 구현 기록
+
+2026-12-23에 [확정한 화면 구성](ui-and-oss-review.md#확정한-화면-구성)대로 새 앱을 `crates/topos-ui-gpui`에 만들었습니다. 저장 세션(K08), MobaXterm 가져오기(K10), 분할·창 분리(K19), 동시 입력(K23)의 일부를 포함합니다.
+
+| 확인 | 결과 |
+|---|---|
+| `cargo test --locked` | 54 passed·0 failed·12 ignored입니다. |
+| 선별 lint·릴리즈 빌드·license·UI 의존성 검사 | 통과했습니다. |
+| 실서버 시험 | 12건 모두 통과했습니다. |
+| 세션 | 저장, 편집 창, 가져오기 미리보기와 추가, 로그인 창, 끊김 안내, 다시 연결을 확인했습니다. |
+| 접속 | 새 앱으로 WSL의 OpenSSH, xrdp, TigerVNC와 로컬 PowerShell·CMD에 접속했습니다. |
+| 한글 | xrdp에서 한/영 전환과 한자 변환, TigerVNC에서 한/영 전환을 확인했습니다. |
+| 화면 | 바둑판 배치, 별도 창과 되돌리기, 전체 보기, 동시 입력, 빠른 실행, 설정, 두 테마, 배경 이미지, 종료 확인을 확인했습니다. |
+| 대량 출력 | release 빌드의 SSH에서 `seq 1 3000000`이 1.9초에 끝났고, 출력 중에 패널을 여닫을 수 있었습니다. |
+
+창에 키와 마우스 메시지를 보내 자동으로 확인했습니다. 다음은 아직 확인하지 않았습니다.
+
+- 실제 키보드를 사용한 IME, 단축키, 붙여넣기입니다.
+- 탭을 끌어 옮기는 조작, 가져오기의 파일 선택 창, 서로 다른 배율의 모니터입니다.
+- Windows RDP 서버, 소리, clipboard, Telnet·Serial 실서버입니다.
+- 많은 세션을 오래 열어 둔 상태입니다.
+
+### 파일·터널·상태 추가
+
+같은 날 남아 있던 선택 항목을 만들었습니다. K03(서버 신뢰), K11(SSH service와 SFTP), K13(터널)의 주요 범위를 포함하며, 정한 내용은 [결정 사항](decisions.md)에 정리했습니다.
+
+| 항목 | 확인한 내용 |
+|---|---|
+| 서버 신뢰 | SSH 키와 RDP 인증서의 첫 확인 창, 저장 후 재접속, 저장한 지문과 다를 때의 경고, 창을 닫으면 접속하지 않는 것을 확인했습니다. |
+| 파일 | 폴더와 300MB 파일 보내기, 폴더 받기, 이동, 이름 바꾸기, 새 폴더, 서버 파일 삭제, 이 컴퓨터의 폴더를 휴지통으로 보내기, 겹치는 이름 확인, 두 목록 사이의 끌어놓기를 확인했습니다. 취소, 폴더 링크, UTF-8이 아닌 이름은 실서버 자동 시험으로 확인했습니다. |
+| 터널 | 만들기, 편집 창, 켜기와 끄기, 연결 수 표시를 확인했습니다. 세 종류의 실제 통신은 실서버 자동 시험으로 확인했습니다. |
+| 서버 상태 | WSL의 값을 3초마다 읽는 것을 확인했습니다. |
+| VNC 파일 보내기 | 열린 SSH 세션의 비밀번호로 전송 탭이 열렸습니다. |
+| RDP 파일 보내기 | 파일을 Windows clipboard에 넣는 것과 xrdp가 파일 목록을 받는 것을 확인했습니다. 시험한 Ubuntu의 xrdp는 파일 내용 읽기를 지원하지 않아 붙여넣기를 끝까지 확인하지 못했습니다. |
+| 화면 | 두 테마와 좁은 창에서 새 화면을 확인했습니다. |
+| `cargo test --locked` | 69 passed·0 failed·16 ignored입니다. |
+| 실서버 시험 | 16건 모두 통과했습니다. |
+
+확인 중에 발견한 문제도 고쳤습니다. terminal의 Tab이 셸로 전달되지 않고 포커스를 옮기던 문제가 있었고, 비활성 창에서 탭을 바꾸면 이전 원격 화면이 키를 계속 받을 수 있었습니다.
+
+추가로 다음은 확인하지 않았습니다.
+
+- Windows RDP 서버에 파일을 붙여넣는 것과 원격에서 복사한 파일을 받는 것입니다.
+- 탐색기에서 끌어다 놓기와 파일 선택 창입니다.
+
+## K05 terminal 교체 기록
+
+2026-12-23에 직접 만든 terminal을 `alacritty_terminal 0.26.0`으로 바꾸고 실행 중인 `Session`을 `topos-core`로 옮겼습니다. 새 terminal의 동작과 제약은 [구조 문서](architecture.md#terminal-경로)에 있습니다. 실제 키보드를 사용한 IME 확인은 남았습니다.
+
+함께 수정한 문제: 보고 있는 탭보다 앞에 있는 탭을 닫으면 다른 탭으로 바뀌던 오류입니다.
+
+| 검증 | 결과 |
+|---|---|
+| `cargo test --locked` | 41 passed·0 failed·12 ignored입니다. |
+| 선별 lint·릴리즈 빌드·license·UI 의존성 검사 | 통과했습니다. |
+| 실서버 시험 | 기존 6건과 OpenSSH의 vim·less·top·tmux, 붙여넣기·긴 한글 줄 지우기 4건이 통과했습니다. |
+| 로컬 셸 시험 | PowerShell 7의 한글 잔상과 CMD의 한글 편집 2건이 통과했습니다. |
+| 앱 화면 | 창을 띄우지 않고 앱 화면을 이미지로 그려 한글·색·속성·emoji·선택·스크롤·조합 중인 글자를 확인했습니다. |
+| 미확인 | 제품 창에서의 실제 키보드·IME 조작, 원격 Windows의 OpenSSH 서버, Telnet·Serial 실서버, 다중 세션 성능입니다. |
+
+출력 처리 속도입니다. release 빌드, 50행 160열에서 화면 그리기를 빼고 측정했습니다. 단위는 MB/s입니다.
+
+| 출력 | 이전 | 새 terminal |
+|---|---|---|
+| 영문 | 67 | 63 |
+| 한글 | 113 | 94 |
+| 색상 | 63 | 93 |
+| 전체 화면 프로그램 | 157 | 101 |
+
+일부 출력은 느려졌지만 시제품에서 잰 최대 출력 속도인 초당 약 16MB보다 빠릅니다.
+
+## 의존성 업그레이드 기록
+
+2026-10-06에 crates.io API의 최신 안정·비-yanked 버전과 실제 Cargo resolution을 확인했습니다. Rust 1.94.0에서 빌드 가능한 범위로 Cargo.toml과 Cargo.lock을 갱신했습니다. 직접 crate의 pre-release를 새로 선택하지 않았으나 IronRDP가 요구하는 간접 crypto pre-release는 남아 있습니다.
+
+| 항목 | 적용 내용 |
+|---|---|
+| RDP | ironrdp 0.14.0 → 0.17.0, 관련 core·input·tokio·tls·dvc·clipboard·audio crate를 함께 갱신했습니다. |
+| 비동기·VNC·Windows | tokio 1.50.0 → 1.53.2, tokio-serial 5.4.5 → 5.5.0, vnc-rs 0.5.3 → 0.6.0, windows-sys 0.59.0 → 0.61.2입니다. |
+| 기타 | bytes·chrono·env_logger·log·futures·tokio-util·bytemuck·serde·serde_json과 호환되는 간접 의존성을 갱신했습니다. |
+| 이미 최신 | iced 0.14.0, nectar 0.4.0, portable-pty 0.9.0, unicode-width 0.2.2, vte 0.15.0은 유지했습니다. |
+| 사용하지 않는 선언 | russh-keys와 직접 async-trait를 제거했습니다. async-trait는 필요한 crate의 간접 의존성으로 남아 있습니다. |
+| 새 직접 의존성 | ironrdp-egfx 0.3.0은 이동된 GFX PDU 타입을 사용하기 위해 추가했습니다. picky-krb는 아래 호환성 제약을 위해 직접 선언합니다. |
+
+### 2026-12-23 russh·IronRDP 업데이트
+
+두 버전 고정을 해제하고 관련 crate를 최신으로 올렸습니다. 의존성 충돌은 IronRDP 0.19가 암호화 crate의 안정 버전을 사용하면서 없어졌습니다. 전체 버전은 [직접 의존성](architecture.md#직접-의존성)에 있습니다.
+
+| 항목 | 적용 내용 |
+|---|---|
+| russh | 0.55.0 → 0.66.2입니다. |
+| IronRDP | 0.17.0 → 0.19.0과 관련 crate입니다. 새 설정 필드에는 이전 버전이 보내던 값을 넣어 접속 정보를 유지했습니다. |
+| picky-krb | 직접 선언을 제거했습니다. |
+| RDP worker | 새 `connect_finalize`를 `tokio::spawn`에 넘길 수 없어 세션별 전용 스레드에서 실행합니다. |
+| RDP 서버 이동 요청 | 지원하지 않으므로 오류를 표시하고 연결을 끝냅니다. |
+| SSH 멈춤 수정 | 이전 버전부터 있던 문제입니다. 출력을 읽지 않는 채널 버퍼가 차서 수신 메시지가 100개 정도 쌓이면 연결이 멈췄습니다. 채널에서 직접 읽고, 보내기는 별도 작업으로 나눴습니다. |
+
+| 검증 | 결과 |
+|---|---|
+| `cargo test --locked` | 22 passed·0 failed입니다. ignored 7건은 terminal 1건과 실서버 시험 6건입니다. |
+| 선별 lint·릴리즈 빌드·license | 통과했습니다. |
+| `cargo deny check advisories` | 취약점이 26건에서 0건이 됐습니다. 마지막 7건은 rustls-webpki 0.103.17, libz-sys 1.1.33, url 2.5.9, serde_json 1.0.157로 올려 해결했습니다. chrono를 포함해 유지보수가 중단된 패키지 알림 8건은 남아 있습니다. |
+| 실서버 시험 6건 | 통과했습니다. OpenSSH의 6MB 출력·3MB 붙여넣기·로그인 실패, xrdp·TigerVNC의 화면과 입력, xrdp 연속 5회 접속, NLA 시험 서버의 로그인·실패입니다. 갱신 전 버전은 SSH 대량 출력만 실패했습니다. |
+| 미확인 | Windows RDP 서버, 소리, 클립보드, RDP 재활성화, 제품 창에서의 실행입니다. |
+
+실서버 시험 방법은 [시제품 안내](../prototypes/README.md#제품-연결-코드-시험)에 있습니다.
+
+### 2026-12-23 연결·설정 코드 분리
+
+연결과 설정을 `topos-core`, `topos-protocols` crate로 옮겼습니다. 화면은 `iced`를 그대로 사용합니다. 모듈 구성은 [구조 문서](architecture.md#모듈과-데이터-흐름)에 있습니다.
+
+- 프로토콜별로 흩어져 있던 연결 시작 코드를 `ConnectRequest`와 `topos_protocols::connect`로 모았습니다.
+- 앱 상태에 따로 두던 설정 값을 `SettingsData` 하나로 합쳤습니다. 설정 파일의 이름·위치·형식은 같습니다.
+- 로그에 표시되는 모듈 이름이 바뀌었습니다. 예: `topos_weaver::connection::rdp` → `topos_protocols::rdp`.
+- 실행 중인 `Session`은 이때 앱에 남겼고, [K05](#k05-terminal-교체-기록)에서 옮겼습니다.
+
+| 검증 | 결과 |
+|---|---|
+| `cargo test --locked` | 25 passed·0 failed·7 ignored입니다. 연결 시작 1건과 VNC 설정 변환 2건을 추가했습니다. |
+| 선별 lint·릴리즈 빌드·license·UI 의존성 검사 | 통과했습니다. |
+| 실서버 시험 6건 | 통과했습니다. |
+| 실행 확인 | 릴리즈 실행 파일이 시작되고 기존 형식의 설정 파일을 읽었습니다. 화면 조작은 확인하지 않았습니다. |
+
+### 최신 버전 적용 예외
+
+**2026-12-23에 해제했습니다.** 아래는 2026-10-06 당시의 기록입니다.
+
+**모든 crate를 무조건 최신으로 적용한 상태는 아닙니다.** 다음 두 제약은 실제 Cargo resolution·컴파일 실패로 확인했습니다. Cargo.toml에서 exact version으로 고정하여 이후 cargo update에서도 같은 실패 조합을 다시 선택하지 않게 했습니다.
+
+| 예외 | 적용 버전 | 확인한 이유 |
+|---|---|---|
+| russh | 0.55.0 유지, 최신 확인값은 0.64.1입니다. | 최신 russh의 curve25519-dalek 5 안정 버전과 IronRDP connector의 picky 7.0.0-rc.25가 고정한 5.0.0-rc.1이 충돌합니다. 중간 버전도 ecdsa·rand_core 제약 또는 pkcs5/RSA API 컴파일 오류가 있어 현재 그래프에서는 기존 버전만 빌드가 확인되었습니다. |
+| picky-krb | 0.12.4, 최신 확인값은 0.12.5입니다. | sspi 0.21.3이 0.12.5에 추가된 GssApiMessageError::InvalidMechanismOid를 처리하지 않아 non-exhaustive match 컴파일 오류가 발생했습니다. |
+
+확인한 russh 실패 범위는 0.64/0.63/0.62 계열의 crypto constraint, 0.61/0.60.2~3의 pre-release 고정, 0.60.1의 pkcs5 함수 변경, 0.59~0.57의 rand_core 고정, 0.56.0의 내부 RSA RNG adapter입니다. upstream을 임의로 fork하거나 암호화 source를 수정하지 않았습니다. 향후 connector·sspi의 호환 버전이 게시되면 두 pin을 함께 재평가하셔야 합니다.
+
+최신값의 근거는 [crates.io API](https://crates.io/api/v1/crates/russh), [IronRDP 0.17.0](https://docs.rs/crate/ironrdp/0.17.0), [EGFX 0.3.0](https://docs.rs/crate/ironrdp-egfx/0.3.0)와 다운로드한 해당 버전의 Cargo.toml·source입니다. 검색 페이지의 cached 버전보다 API와 Cargo의 실제 결과를 우선했습니다.
+
+### API 호환 수정과 검증
+
+수정은 src/connection/rdp.rs의 의존성 API 대응에 집중했습니다.
+
+- GFX PDU를 ironrdp-egfx의 GfxPdu·RawCapabilitySet 변환 API로 옮겼습니다. 기존 custom GfxProcessor를 유지하며 새 codec feature는 켜지 않았습니다.
+- ActiveStageBuilder에 협상한 channel·share ID를 전달하고 DeactivateAll에서 activation factory로 재활성화합니다. 새 share ID·pointer·framebuffer 상태를 반영합니다.
+- 제거된 connector::legacy decode 경로를 pdu::mcs·rdp::headers로 옮기고 새 Config 필드는 기존 동작을 유지하는 기본값으로 설정했습니다.
+- mutable clipboard API와 새 file contents/copy 메시지를 backend 채널로 전달합니다. 실제 파일·이미지 clipboard 동작은 미검증입니다.
+- GFX capability의 wire version과 frame acknowledgement의 고정 byte fixture 테스트 2개를 추가했습니다.
+
+| 검증 | 결과 |
+|---|---|
+| cargo check --locked --all-targets | API 호환 수정 후 통과했습니다. |
+| cargo test --locked | 기존 6개와 새 GFX 2개, 총 8 passed·0 failed입니다. |
+| cargo deny check licenses | 통과했습니다. OpenSSL allowlist가 graph에 없어 license-not-encountered 경고가 있습니다. |
+| cargo build --release --locked | Windows x64 릴리즈 빌드가 통과했습니다. |
+| cargo deny check advisories | GitHub RustSec DB fetch의 네트워크 오류로 검사하지 못했습니다. 취약점이 없다는 판정이 아닙니다. |
+| 실서버·GUI | 이번 업그레이드에서는 실행하지 않았습니다. RDP 재활성화·clipboard·audio, VNC 입력·화면 회귀가 필요합니다. |
+
+기존 FieldFocused·RemoteDisplayInputs dead_code 경고는 남아 있습니다. SSH/RDP trust, terminal 오류·종료 정책 등 기존 P0 문제가 의존성 갱신만으로 해결된 것은 아닙니다. 버전 표·license 구성은 [구조와 구현 현황](architecture.md#의존성과-라이선스)에서 확인하시면 됩니다.
+
+### D2Coding 1.4.0 업데이트
+
+2026-10-08에 포함 폰트를 1.3.2 Build 20180524에서 공식 최신 안정 [1.4.0 Build 20261003](https://github.com/naver/d2-coding-font/releases/tag/VER1.4.0)으로 갱신했습니다. 기존과 같은 일반 Regular 파일을 `assets/fonts/D2Coding.ttf`에 보관합니다. family가 `D2Coding`으로 유지되므로 로딩 코드와 셀 크기는 변경하지 않았습니다.
+
+- GitHub releases/latest API에서 VER1.4.0의 안정 릴리즈 여부를 확인했습니다.
+- 압축 파일 SHA-256이 공식 asset digest와 일치하며 포함한 폰트와 OFL 원문도 압축 파일의 원본 바이트와 일치합니다. 출처·hash는 [폰트 고지](../assets/fonts/D2Coding-LICENSE-NOTICE.txt)에 기록했습니다.
+- TTF의 family·Regular·버전 metadata, ASCII·한글·Powerline·wave dash의 대표 glyph와 Latin/한글 advance 500/1000을 확인했습니다. 실제 GUI의 글자 표시 품질은 별도 검증 대상입니다.
+- `cargo build --release --locked --offline`이 통과했고 생성한 `target/release/kterm.exe`에 새 폰트의 원본 바이트가 포함된 것을 확인했습니다. 기존 dead_code 경고는 남아 있습니다.
+
+## K01·K02 첫 구현 기록
+
+2026-10-06, Windows x64의 현재 작업 트리에서 구현·검증했습니다. commit·릴리즈·GitHub CI 실행 완료를 의미하지 않습니다.
+
+| 작업 | 반영한 내용 | 현재 상태 |
+|---|---|---|
+| K01 | TERM-01~04를 자동 회귀로 옮기고 행 끝·wide cell·resize·cursor 보완 테스트를 추가했습니다. [.github/workflows/windows-ci.yml](../.github/workflows/windows-ci.yml)에 Windows PR check/test·선별 Clippy를 추가했습니다. | 로컬 검증은 통과했습니다. GitHub CI 실행은 미확인입니다. TERM-03은 K05 사유를 명시해 ignored로 유지합니다. |
+| K02 terminal | `wrap_pending` 분리·ECH/EL 범위 삭제·wide continuation 소비·resize cursor 재배치·0 크기 보정·1열 wide glyph 대체를 구현했습니다. | TERM-01·02·04와 경계·resize 회귀가 통과했습니다. 전체 TUI·IME·ConPTY 실기는 미검증입니다. |
+| K02 로그 | VNC clipboard 본문의 Data 전달과 CSI별 파일 쓰기를 제거했습니다. VNC 수신 로그는 byte 길이만 기록하며 본문·개행 제외를 테스트했습니다. | 로그 회귀는 통과했습니다. OS clipboard 기능 추가는 K15입니다. |
+| ConPTY 범위 | 기존 보정은 Windows Local 생성 시에만 활성화하고 다른 terminal은 기본 비활성으로 둡니다. | 원격 CUP/ECH가 다른 wrapped 행을 지우지 않는 회귀가 통과했습니다. Local 보정 자체는 후속 실기 검증이 필요합니다. |
+
+| 실행한 검증 | 결과 |
+|---|---|
+| 수정 전 기존 테스트 | `cargo test --locked --offline`: 8 passed였습니다. |
+| 수정 전 신규 재현 | TERM-01·02·04 실패를 확인했습니다. TERM-03은 별도 구현 대상으로 표시했습니다. |
+| 수정 후 테스트 | `cargo test --locked --offline`: 21 passed·0 failed·1 ignored입니다. |
+| 전체 target 컴파일 | `cargo check --locked --offline --all-targets`: 통과했습니다. 기존 dead_code 경고는 남아 있습니다. |
+| 선별 lint | `cargo clippy --locked --offline --all-targets -- -D clippy::correctness -D unused_imports -D unused_variables`: 통과했습니다. 기존 style·복잡도 등 Clippy 경고는 남아 있습니다. |
+| 릴리즈 빌드 | `cargo build --release --locked --offline`: Windows x64 빌드가 통과했습니다. 실행 파일의 GUI·실서버 smoke는 수행하지 않았습니다. |
+| 전체 formatting | `cargo fmt --all -- --check`: 실패했습니다. 기존 formatting 차이와 Telnet/PTY 파일의 trailing whitespace 오류가 있으며, 이번 변경에서 전체 소스를 일괄 재포맷하지 않았습니다. formatting을 새 CI의 완료 조건으로 추가하지 않았습니다. |
+
+자동 테스트가 통과한 재현과 실서버·GUI 검증을 구분합니다. 다음 착수 대상은 K03의 SSH known_hosts·RDP TLS 정책이며, 연결 전 신뢰 확인을 취소할 수 있도록 K04와 입력·상태 계약을 맞추어야 합니다. K05의 alternate screen과 전체 terminal mode는 당시 구현하지 않았습니다.
+
+## 최초 분석의 기준선
+
+| 항목 | 결과·범위 |
+|---|---|
+| 2026-10-06 소스 분석 | 기존 `cargo test --locked --offline` 6 passed, 0 failed입니다. 설정 persistence 4건·State 2건입니다. |
+| 컴파일 | rustc/cargo 1.94.0에서 test target이 컴파일되었습니다. release·GUI 실행·설치는 이번 분석에서 확인하지 않았습니다. |
+| 경고 | FieldFocused·RemoteDisplayInputs 미사용 dead_code 경고가 있습니다. |
+| terminal | headless 독립 실행으로 오류 4건을 재현했습니다. [결과](architecture.md#terminal-재현-결과)에 있습니다. |
+| 의존성 추적 | TLS verifier 우회, resize의 DisplayControl 전제를 확인했습니다. 실제 서버 handshake·resize 테스트와는 구분합니다. |
+| 문서 통합 | 원본 19개 파일을 SHA-256 검증하여 백업했습니다. Windows metadata로 31개 직접 의존성을 확인했습니다. |
+| 최초 license 검사 | 문서 통합 시 offline cargo-deny는 미캐시 의존성 때문에 실패했습니다. 이후 업그레이드의 online 검사 통과는 위 기록에 있습니다. |
+
+최초 문서 통합 자체는 테스트·실서버 통과 상태를 추가하지 않았습니다. 이후 의존성 업그레이드 검증은 위 기록에서 별도로 관리합니다. 과거 Windows clipboard·XRDP 기록은 기존 기록으로 유지하고 commit·환경이 명확한 새 결과로 갱신하셔야 합니다.
+
+## 문서 통합과 백업
+
+문서 통합 시 `docs/archived`에 기존 상대 디렉터리를 유지해 복사하고 19개 파일의 SHA-256 일치를 확인했습니다. 현재 백업에는 설명 문서 14개가 있으며 license 원문은 docs/license에, MPL 안내는 architecture의 license 절에 있습니다. 향후 기록은 새 날짜의 snapshot으로 보관하시면 됩니다.
+
+| 이전 문서 | 현재 위치 |
+|---|---|
+| [README](archived/README.md) | 루트 README의 목표·실행·지원 범위입니다. |
+| [THIRD_PARTY_LICENSES](archived/THIRD_PARTY_LICENSES.md), [MPL 안내의 통합 내용](architecture.md#mpl-20과-간접-의존성) | architecture의 의존성·license와 개발 계획의 배포 점검입니다. |
+| [아키텍처](archived/docs/kterm_architecture_overview.md) | architecture의 모듈·흐름·설정·protocol 설명입니다. |
+| [버그 해결 기록](archived/docs/kterm_bug_resolution_report.md), [walkthrough](archived/docs/kterm_walkthrough_final.md) | architecture의 현재 구현·과거 수정·재현 문제입니다. |
+| [UI 계획](archived/docs/implementation_plan.md), [추가 UI 계획](archived/docs/new_implementation_plan.md) | 확장 설계와 profile·pane·설정·검색 backlog입니다. |
+| [RDP 계획](archived/docs/rdp_integration_plan.md), [NLA 계획](archived/docs/nla_credssp_implementation_plan.md) | architecture의 RDP 현황, 개발 우선순위·RDP 후속 범위·서버 검증입니다. |
+| [VNC 계획](archived/docs/vnc_integration_plan.md), [호환성 matrix](archived/docs/vnc_compatibility_matrix.md) | architecture의 VNC 현황, 개발 우선순위·원격 서버 결과 표입니다. |
+| [작업 목록](archived/docs/task.md) | 단계별 목표와 통합 backlog입니다. |
+| [기능 격차 분석](archived/docs/mobaxterm-gap-analysis.md) | architecture의 확인된 문제, 개발 계획의 비교표·작업 목록·검증입니다. |
+| [릴리즈 체크리스트](archived/docs/RELEASE_CHECKLIST.md) | 개발 계획의 릴리즈 체크리스트입니다. |
+
+라이선스 원문·폰트 고지는 실행 문서 수와 별개의 배포 자료로 유지합니다. 원본 백업에는 역사적인 경로·계획·검증 표현이 그대로 남아 있으며 현재 지원 범위는 통합 문서에서 관리합니다.
