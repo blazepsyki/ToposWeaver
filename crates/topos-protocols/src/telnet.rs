@@ -1,154 +1,139 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use tokio::net::TcpStream;
+use futures::stream::BoxStream;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use futures::StreamExt;
-use nectar::{event::TelnetEvent, TelnetCodec};
-use bytes::BytesMut;
-use tokio_util::codec::{Decoder, Encoder};
-
 use topos_core::connection::{ConnectionEvent, ConnectionInput};
 
-struct TelnetState {
-    stream: TcpStream,
-    codec: TelnetCodec,
-    read_buf: BytesMut,
-    write_buf: BytesMut,
+use crate::task::{self, CONNECT_LIMIT, Events};
+
+const IAC: u8 = 255;
+const SB: u8 = 250;
+const SE: u8 = 240;
+const NAWS: u8 = 31;
+
+/// 받은 바이트에서 Telnet 명령을 빼고 글만 남깁니다. 명령이 여러 번에 나뉘어 와도 됩니다.
+///
+/// 협상에는 아직 답하지 않습니다.
+#[derive(Clone, Copy, Default)]
+enum Parser {
+    #[default]
+    Text,
+    /// IAC 다음입니다.
+    Command,
+    /// WILL, WONT, DO, DONT 다음입니다.
+    Option,
+    /// SB와 SE 사이입니다.
+    Sub,
+    /// SB와 SE 사이의 IAC 다음입니다.
+    SubCommand,
 }
 
-pub fn connect_and_subscribe(
-    host: String,
-    port: u16,
-) -> futures::stream::BoxStream<'static, ConnectionEvent> {
-    let (tx_to_iced, rx_from_ssh) = mpsc::unbounded_channel::<Vec<u8>>();
-    let (tx_to_ssh, rx_from_iced) = mpsc::unbounded_channel::<ConnectionInput>();
-
-    let initial_state = (None, host, port, tx_to_iced.clone(), tx_to_ssh.clone(), rx_from_ssh, rx_from_iced);
-
-    futures::stream::unfold(
-        initial_state,
-        |(mut state_opt, host, port, tx_to_iced, tx_to_ssh, rx_from_ssh, mut rx_from_iced)| async move {
-            if state_opt.is_none() {
-                match TcpStream::connect((host.as_str(), port)).await {
-                    Ok(stream) => {
-                        let mut codec = TelnetCodec::new(8192);
-                        codec.message_mode = false;
-                        
-                        // Send WILL TERMINAL TYPE natively if needed, but standard VT works directly mostly.
-                        
-                        state_opt = Some(TelnetState {
-                            stream,
-                            codec,
-                            read_buf: BytesMut::with_capacity(8192),
-                            write_buf: BytesMut::with_capacity(8192),
-                        });
-                        return Some((
-                            ConnectionEvent::Connected(tx_to_ssh.clone()),
-                            (state_opt, host, port, tx_to_iced, tx_to_ssh, rx_from_ssh, rx_from_iced)
-                        ));
-                    }
-                    Err(e) => {
-                        return Some((
-                            ConnectionEvent::Error(format!("Telnet Connect Error: {}", e)),
-                            (None, host, port, tx_to_iced, tx_to_ssh, rx_from_ssh, rx_from_iced)
-                        ));
-                    }
+impl Parser {
+    fn text(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len());
+        for &byte in bytes {
+            *self = match (*self, byte) {
+                (Self::Text, IAC) => Self::Command,
+                (Self::Text, _) | (Self::Command, IAC) => {
+                    out.push(byte);
+                    Self::Text
                 }
-            }
+                (Self::Command, SB) => Self::Sub,
+                (Self::Command, 251..=254) => Self::Option,
+                (Self::Command | Self::Option, _) | (Self::SubCommand, SE) => Self::Text,
+                (Self::Sub, IAC) => Self::SubCommand,
+                (Self::Sub | Self::SubCommand, _) => Self::Sub,
+            };
+        }
+        out
+    }
+}
 
-            let mut state = state_opt.take().unwrap();
+/// 값 255는 명령의 시작과 구분하도록 두 번 씁니다.
+fn escape(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for &byte in bytes {
+        out.push(byte);
+        if byte == IAC {
+            out.push(IAC);
+        }
+    }
+    out
+}
 
-            loop {
-                let mut tcp_buf = [0u8; 8192];
-                tokio::select! {
-                    res = state.stream.read(&mut tcp_buf) => {
-                        match res {
-                            Ok(n) if n > 0 => {
-                                state.read_buf.extend_from_slice(&tcp_buf[..n]);
-                                let mut out_bytes = Vec::new();
+fn window_size(cols: u16, rows: u16) -> Vec<u8> {
+    let size = escape(&[cols.to_be_bytes(), rows.to_be_bytes()].concat());
+    [&[IAC, SB, NAWS], &size[..], &[IAC, SE]].concat()
+}
 
-                                while let Ok(Some(event)) = state.codec.decode(&mut state.read_buf) {
-                                    match event {
-                                        TelnetEvent::Character(c) => out_bytes.push(c),
-                                        TelnetEvent::Message(msg) => out_bytes.extend_from_slice(msg.as_bytes()),
-                                        _ => {} // Ignore options for raw emulation
-                                    }
-                                }
+pub fn connect_and_subscribe(host: String, port: u16) -> BoxStream<'static, ConnectionEvent> {
+    task::events(move |events| run(host, port, events))
+}
 
-                                if !out_bytes.is_empty() {
-                                    return Some((
-                                        ConnectionEvent::Data(out_bytes),
-                                        (Some(state), host, port, tx_to_iced, tx_to_ssh, rx_from_ssh, rx_from_iced)
-                                    ));
-                                }
-                            }
-                            Ok(_) | Err(_) => {
-                                return Some((
-                                    ConnectionEvent::Disconnected,
-                                    (None, host, port, tx_to_iced, tx_to_ssh, rx_from_ssh, rx_from_iced)
-                                ));
-                            }
-                        }
-                    }
-                    res = rx_from_iced.recv() => {
-                        match res {
-                            Some(ConnectionInput::Data(data)) => {
-                                let mut escaped = Vec::with_capacity(data.len() + 2);
-                                for &b in &data {
-                                    if b == 255 { escaped.extend_from_slice(&[255, 255]); }
-                                    else { escaped.push(b); }
-                                }
-                                let _ = state.stream.write_all(&escaped).await;
-                                return Some((
-                                    ConnectionEvent::Data(vec![]),
-                                    (Some(state), host, port, tx_to_iced, tx_to_ssh, rx_from_ssh, rx_from_iced)
-                                ));
-                            }
-                            Some(ConnectionInput::Resize { rows, cols }) => {
-                                use nectar::subnegotiation::SubnegotiationType;
-                                let _ = state.codec.encode(
-                                    TelnetEvent::Subnegotiate(SubnegotiationType::WindowSize(cols, rows)),
-                                    &mut state.write_buf
-                                );
-                                if !state.write_buf.is_empty() {
-                                    let _ = state.stream.write_all(&state.write_buf).await;
-                                    state.write_buf.clear();
-                                }
-                                return Some((
-                                    ConnectionEvent::Data(vec![]),
-                                    (Some(state), host, port, tx_to_iced, tx_to_ssh, rx_from_ssh, rx_from_iced)
-                                ));
-                            }
-                            Some(ConnectionInput::RemoteInput(_)) => {
-                                return Some((
-                                    ConnectionEvent::Data(vec![]),
-                                    (Some(state), host, port, tx_to_iced, tx_to_ssh, rx_from_ssh, rx_from_iced)
-                                ));
-                            }
-                            Some(ConnectionInput::SyncKeyboardIndicators(_)) => {
-                                return Some((
-                                    ConnectionEvent::Data(vec![]),
-                                    (Some(state), host, port, tx_to_iced, tx_to_ssh, rx_from_ssh, rx_from_iced)
-                                ));
-                            }
-                            Some(ConnectionInput::ReleaseAllModifiers) => {
-                                return Some((
-                                    ConnectionEvent::Data(vec![]),
-                                    (Some(state), host, port, tx_to_iced, tx_to_ssh, rx_from_ssh, rx_from_iced)
-                                ));
-                            }
-                            Some(ConnectionInput::Shutdown) => {
-                                return Some((
-                                    ConnectionEvent::Disconnected,
-                                    (None, host, port, tx_to_iced, tx_to_ssh, rx_from_ssh, rx_from_iced)
-                                ));
-                            }
-                            None => return None,
-                        }
+async fn run(host: String, port: u16, events: Events) -> Result<(), String> {
+    let connect = async {
+        TcpStream::connect((host.as_str(), port)).await.map_err(|e| format!("Telnet 서버에 접속하지 못했습니다: {e}"))
+    };
+    let (mut reader, mut writer) = task::within(CONNECT_LIMIT, connect).await?.into_split();
+    let (tx, mut input) = mpsc::unbounded_channel();
+    let _ = events.send(ConnectionEvent::Connected(tx)).await;
+
+    // 서버가 읽지 않아 보내기가 막혀도 받기는 계속해야 서로 기다리지 않습니다.
+    let receive = async {
+        let mut parser = Parser::default();
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf).await.map_err(|e| format!("Telnet 연결이 끊겼습니다: {e}"))? {
+                0 => return Ok(()),
+                n => {
+                    let text = parser.text(&buf[..n]);
+                    if !text.is_empty() {
+                        let _ = events.send(ConnectionEvent::Data(text)).await;
                     }
                 }
             }
         }
-    ).boxed()
+    };
+    let send = async {
+        while let Some(input) = input.recv().await {
+            let bytes = match input {
+                ConnectionInput::Data(data) => escape(&data),
+                ConnectionInput::Resize { cols, rows } => window_size(cols, rows),
+                ConnectionInput::Shutdown => break,
+                ConnectionInput::RemoteInput(_)
+                | ConnectionInput::SyncKeyboardIndicators(_)
+                | ConnectionInput::ReleaseAllModifiers => continue,
+            };
+            writer.write_all(&bytes).await.map_err(|e| format!("Telnet 연결이 끊겼습니다: {e}"))?;
+        }
+        Ok(())
+    };
+    tokio::select! {
+        result = receive => result,
+        result = send => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Parser, window_size};
+
+    #[test]
+    fn commands_are_removed_and_text_is_kept_wherever_it_is_split() {
+        let bytes = b"\xff\xfd\x18one\r\n\xff\xfa\x18\x01\xff\xff\xff\xf0two\xff\xff\n\xff\xf1\xed\x95\x9c";
+        let expected = b"one\r\ntwo\xff\n\xed\x95\x9c";
+        for at in 0..=bytes.len() {
+            let mut parser = Parser::default();
+            let mut text = parser.text(&bytes[..at]);
+            text.extend(parser.text(&bytes[at..]));
+            assert_eq!(text, expected, "{at}에서 나눔");
+        }
+    }
+
+    #[test]
+    fn window_size_escapes_255() {
+        assert_eq!(window_size(255, 24), [255, 250, 31, 0, 255, 255, 0, 24, 255, 240]);
+    }
 }

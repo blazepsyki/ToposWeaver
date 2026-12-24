@@ -30,6 +30,8 @@ const SHUTDOWN: Duration = Duration::from_secs(2);
 #[derive(Clone, PartialEq)]
 pub enum Link {
     Connecting,
+    /// 끊긴 뒤 스스로 다시 연결하는 중이며 안내할 글이 있습니다.
+    Reconnecting(String),
     Connected,
     /// 오류로 끝났으면 이유가 있습니다.
     Ended(Option<String>),
@@ -261,6 +263,10 @@ impl Live {
                 self.since = Instant::now();
                 self.verified = true;
                 self.ssh = self.shared.as_mut().and_then(|s| s.try_recv().ok());
+            }
+            ConnectionEvent::Reconnecting(text) => {
+                self.link = Link::Reconnecting(text.clone());
+                self.pressed.clear();
             }
             ConnectionEvent::Disconnected if self.is_open() => self.link = Link::Ended(None),
             ConnectionEvent::Error(e) => self.link = Link::Ended(Some(e.clone())),

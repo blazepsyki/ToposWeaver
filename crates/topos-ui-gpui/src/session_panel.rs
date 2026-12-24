@@ -586,6 +586,7 @@ impl SessionPanel {
         let (title, detail) = match &live.link {
             Link::Connected => return None,
             Link::Connecting => (format!("{}에 연결하고 있습니다.", live.target.address()), None),
+            Link::Reconnecting(text) => (text.clone(), None),
             Link::Ended(None) => ("연결이 끝났습니다.".to_owned(), None),
             Link::Ended(Some(reason)) => ("연결하지 못했거나 연결이 끊겼습니다.".to_owned(), Some(reason.clone())),
         };

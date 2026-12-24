@@ -1,9 +1,12 @@
-use futures::StreamExt;
-use tokio::sync::mpsc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio_serial::SerialPortBuilderExt;
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
+use futures::stream::BoxStream;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc;
+use tokio_serial::SerialPortBuilderExt;
 use topos_core::connection::{ConnectionEvent, ConnectionInput};
+
+use crate::task::{self, Events};
 
 fn parse_data_bits(s: &str) -> tokio_serial::DataBits {
     match s.trim() {
@@ -36,131 +39,54 @@ pub fn connect_and_subscribe(
     stop_bits: String,
     parity: String,
     hw_flow_control: bool,
-) -> futures::stream::BoxStream<'static, ConnectionEvent> {
-    let (tx_to_serial, rx_from_iced) = mpsc::unbounded_channel::<ConnectionInput>();
+) -> BoxStream<'static, ConnectionEvent> {
+    let flow = if hw_flow_control { tokio_serial::FlowControl::Hardware } else { tokio_serial::FlowControl::None };
+    let port = tokio_serial::new(port_name, baud_rate)
+        .data_bits(parse_data_bits(&data_bits))
+        .stop_bits(parse_stop_bits(&stop_bits))
+        .parity(parse_parity(&parity))
+        .flow_control(flow);
+    task::events(move |events| run(port, events))
+}
 
-    // Parse serial parameters before the closure so only Copy types are captured
-    let db = parse_data_bits(&data_bits);
-    let sb = parse_stop_bits(&stop_bits);
-    let par = parse_parity(&parity);
-    let fc = if hw_flow_control {
-        tokio_serial::FlowControl::Hardware
-    } else {
-        tokio_serial::FlowControl::None
+async fn run(port: tokio_serial::SerialPortBuilder, events: Events) -> Result<(), String> {
+    let port = port.open_native_async().map_err(|e| format!("Serial 포트를 열지 못했습니다: {e}"))?;
+    let (mut reader, mut writer) = tokio::io::split(port);
+    let (tx, mut input) = mpsc::unbounded_channel();
+    let _ = events.send(ConnectionEvent::Connected(tx)).await;
+
+    // 흐름 제어로 보내기가 막혀도 받기는 계속합니다.
+    let receive = async {
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf).await.map_err(|e| format!("Serial 포트가 끊겼습니다: {e}"))? {
+                0 => return Ok(()),
+                n => {
+                    let _ = events.send(ConnectionEvent::Data(buf[..n].to_vec())).await;
+                }
+            }
+        }
     };
-
-    // State: (port_halves, port_name, baud_rate, tx_to_serial, rx_from_iced)
-    type PortHalves = (
-        tokio::io::ReadHalf<tokio_serial::SerialStream>,
-        tokio::io::WriteHalf<tokio_serial::SerialStream>,
-    );
-    let initial_state: (Option<PortHalves>, String, u32, mpsc::UnboundedSender<ConnectionInput>, mpsc::UnboundedReceiver<ConnectionInput>) =
-        (None, port_name, baud_rate, tx_to_serial, rx_from_iced);
-
-    futures::stream::unfold(
-        initial_state,
-        move |(state_opt, port_name, baud_rate, tx_to_serial, mut rx_from_iced)| async move {
-            if state_opt.is_none() {
-                let port_result = tokio_serial::new(port_name.clone(), baud_rate)
-                    .data_bits(db)
-                    .stop_bits(sb)
-                    .parity(par)
-                    .flow_control(fc)
-                    .open_native_async();
-
-                match port_result {
-                    Ok(port) => {
-                        let (reader, writer) = tokio::io::split(port);
-                        return Some((
-                            ConnectionEvent::Connected(tx_to_serial.clone()),
-                            (Some((reader, writer)), port_name, baud_rate, tx_to_serial, rx_from_iced),
-                        ));
-                    }
-                    Err(e) => {
-                        return Some((
-                            ConnectionEvent::Error(format!("Serial Port Error: {}", e)),
-                            (None, port_name, baud_rate, tx_to_serial, rx_from_iced),
-                        ));
-                    }
+    let send = async {
+        while let Some(input) = input.recv().await {
+            match input {
+                ConnectionInput::Data(data) => {
+                    writer.write_all(&data).await.map_err(|e| format!("Serial 포트가 끊겼습니다: {e}"))?;
                 }
+                ConnectionInput::Shutdown => break,
+                // Serial에는 화면 크기를 알리는 방법이 없습니다.
+                ConnectionInput::Resize { .. }
+                | ConnectionInput::RemoteInput(_)
+                | ConnectionInput::SyncKeyboardIndicators(_)
+                | ConnectionInput::ReleaseAllModifiers => {}
             }
-
-            let (mut reader, mut writer) = state_opt.unwrap();
-            let mut buf = [0u8; 8192];
-
-            tokio::select! {
-                res = reader.read(&mut buf) => {
-                    match res {
-                        Ok(0) => {
-                            // EOF — port disconnected
-                            Some((
-                                ConnectionEvent::Disconnected,
-                                (None, port_name, baud_rate, tx_to_serial, rx_from_iced),
-                            ))
-                        }
-                        Ok(n) => {
-                            Some((
-                                ConnectionEvent::Data(buf[..n].to_vec()),
-                                (Some((reader, writer)), port_name, baud_rate, tx_to_serial, rx_from_iced),
-                            ))
-                        }
-                        Err(e) => {
-                            Some((
-                                ConnectionEvent::Error(format!("Serial read error: {}", e)),
-                                (None, port_name, baud_rate, tx_to_serial, rx_from_iced),
-                            ))
-                        }
-                    }
-                }
-                res = rx_from_iced.recv() => {
-                    match res {
-                        Some(ConnectionInput::Data(data)) => {
-                            let _ = writer.write_all(&data).await;
-                            Some((
-                                ConnectionEvent::Data(vec![]),
-                                (Some((reader, writer)), port_name, baud_rate, tx_to_serial, rx_from_iced),
-                            ))
-                        }
-                        Some(ConnectionInput::Resize { .. }) => {
-                            // Serial ports do not support NAWS; ignore.
-                            Some((
-                                ConnectionEvent::Data(vec![]),
-                                (Some((reader, writer)), port_name, baud_rate, tx_to_serial, rx_from_iced),
-                            ))
-                        }
-                        Some(ConnectionInput::RemoteInput(_)) => {
-                            Some((
-                                ConnectionEvent::Data(vec![]),
-                                (Some((reader, writer)), port_name, baud_rate, tx_to_serial, rx_from_iced),
-                            ))
-                        }
-                        Some(ConnectionInput::SyncKeyboardIndicators(_)) => {
-                            Some((
-                                ConnectionEvent::Data(vec![]),
-                                (Some((reader, writer)), port_name, baud_rate, tx_to_serial, rx_from_iced),
-                            ))
-                        }
-                        Some(ConnectionInput::ReleaseAllModifiers) => {
-                            Some((
-                                ConnectionEvent::Data(vec![]),
-                                (Some((reader, writer)), port_name, baud_rate, tx_to_serial, rx_from_iced),
-                            ))
-                        }
-                        Some(ConnectionInput::Shutdown) => {
-                            Some((
-                                ConnectionEvent::Disconnected,
-                                (None, port_name, baud_rate, tx_to_serial, rx_from_iced),
-                            ))
-                        }
-                        None => {
-                            // Sender dropped — session closed
-                            None
-                        }
-                    }
-                }
-            }
-        },
-    ).boxed()
+        }
+        Ok(())
+    };
+    tokio::select! {
+        result = receive => result,
+        result = send => result,
+    }
 }
 
 /// 지금 PC에 연결된 Serial 포트 이름입니다.

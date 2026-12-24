@@ -46,6 +46,7 @@ impl Client {
                 Some(ConnectionEvent::Data(d)) => self.text.push_str(&String::from_utf8_lossy(&d)),
                 Some(ConnectionEvent::Frames(f)) => f.into_iter().for_each(|f| self.draw(f)),
                 Some(ConnectionEvent::Error(e)) => self.ended = Some(e),
+                Some(ConnectionEvent::Reconnecting(_)) => self.input = None,
                 Some(ConnectionEvent::Disconnected) | None => self.ended = Some("disconnected".to_owned()),
             }
         }

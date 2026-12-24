@@ -9,7 +9,7 @@ license.workspace = true
 topos-core.workspace = true
 log.workspace = true
 tokio.workspace = true
-bytes = "1.12.1"
+anyhow = "1.0.104"
 futures = "0.3.34"
 ironrdp = { version = "0.19.0", features = ["connector", "session", "graphics", "pdu", "cliprdr"] }
 ironrdp-cliprdr = "0.10.0"
@@ -22,13 +22,12 @@ ironrdp-rdpsnd = "0.12.0"
 ironrdp-rdpsnd-native = "0.10.0"
 ironrdp-tls = { version = "0.3.2", features = ["rustls"] }
 ironrdp-tokio = { version = "0.14.0", features = ["reqwest"] }
-nectar = "0.4.0"
 portable-pty = "0.9.0"
 russh = "0.66.2"
 russh-sftp = { version = "4.0.0", features = ["raw-string"] }
 sha2 = "0.11.0"
 tokio-serial = "5.5.0"
-tokio-util = { version = "0.7.19", features = ["codec"] }
+tokio-util = "0.7.19"
 vnc-rs = "0.6.1"
 x509-cert = "0.3.2"
 

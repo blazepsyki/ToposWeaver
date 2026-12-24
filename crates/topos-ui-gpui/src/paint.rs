@@ -162,7 +162,7 @@ pub fn backdrop(cx: &App) -> Option<impl IntoElement + use<>> {
 pub fn status_dot(live: &Live, cx: &App) -> Div {
     use crate::live::Link;
     let tint = match live.link {
-        Link::Connecting => cx.theme().warning,
+        Link::Connecting | Link::Reconnecting(_) => cx.theme().warning,
         Link::Connected => cx.theme().success,
         Link::Ended(Some(_)) => cx.theme().danger,
         Link::Ended(None) => cx.theme().muted_foreground,
@@ -175,6 +175,7 @@ pub fn status_text(live: &Live) -> String {
     let elapsed = live.since.elapsed().as_secs();
     match &live.link {
         Link::Connecting => "연결 중".into(),
+        Link::Reconnecting(_) => "다시 연결 중".into(),
         Link::Connected => format!("{:02}:{:02}:{:02}", elapsed / 3600, elapsed / 60 % 60, elapsed % 60),
         Link::Ended(None) => "연결 끊김".into(),
         Link::Ended(Some(_)) => "오류로 끊김".into(),

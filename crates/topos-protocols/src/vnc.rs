@@ -11,6 +11,8 @@ use vnc::{
     VncError, VncEvent, X11Event,
 };
 
+use crate::task::{while_wanted, within};
+
 use topos_core::connection::{
     ConnectionEvent, ConnectionInput, KeyboardIndicators, RemoteInput, RemoteMouseButton,
 };
@@ -33,6 +35,8 @@ const VNC_EVENT_BUDGET_PER_TICK_CURSOR_COPYRECT: Duration = Duration::from_milli
 const VNC_RECONNECT_BASE_DELAY: Duration = Duration::from_secs(1);
 const VNC_RECONNECT_MAX_DELAY: Duration = Duration::from_secs(8);
 const VNC_RECONNECT_MAX_ATTEMPTS: u32 = 5;
+/// 이 시간 넘게 연결을 유지했으면 다시 연결한 횟수를 처음부터 셉니다.
+const VNC_RECONNECT_RESET: Duration = Duration::from_secs(60);
 const VNC_METRICS_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default)]
@@ -132,17 +136,15 @@ pub fn connect_and_subscribe(
     tuning: VncRuntimeTuning,
     auto_reconnect: bool,
 ) -> futures::stream::BoxStream<'static, ConnectionEvent> {
-    let (tx_to_vnc, rx_from_iced) = mpsc::unbounded_channel::<ConnectionInput>();
     let (tx_from_worker, rx_from_worker) = mpsc::unbounded_channel::<ConnectionEvent>();
 
-    tokio::spawn(async move {
+    tokio::spawn(while_wanted(
+        tx_from_worker.clone(),
         run_vnc_worker(
             host,
             port,
             password,
-            rx_from_iced,
             tx_from_worker,
-            tx_to_vnc,
             remote_cursor,
             use_copyrect,
             shared_session,
@@ -150,9 +152,8 @@ pub fn connect_and_subscribe(
             timeout_secs,
             tuning,
             auto_reconnect,
-        )
-        .await;
-    });
+        ),
+    ));
 
     // Merge consecutive frame batches to reduce UI handle churn.
     struct VncStream {
@@ -197,9 +198,7 @@ async fn run_vnc_worker(
     host: String,
     port: u16,
     password: Option<String>,
-    mut rx_from_iced: mpsc::UnboundedReceiver<ConnectionInput>,
     tx_from_worker: mpsc::UnboundedSender<ConnectionEvent>,
-    tx_to_vnc: mpsc::UnboundedSender<ConnectionInput>,
     remote_cursor: bool,
     use_copyrect: bool,
     shared_session: bool,
@@ -209,15 +208,17 @@ async fn run_vnc_worker(
     auto_reconnect: bool,
 ) {
     let mut reconnect_attempt = 0u32;
+    let mut was_connected = false;
 
     loop {
+        // 처음 접속하지 못했으면 다시 시도하지 않고 바로 알립니다.
+        let mut connected_at = None;
         let run_result = run_vnc_worker_inner(
             host.clone(),
             port,
             password.clone(),
-            &mut rx_from_iced,
             tx_from_worker.clone(),
-            tx_to_vnc.clone(),
+            &mut connected_at,
             remote_cursor,
             use_copyrect,
             shared_session,
@@ -230,16 +231,23 @@ async fn run_vnc_worker(
         match run_result {
             Ok(()) => break,
             Err(err) => {
-                let retryable = auto_reconnect && !is_non_retryable_vnc_error(&err);
+                let connected_at: Option<tokio::time::Instant> = connected_at;
+                was_connected |= connected_at.is_some();
+                if connected_at.is_some_and(|at| at.elapsed() >= VNC_RECONNECT_RESET) {
+                    reconnect_attempt = 0;
+                }
+                let retryable = auto_reconnect && was_connected && !is_non_retryable_vnc_error(&err);
                 if !retryable {
-                    let _ = tx_from_worker.send(ConnectionEvent::Error(err));
+                    let message =
+                        if was_connected { format!("서버와 연결이 끊겼습니다. ({err})") } else { err };
+                    let _ = tx_from_worker.send(ConnectionEvent::Error(message));
                     break;
                 }
 
                 reconnect_attempt = reconnect_attempt.saturating_add(1);
                 if reconnect_attempt > VNC_RECONNECT_MAX_ATTEMPTS {
                     let final_err = format!(
-                        "VNC reconnect exhausted after {} attempts: {}",
+                        "{}번 다시 연결했지만 실패했습니다. ({})",
                         VNC_RECONNECT_MAX_ATTEMPTS, err
                     );
                     let _ = tx_from_worker.send(ConnectionEvent::Error(final_err));
@@ -251,14 +259,9 @@ async fn run_vnc_worker(
                 let backoff_secs = base.saturating_mul(exp);
                 let delay = Duration::from_secs(backoff_secs.min(VNC_RECONNECT_MAX_DELAY.as_secs()));
 
-                let notice = format!(
-                    "\r\n[VNC] Connection lost: {}\r\n[VNC] Auto-reconnect attempt {}/{} in {}s...\r\n",
-                    err,
-                    reconnect_attempt,
-                    VNC_RECONNECT_MAX_ATTEMPTS,
-                    delay.as_secs()
-                );
-                let _ = tx_from_worker.send(ConnectionEvent::Data(notice.into_bytes()));
+                let notice =
+                    format!("연결이 끊겨 다시 연결합니다. ({reconnect_attempt}/{VNC_RECONNECT_MAX_ATTEMPTS})");
+                let _ = tx_from_worker.send(ConnectionEvent::Reconnecting(notice));
                 warn!(
                     "[VNC] reconnect attempt {}/{} in {}s: {}",
                     reconnect_attempt,
@@ -283,9 +286,8 @@ async fn run_vnc_worker_inner(
     host: String,
     port: u16,
     password: Option<String>,
-    rx_from_iced: &mut mpsc::UnboundedReceiver<ConnectionInput>,
     tx_from_worker: mpsc::UnboundedSender<ConnectionEvent>,
-    tx_to_vnc: mpsc::UnboundedSender<ConnectionInput>,
+    connected_at: &mut Option<tokio::time::Instant>,
     remote_cursor: bool,
     use_copyrect: bool,
     shared_session: bool,
@@ -296,19 +298,6 @@ async fn run_vnc_worker_inner(
     info!("[VNC] connecting to {}:{}", host, port);
 
     let connect_timeout = Duration::from_secs(timeout_secs.max(1));
-
-    let tcp = tokio::time::timeout(
-        connect_timeout,
-        tokio::net::TcpStream::connect((host.as_str(), port)),
-    )
-    .await
-    .map_err(|_| {
-        format!(
-            "VNC TCP connect timed out after {}s",
-            connect_timeout.as_secs()
-        )
-    })?
-    .map_err(|e| format!("VNC TCP connect failed: {}", e))?;
 
     let auth_password = password.unwrap_or_default();
     if auth_password.chars().count() > VNC_AUTH_PASSWORD_LIMIT {
@@ -323,32 +312,41 @@ async fn run_vnc_worker_inner(
 
     let copyrect_enabled = use_copyrect;
 
-    let mut vnc_builder = VncConnector::new(tcp)
-        .set_auth_method(async move { Ok::<String, VncError>(auth_password) })
-        .set_pixel_format(PixelFormat::rgba())
-        .allow_shared(shared_session)
-        .add_encoding(VncEncoding::Zrle)
-        .add_encoding(VncEncoding::Tight)
-        .add_encoding(VncEncoding::Raw)
-        .add_encoding(VncEncoding::DesktopSizePseudo);
+    let handshake = async {
+        let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
+            .await
+            .map_err(|e| format!("VNC TCP connect failed: {}", e))?;
+        let mut vnc_builder = VncConnector::new(tcp)
+            .set_auth_method(async move { Ok::<String, VncError>(auth_password) })
+            .set_pixel_format(PixelFormat::rgba())
+            .allow_shared(shared_session)
+            .add_encoding(VncEncoding::Zrle)
+            .add_encoding(VncEncoding::Tight)
+            .add_encoding(VncEncoding::Raw)
+            .add_encoding(VncEncoding::DesktopSizePseudo);
 
-    if copyrect_enabled {
-        vnc_builder = vnc_builder.add_encoding(VncEncoding::CopyRect);
-    }
+        if copyrect_enabled {
+            vnc_builder = vnc_builder.add_encoding(VncEncoding::CopyRect);
+        }
 
-    if remote_cursor {
-        vnc_builder = vnc_builder.add_encoding(VncEncoding::CursorPseudo);
-    }
+        if remote_cursor {
+            vnc_builder = vnc_builder.add_encoding(VncEncoding::CursorPseudo);
+        }
 
-    let vnc = vnc_builder
-        .build()
-        .map_err(|e| format!("VNC connector build failed: {}", e))?
-        .try_start()
-        .await
-        .map_err(|e| format!("VNC handshake/auth failed: {}", e))?
-        .finish()
-        .map_err(|e| format!("VNC client finalize failed: {}", e))?;
+        vnc_builder
+            .build()
+            .map_err(|e| format!("VNC connector build failed: {}", e))?
+            .try_start()
+            .await
+            .map_err(|e| format!("VNC handshake/auth failed: {}", e))?
+            .finish()
+            .map_err(|e| format!("VNC client finalize failed: {}", e))
+    };
+    let vnc = within(connect_timeout, handshake).await?;
 
+    // 연결할 때마다 새 통로를 씁니다. 화면이 보내는 쪽을 버리면 연결도 끝납니다.
+    let (tx_to_vnc, mut rx_from_iced) = mpsc::unbounded_channel::<ConnectionInput>();
+    *connected_at = Some(tokio::time::Instant::now());
     let _ = tx_from_worker.send(ConnectionEvent::Connected(tx_to_vnc));
 
     let base_encodings = if copyrect_enabled {

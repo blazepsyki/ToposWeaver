@@ -5717,16 +5717,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nectar"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e4712399433675c7b837e1dc1c40111e2359a9c2e780a29df51b65ffc211ee6"
-dependencies = [
- "bytes",
- "tokio-util",
-]
-
-[[package]]
 name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9759,7 +9749,7 @@ dependencies = [
 name = "topos-protocols"
 version = "0.1.2"
 dependencies = [
- "bytes",
+ "anyhow",
  "futures",
  "ironrdp",
  "ironrdp-cliprdr",
@@ -9773,7 +9763,6 @@ dependencies = [
  "ironrdp-tls",
  "ironrdp-tokio",
  "log",
- "nectar",
  "portable-pty",
  "russh",
  "russh-sftp",

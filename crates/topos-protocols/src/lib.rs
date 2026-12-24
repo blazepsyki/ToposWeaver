@@ -9,10 +9,13 @@ pub mod rdp;
 pub mod serial;
 pub mod sftp;
 pub mod ssh;
+mod task;
 pub mod telnet;
 pub mod trust;
 pub mod tunnel;
 pub mod vnc;
+#[cfg(test)]
+mod lifecycle_tests;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
@@ -35,6 +38,8 @@ pub struct Hooks {
 }
 
 /// 연결을 시작합니다. 반환한 stream을 읽는 동안 연결이 유지됩니다.
+///
+/// 연결이 끝나면 `Disconnected`나 `Error`를 보내고 stream도 끝납니다. stream을 버리면 접속 중이어도 연결을 끊습니다.
 ///
 /// RDP는 이 함수 안에서 Windows 클립보드 창을 만들므로 화면 스레드에서 호출해야 합니다.
 /// 세션을 닫을 때는 같은 스레드에서 [`clipboard::remove_clipboard_for_session`]을 호출합니다.

@@ -134,6 +134,15 @@ impl Session {
                     }
                 }
             }
+            ConnectionEvent::Reconnecting(text) => {
+                self.sender = None;
+                match &mut self.screen {
+                    Screen::Terminal(terminal) => {
+                        let _ = terminal.advance(format!("\r\n[{text}]\r\n").as_bytes());
+                    }
+                    Screen::Remote { display, .. } => display.status_message = Some(text),
+                }
+            }
             ConnectionEvent::Disconnected => self.end("Disconnected".to_string()),
             ConnectionEvent::Error(error) => {
                 log::error!("[Connection Error] {error}");
@@ -371,6 +380,13 @@ mod tests {
         session.handle_event(ConnectionEvent::Frames(vec![FrameUpdate::Full { width: 1, height: 1, rgba: vec![0; 4] }]));
         let Screen::Remote { display, .. } = session.screen() else { panic!() };
         assert!(display.status_message.is_none() && display.width == 1);
+        // 다시 연결하는 동안에는 입력을 보내지 않고, 연결되면 새 통로로 보냅니다.
+        session.handle_event(ConnectionEvent::Reconnecting("again".into()));
+        session.text("나");
+        assert!(!session.is_connected() && sent(&mut rx).is_empty());
+        let (tx, mut rx) = unbounded_channel();
+        session.handle_event(ConnectionEvent::Connected(tx));
+        assert_eq!(sent(&mut rx), "800x600 sync");
         session.text("가");
         session.set_focus(false);
         session.key(&Key::Enter, Modifiers::default());

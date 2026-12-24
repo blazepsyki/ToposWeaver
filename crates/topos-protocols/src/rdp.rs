@@ -52,6 +52,8 @@ use ironrdp_tokio::{
     Framed, FramedWrite, MovableTokioStream,
 };
 
+use crate::task::{CONNECT_LIMIT, while_wanted, within};
+
 use topos_core::input::is_numlock_conflict_scancode;
 use topos_core::connection::{ConnectionEvent, ConnectionInput, KeyboardIndicators, RemoteInput, RemoteMouseButton};
 use topos_core::display::FrameUpdate;
@@ -82,7 +84,10 @@ pub fn connect_and_subscribe(
     let tx_err = tx_from_worker.clone();
     let spawned = std::thread::Builder::new().name("rdp-worker".to_owned()).spawn(move || {
         match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(runtime) => runtime.block_on(run_rdp_worker(host, port, username, password, width, height, rx_from_iced, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, trust)),
+            Ok(runtime) => runtime.block_on(while_wanted(
+                tx_from_worker.clone(),
+                run_rdp_worker(host, port, username, password, width, height, rx_from_iced, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, trust),
+            )),
             Err(e) => {
                 let _ = tx_from_worker.send(ConnectionEvent::Error(format!("RDP runtime failed: {}", e)));
             }
@@ -1127,7 +1132,8 @@ fn frame_update_byte_len(update: &FrameUpdate) -> usize {
     }
 }
 
-type UpgradedFramed = Framed<MovableTokioStream<ironrdp_tls::TlsStream<tokio::net::TcpStream>>>;
+type TlsStream = ironrdp_tls::TlsStream<tokio::net::TcpStream>;
+type UpgradedFramed = Framed<MovableTokioStream<TlsStream>>;
 
 // ── Phase 9-B-1: GFX DVC processor ──────────────────────────────────────────
 
@@ -1309,13 +1315,53 @@ async fn connect(
     cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
     trust: Trust,
 ) -> Result<(ConnectionResult, UpgradedFramed), String> {
-    let server_addr = tokio::net::lookup_host(format!("{}:{}", server_name, port))
-        .await
-        .map_err(|e| format!("resolve failed: {}", e))?
-        .next()
-        .ok_or_else(|| "socket address not found".to_string())?;
+    let started = within(CONNECT_LIMIT, begin(config, &server_name, port, gfx_frame_tx, cliprdr_factory)).await?;
+    let (mut connector, should_upgrade, tls_stream, tls_cert) = started;
 
-    let tcp_stream = tokio::net::TcpStream::connect(server_addr)
+    // 비밀번호를 보내기 전에 서버를 확인합니다. 사용자의 대답을 기다리므로 시간을 제한하지 않습니다.
+    let der = tls_cert.to_der().map_err(|e| format!("인증서를 읽지 못했습니다: {e}"))?;
+    let fingerprint = Sha256::digest(&der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":");
+    trust.check(Kind::Rdp, &server_name, port, fingerprint, Recorded::None).await?;
+
+    let server_public_key = ironrdp_tls::extract_tls_server_public_key(&tls_cert)
+        .ok_or_else(|| "missing server public key in TLS certificate".to_string())?
+        .to_owned();
+
+    let upgraded = mark_as_upgraded(should_upgrade, &mut connector);
+
+    // Phase 2: post-TLS finalization
+    let mut upgraded_framed: UpgradedFramed = Framed::new(tls_stream);
+    let mut network_client = ironrdp_tokio::reqwest::ReqwestNetworkClient::new();
+
+    let finalize = async {
+        connect_finalize(
+            upgraded,
+            connector,
+            &mut upgraded_framed,
+            &mut network_client,
+            server_name.into(),
+            server_public_key,
+            None,
+        )
+        .await
+        .map_err(|e| format!("connect_finalize failed: {:?}", e))?
+        .into_connected()
+        .map_err(|e| format!("connect_finalize failed: {}", e))
+    };
+    let connection_result = within(CONNECT_LIMIT, finalize).await?;
+
+    Ok((connection_result, upgraded_framed))
+}
+
+/// 서버에 접속해 TLS를 시작합니다. 비밀번호는 아직 보내지 않습니다.
+async fn begin(
+    config: connector::Config,
+    server_name: &str,
+    port: u16,
+    gfx_frame_tx: mpsc::UnboundedSender<Vec<topos_core::display::FrameUpdate>>,
+    cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
+) -> Result<(connector::ClientConnector, ironrdp_tokio::ShouldUpgrade, TlsStream, x509_cert::Certificate), String> {
+    let tcp_stream = tokio::net::TcpStream::connect((server_name, port))
         .await
         .map_err(|e| format!("TCP connect failed: {}", e))?;
 
@@ -1341,40 +1387,11 @@ async fn connect(
 
     // TLS upgrade via ironrdp-tls (replaces manual tls_upgrade + NoCertificateVerification)
     let initial_stream = framed.into_inner_no_leftover();
-    let (tls_stream, tls_cert) = ironrdp_tls::upgrade(initial_stream, &server_name)
+    let (tls_stream, tls_cert) = ironrdp_tls::upgrade(initial_stream, server_name)
         .await
         .map_err(|e| format!("TLS upgrade failed: {}", e))?;
 
-    // 비밀번호를 보내기 전에 서버를 확인합니다.
-    let der = tls_cert.to_der().map_err(|e| format!("인증서를 읽지 못했습니다: {e}"))?;
-    let fingerprint = Sha256::digest(&der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":");
-    trust.check(Kind::Rdp, &server_name, port, fingerprint, Recorded::None).await?;
-
-    let server_public_key = ironrdp_tls::extract_tls_server_public_key(&tls_cert)
-        .ok_or_else(|| "missing server public key in TLS certificate".to_string())?
-        .to_owned();
-
-    let upgraded = mark_as_upgraded(should_upgrade, &mut connector);
-
-    // Phase 2: post-TLS finalization
-    let mut upgraded_framed: UpgradedFramed = Framed::new(tls_stream);
-    let mut network_client = ironrdp_tokio::reqwest::ReqwestNetworkClient::new();
-
-    let connection_result = connect_finalize(
-        upgraded,
-        connector,
-        &mut upgraded_framed,
-        &mut network_client,
-        server_name.into(),
-        server_public_key,
-        None,
-    )
-    .await
-    .map_err(|e| format!("connect_finalize failed: {:?}", e))?
-    .into_connected()
-    .map_err(|e| format!("connect_finalize failed: {}", e))?;
-
-    Ok((connection_result, upgraded_framed))
+    Ok((connector, should_upgrade, tls_stream, tls_cert))
 }
 
 /// 서버에 알릴 PC 키보드의 종류, 세부 종류, 배열입니다.

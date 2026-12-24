@@ -3,16 +3,22 @@
 //! SSH 연결입니다. [`Client`] 하나를 터미널, 파일, 상태 감시가 함께 씁니다.
 
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures::StreamExt;
 use russh::keys::{self, HashAlg, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, ChannelOpenFailure, Disconnect, client};
-use tokio::sync::mpsc;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
+use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use topos_core::connection::{ConnectionEvent, ConnectionInput};
 
+use crate::task::{CONNECT_LIMIT, within, within_unless};
 use crate::trust::{Kind, Recorded, Trust};
 
 #[derive(Clone)]
@@ -42,6 +48,10 @@ struct Handler {
     host: String,
     port: u16,
     trust: Trust,
+    /// 서버를 믿을지 확인하는 동안 참입니다.
+    asking: watch::Sender<bool>,
+    /// 로그인하기 전에 접속을 그만두면 취소됩니다.
+    given_up: CancellationToken,
     forwards: RemoteForwards,
 }
 
@@ -62,7 +72,13 @@ impl client::Handler for Handler {
             Ok(false) | Err(_) => Recorded::None,
         };
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
-        self.trust.check(Kind::Ssh, &self.host, self.port, fingerprint, recorded).await.map_err(Error)?;
+        self.asking.send_replace(true);
+        let checked = tokio::select! {
+            checked = self.trust.check(Kind::Ssh, &self.host, self.port, fingerprint, recorded) => checked,
+            _ = self.given_up.cancelled() => Err("접속을 그만두었습니다.".into()),
+        };
+        self.asking.send_replace(false);
+        checked.map_err(Error)?;
         Ok(true)
     }
 
@@ -96,6 +112,36 @@ impl client::Handler for Handler {
     }
 }
 
+/// `given_up`이 취소되면 서버가 끊은 것처럼 읽기를 끝내는 TCP 연결입니다. russh는 키를 교환하는 작업을 따로
+/// 실행하므로, 기다리기를 그만둬도 그 작업과 연결이 남습니다.
+struct Wire {
+    tcp: TcpStream,
+    given_up: Pin<Box<WaitForCancellationFutureOwned>>,
+}
+
+impl AsyncRead for Wire {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        if self.given_up.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.tcp).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Wire {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.tcp).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_shutdown(cx)
+    }
+}
+
 /// 로그인을 마친 SSH 연결입니다. 복제해도 같은 연결을 가리킵니다.
 #[derive(Clone)]
 pub struct Client {
@@ -104,18 +150,32 @@ pub struct Client {
 }
 
 impl Client {
+    /// 접속해 로그인합니다. 서버가 응답하지 않으면 그만두며, 서버를 믿을지 묻는 동안은 기다립니다.
     pub async fn connect(login: Login, trust: Trust) -> Result<Self, String> {
+        let (asking, paused) = watch::channel(false);
+        within_unless(CONNECT_LIMIT, paused, Self::log_in(login, trust, asking)).await
+    }
+
+    async fn log_in(login: Login, trust: Trust, asking: watch::Sender<bool>) -> Result<Self, String> {
         let Login { host, port, user, password, keepalive } = login;
         let config = client::Config {
             keepalive_interval: (keepalive > 0).then(|| Duration::from_secs(keepalive)),
             ..Default::default()
         };
         let forwards = RemoteForwards::default();
-        let handler = Handler { host: host.clone(), port, trust, forwards: forwards.clone() };
-        let mut handle =
-            client::connect(Arc::new(config), (host.as_str(), port), handler).await.map_err(|Error(e)| e)?;
+        let given_up = CancellationToken::new();
+        let handler = Handler { host: host.clone(), port, trust, asking, given_up: given_up.clone(), forwards: forwards.clone() };
+        // 이 함수가 끝나기 전에 그만두면 취소합니다.
+        let guard = given_up.clone().drop_guard();
+        let tcp = TcpStream::connect((host.as_str(), port)).await.map_err(|e| format!("접속하지 못했습니다: {e}"))?;
+        let _ = tcp.set_nodelay(true);
+        let wire = Wire { tcp, given_up: Box::pin(given_up.cancelled_owned()) };
+        let mut handle = client::connect_stream(Arc::new(config), wire, handler).await.map_err(|Error(e)| e)?;
         match handle.authenticate_password(user, password).await {
-            Ok(client::AuthResult::Success) => Ok(Self { handle: Arc::new(handle), forwards }),
+            Ok(client::AuthResult::Success) => {
+                guard.disarm();
+                Ok(Self { handle: Arc::new(handle), forwards })
+            }
             Ok(client::AuthResult::Failure { remaining_methods, .. }) => {
                 Err(if remaining_methods.contains(&russh::MethodKind::Password) {
                     "사용자 이름이나 비밀번호가 맞지 않습니다.".into()
@@ -230,7 +290,7 @@ pub fn connect_and_subscribe(
                         channel.request_shell(true).await.map_err(text)?;
                         Ok(channel)
                     };
-                    let (output, input) = match open.await {
+                    let (output, input) = match within(CONNECT_LIMIT, open).await {
                         Ok(channel) => channel.split(),
                         Err(e) => return failed(e),
                     };

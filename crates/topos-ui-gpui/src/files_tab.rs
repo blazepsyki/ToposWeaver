@@ -283,7 +283,7 @@ impl Render for FilesTab {
         };
         let ended = match &self.link {
             Link::Connected => None,
-            Link::Connecting => Some((format!("{}에 연결하고 있습니다.", self.server), false)),
+            Link::Connecting | Link::Reconnecting(_) => Some((format!("{}에 연결하고 있습니다.", self.server), false)),
             Link::Ended(reason) => Some((reason.clone().unwrap_or_default(), true)),
         };
         v_flex()
