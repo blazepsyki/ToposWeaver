@@ -20,10 +20,13 @@ pub enum SettingsToggleKey {
     VncUseCopyRect,
     VncSharedSession,
     VncViewOnly,
+    TerminalRecord,
+    TerminalCopy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTextKey {
+    TerminalEncoding,
     SshKeepAliveInterval,
     SshTerminalType,
     SshKeyFile,
@@ -89,7 +92,18 @@ pub struct SettingsData {
     #[serde(skip_serializing_if = "is_false")]
     pub vnc_view_only: bool,
 
+    /// 연결하면 터미널 출력을 파일로 기록합니다.
+    #[serde(skip_serializing_if = "is_false")]
+    pub terminal_record: bool,
+
+    /// 프로그램이 이 컴퓨터의 클립보드에 글을 넣을 수 있게 합니다(OSC 52).
+    #[serde(skip_serializing_if = "is_false")]
+    pub terminal_copy: bool,
+
     // ── Text settings ───────────────────────────────────────────────────
+    #[serde(skip_serializing_if = "is_default_utf8")]
+    pub terminal_encoding: String,
+
     #[serde(skip_serializing_if = "is_default_0")]
     pub ssh_keepalive: String,
 
@@ -148,6 +162,7 @@ pub struct SettingsData {
 fn is_false(v: &bool) -> bool { !v }
 fn is_true(v: &bool) -> bool { *v }
 
+fn is_default_utf8(v: &str) -> bool { v == "UTF-8" }
 fn is_default_0(v: &str) -> bool { v == "0" }
 fn is_default_xterm256color(v: &str) -> bool { v == "xterm-256color" }
 fn is_default_8(v: &str) -> bool { v == "8" }
@@ -179,6 +194,9 @@ impl Default for SettingsData {
             vnc_use_copyrect: false,
             vnc_shared_session: true,
             vnc_view_only: false,
+            terminal_record: false,
+            terminal_copy: false,
+            terminal_encoding: "UTF-8".to_string(),
             ssh_keepalive: "0".to_string(),
             ssh_terminal_type: "xterm-256color".to_string(),
             ssh_key_file: String::new(),
@@ -218,6 +236,8 @@ impl SettingsData {
             SettingsToggleKey::VncUseCopyRect => self.vnc_use_copyrect,
             SettingsToggleKey::VncSharedSession => self.vnc_shared_session,
             SettingsToggleKey::VncViewOnly => self.vnc_view_only,
+            SettingsToggleKey::TerminalRecord => self.terminal_record,
+            SettingsToggleKey::TerminalCopy => self.terminal_copy,
         }
     }
 
@@ -236,11 +256,14 @@ impl SettingsData {
             SettingsToggleKey::VncUseCopyRect => self.vnc_use_copyrect = !self.vnc_use_copyrect,
             SettingsToggleKey::VncSharedSession => self.vnc_shared_session = !self.vnc_shared_session,
             SettingsToggleKey::VncViewOnly => self.vnc_view_only = !self.vnc_view_only,
+            SettingsToggleKey::TerminalRecord => self.terminal_record = !self.terminal_record,
+            SettingsToggleKey::TerminalCopy => self.terminal_copy = !self.terminal_copy,
         }
     }
 
     pub fn text(&self, key: SettingsTextKey) -> &str {
         match key {
+            SettingsTextKey::TerminalEncoding => &self.terminal_encoding,
             SettingsTextKey::SshKeepAliveInterval => &self.ssh_keepalive,
             SettingsTextKey::SshTerminalType => &self.ssh_terminal_type,
             SettingsTextKey::SshKeyFile => &self.ssh_key_file,
@@ -275,6 +298,7 @@ impl SettingsData {
 
     pub fn set_text(&mut self, key: SettingsTextKey, value: String) {
         match key {
+            SettingsTextKey::TerminalEncoding => self.terminal_encoding = value,
             SettingsTextKey::SshKeepAliveInterval => self.ssh_keepalive = value,
             SettingsTextKey::SshTerminalType => self.ssh_terminal_type = value,
             SettingsTextKey::SshKeyFile => self.ssh_key_file = value,
@@ -309,7 +333,8 @@ impl SettingsData {
                 self.vnc_event_budget_ms_remote_cursor_copyrect = value
             }
         }
-    }}
+    }
+}
 
 // ── File I/O ─────────────────────────────────────────────────────────────
 

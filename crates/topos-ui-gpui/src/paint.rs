@@ -9,6 +9,7 @@ use topos_terminal::{Cell, CursorShape, Rgb, Terminal};
 
 use crate::live::Live;
 use crate::remote::Fit;
+use crate::store::store;
 use crate::theme::color;
 
 pub const FONT: &str = "D2Coding";
@@ -21,8 +22,11 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    pub fn new(size: Pixels, window: &Window) -> Self {
-        let font = Font { fallbacks: Some(FontFallbacks::from_fonts(vec!["Consolas".into(), "Malgun Gothic".into()])), ..font(FONT) };
+    /// 설정한 터미널 글꼴로 그립니다. 고른 글꼴에 없는 글자는 앱에 들어 있는 글꼴로 그립니다.
+    pub fn new(size: Pixels, window: &Window, cx: &App) -> Self {
+        let name = store(cx).prefs.terminal_font.clone().map_or(FONT.into(), SharedString::from);
+        let fallbacks = FontFallbacks::from_fonts(vec![FONT.into(), "Consolas".into(), "Malgun Gothic".into()]);
+        let font = Font { fallbacks: Some(fallbacks), ..font(name) };
         let text = window.text_system();
         let advance = text.ch_advance(text.resolve_font(&font), size).unwrap_or(size / 2.);
         Self { font, size, cell: gpui::size(advance, (size * 1.3).round()) }
@@ -48,17 +52,18 @@ struct Style {
     underline: bool,
     strikeout: bool,
     selected: bool,
+    found: bool,
 }
 
 fn style(c: &Cell) -> Style {
-    let Cell { fg, bg, width, bold, italic, underline, strikeout, selected, .. } = *c;
-    Style { fg, bg, width, bold, italic, underline, strikeout, selected }
+    let Cell { fg, bg, width, bold, italic, underline, strikeout, selected, found, .. } = *c;
+    Style { fg, bg, width, bold, italic, underline, strikeout, selected, found }
 }
 
 /// 배경색이 기본값인 칸은 칠하지 않습니다. 뒤의 배경 이미지가 보이게 하기 위해서입니다.
 pub fn terminal(t: &Terminal, origin: Point<Pixels>, m: &Metrics, window: &mut Window, cx: &mut App) {
     let background = t.palette().background;
-    let selection = cx.theme().selection;
+    let (selection, mark) = (cx.theme().selection, cx.theme().warning);
     let mut cells = t.cells().peekable();
     while let Some(first) = cells.next() {
         let look = style(&first);
@@ -80,7 +85,10 @@ pub fn terminal(t: &Terminal, origin: Point<Pixels>, m: &Metrics, window: &mut W
         if look.bg != background {
             window.paint_quad(fill(area, color(look.bg)));
         }
-        if look.selected {
+        if look.found {
+            // 여러 결과 가운데 지금 가리키는 것을 진하게 칠합니다.
+            window.paint_quad(fill(area, mark.opacity(if look.selected { 0.65 } else { 0.3 })));
+        } else if look.selected {
             window.paint_quad(fill(area, selection));
         }
         if text.trim().is_empty() && !look.underline && !look.strikeout {
@@ -122,6 +130,14 @@ pub fn cursor(t: &Terminal, origin: Point<Pixels>, m: &Metrics, focused: bool, w
     window.paint_quad(quad);
 }
 
+/// 열 수 있는 주소에 밑줄을 긋습니다.
+pub fn link(cells: &[(usize, usize, usize)], origin: Point<Pixels>, m: &Metrics, window: &mut Window, cx: &App) {
+    for (row, col, width) in cells {
+        let at = m.at(origin, *row, *col) + point(px(0.), m.cell.height - px(2.));
+        window.paint_quad(fill(Bounds::new(at, size(m.cell.width * *width as f32, px(1.))), cx.theme().link));
+    }
+}
+
 /// 열린 세션의 지금 화면을 줄여서 보여 줍니다.
 pub fn preview(live: Entity<Live>) -> impl IntoElement {
     canvas(
@@ -130,11 +146,11 @@ pub fn preview(live: Entity<Live>) -> impl IntoElement {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 live.update(cx, |live, cx| match live.session.screen() {
                     Screen::Terminal(t) => {
-                        let base = Metrics::new(px(100.), window);
+                        let base = Metrics::new(px(100.), window, cx);
                         let scale = |total: Pixels, count: usize, one: Pixels| total / (one * count as f32);
                         let fit = scale(bounds.size.width, t.cols(), base.cell.width)
                             .min(scale(bounds.size.height, t.rows(), base.cell.height));
-                        let mut m = Metrics::new(px(100. * fit), window);
+                        let mut m = Metrics::new(px(100. * fit), window, cx);
                         m.cell.height = base.cell.height * fit;
                         terminal(t, bounds.origin, &m, window, cx);
                         cursor(t, bounds.origin, &m, true, window);
@@ -152,7 +168,7 @@ pub fn preview(live: Entity<Live>) -> impl IntoElement {
 
 /// 터미널 뒤에 까는 배경 이미지입니다.
 pub fn backdrop(cx: &App) -> Option<impl IntoElement + use<>> {
-    let prefs = &crate::store::store(cx).prefs;
+    let prefs = &store(cx).prefs;
     let path = prefs.background_image.clone()?;
     let strength = f32::from(prefs.background_strength.min(100)) / 100.;
     Some(img(path).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).opacity(strength))

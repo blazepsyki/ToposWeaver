@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::{FutureExt as _, StreamExt as _};
-use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Entity, Task, Window};
+use gpui::{App, AppContext as _, BorrowAppContext as _, ClipboardItem, Context, Entity, Task, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::notification::Notification;
 use tokio::runtime::Handle;
@@ -15,16 +15,18 @@ use tokio::task::AbortHandle;
 use topos_core::connection::{ConnectionEvent, Known, RemoteInput, RemoteMouseButton, Secrets};
 use topos_core::profile::{Profile, Protocol, Step, Target, Via};
 use topos_core::session::{Screen, Session};
+use topos_core::record;
 use topos_core::settings::SettingsData;
 use topos_core::vault::Entry;
 use topos_protocols::route::{Account, Hop, Proxy, Route};
 use topos_protocols::ssh::{Client, Login};
 use topos_protocols::{Hooks, clipboard};
+use topos_terminal::Notice;
 
 use crate::keyhook::HookKey;
 use crate::remote::Tiles;
 use crate::store::{Store, store};
-use crate::{dialogs, theme};
+use crate::{dialogs, theme, workspace};
 
 /// 한 번에 이 시간까지만 받은 데이터를 처리하고 화면과 입력에 차례를 넘깁니다.
 const BATCH: Duration = Duration::from_millis(6);
@@ -63,6 +65,13 @@ pub struct Live {
     secrets: Known,
     /// 연결에 성공하면 비밀번호를 보관하거나(참) 지웁니다(거짓).
     keep: Option<bool>,
+    /// 연결할 때마다 출력을 기록할지입니다.
+    recording: bool,
+    /// 사용자가 이 터미널을 보고 있는지와, 보지 않는 동안 벨이 울렸는지입니다.
+    watched: bool,
+    pub bell: bool,
+    /// 클립보드에 넣으려는 것을 막았다고 이미 알렸는지입니다.
+    copy_refused: bool,
     viewport: (u16, u16),
     pressed: Vec<(u8, bool)>,
     rt: Handle,
@@ -107,6 +116,10 @@ pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> 
             keys,
             ssh: None,
             shared: None,
+            recording: open.options.terminal_record,
+            watched: false,
+            bell: false,
+            copy_refused: false,
             options: open.options,
             via: open.via,
             route: open.route,
@@ -311,6 +324,12 @@ impl Live {
         let request = self.target.request(self.secrets.clone(), self.viewport);
         self.session = Session::new(self.id, &request, self.viewport);
         self.set_palette(cx);
+        if matches!(self.protocol(), Protocol::Ssh | Protocol::Telnet | Protocol::Serial) {
+            self.session.set_encoding(&self.options.terminal_encoding);
+        }
+        if self.recording {
+            self.record(cx);
+        }
         self.link = Link::Connecting;
         self.since = Instant::now();
 
@@ -399,7 +418,58 @@ impl Live {
         self.connect(cx);
     }
 
-    fn receive(&mut self, event: ConnectionEvent, cx: &App) {
+    // ── 터미널 ──────────────────────────────────────────────────────────
+
+    /// 출력 기록을 시작하거나 끝냅니다. 다시 연결해도 유지합니다.
+    pub fn toggle_recording(&mut self, cx: &mut Context<Self>) {
+        self.recording = self.session.recorder().is_none();
+        if self.recording {
+            self.record(cx);
+        } else {
+            self.session.stop_recording();
+        }
+        cx.notify();
+    }
+
+    fn record(&mut self, cx: &mut Context<Self>) {
+        if self.is_terminal() && let Err(e) = self.session.record(&record::folder(), &self.name) {
+            self.recording = false;
+            workspace::tell(Notification::error(e).title("출력을 기록하지 못합니다"), cx);
+        }
+    }
+
+    /// 사용자가 이 터미널을 보기 시작하거나 그만 봅니다.
+    pub fn watch(&mut self, watched: bool, cx: &mut Context<Self>) {
+        self.watched = watched;
+        if watched && std::mem::take(&mut self.bell) {
+            cx.notify();
+        }
+    }
+
+    fn after_output(&mut self, cx: &mut Context<Self>) {
+        let failure = self.session.recorder().and_then(|r| Some((r.path().display().to_string(), r.failure()?)));
+        if let Some((path, reason)) = failure {
+            self.recording = false;
+            self.session.stop_recording();
+            workspace::tell(Notification::error(format!("{reason}\n{path}")).title("출력 기록을 멈췄습니다"), cx);
+        }
+        for notice in self.session.terminal_mut().map(|t| t.take_notices()).unwrap_or_default() {
+            match notice {
+                Notice::Bell => self.bell |= !self.watched,
+                Notice::Copy(text) if self.options.terminal_copy => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                Notice::Copy(_) if self.copy_refused => {}
+                Notice::Copy(_) => {
+                    self.copy_refused = true;
+                    let text = "서버의 프로그램이 이 PC의 클립보드에 글을 넣으려 했습니다. 필요하면 세션 편집의 고급 설정에서 허용하십시오.";
+                    workspace::tell(Notification::warning(text).title(format!("{}: 클립보드 복사를 막았습니다", self.name)), cx);
+                }
+            }
+        }
+    }
+
+    fn receive(&mut self, event: ConnectionEvent, cx: &mut Context<Self>) {
         match &event {
             ConnectionEvent::Connected(_) => {
                 self.link = Link::Connected;
@@ -422,6 +492,7 @@ impl Live {
         }
         let frames = matches!(event, ConnectionEvent::Frames(_));
         self.session.handle_event(event);
+        self.after_output(cx);
         if frames && let Screen::Remote { display, .. } = self.session.screen() {
             self.tiles.mark(display);
         }

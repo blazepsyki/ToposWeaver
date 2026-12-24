@@ -41,11 +41,14 @@ pub enum RightPanel {
 #[serde(default)]
 pub struct Prefs {
     pub theme: String,
+    /// 없으면 앱에 들어 있는 글꼴을 씁니다.
+    pub terminal_font: Option<String>,
     pub terminal_font_size: f32,
     pub background_image: Option<PathBuf>,
     /// 배경 이미지의 진하기(%)입니다.
     pub background_strength: u8,
     pub confirm_close: bool,
+    pub confirm_paste: bool,
     pub left_panel: Option<LeftPanel>,
     pub right_side: Option<RightPanel>,
     pub left_width: f32,
@@ -56,10 +59,12 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             theme: theme::DARK.into(),
+            terminal_font: None,
             terminal_font_size: 14.,
             background_image: None,
             background_strength: 20,
             confirm_close: true,
+            confirm_paste: true,
             left_panel: Some(LeftPanel::Sessions),
             right_side: None,
             left_width: 260.,

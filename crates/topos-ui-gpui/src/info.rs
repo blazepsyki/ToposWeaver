@@ -55,6 +55,8 @@ impl Render for Info {
         ];
         if let Some(t) = live.session.terminal() {
             rows.push(("이전 출력", format!("{}줄", t.history_len())));
+            rows.extend(t.title().map(|title| ("프로그램이 정한 제목", title.to_owned())));
+            rows.extend(live.session.recorder().map(|r| ("출력을 기록하는 파일", r.path().display().to_string())));
         }
         let via = live.route.label();
         if !via.is_empty() {

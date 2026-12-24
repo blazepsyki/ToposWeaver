@@ -7,6 +7,9 @@
 
 mod color;
 pub mod input;
+mod link;
+mod search;
+mod transcript;
 
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -21,10 +24,16 @@ use alacritty_terminal::vte::ansi::Processor;
 
 pub use alacritty_terminal::vte::ansi::CursorShape;
 pub use color::{Palette, Rgb};
+pub use link::Link;
+pub use search::Found;
+pub use transcript::Transcript;
 use input::{Key, Modifiers, MouseAction, MouseButton};
 
 const HISTORY_LINES: usize = 10_000;
 const WHEEL_LINES: i32 = 3;
+/// 프로그램이 정한 제목의 글자 수와, 클립보드에 넣을 글의 크기 제한입니다.
+const MAX_TITLE: usize = 200;
+const MAX_COPY: usize = 1 << 20;
 
 struct Size {
     rows: usize,
@@ -69,6 +78,16 @@ pub struct Cell<'a> {
     pub underline: bool,
     pub strikeout: bool,
     pub selected: bool,
+    /// 찾은 글입니다.
+    pub found: bool,
+}
+
+/// 프로그램이 화면 밖의 일을 요청한 것입니다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    Bell,
+    /// 클립보드에 넣어 달라는 글입니다(OSC 52). 읽기 요청은 받지 않습니다.
+    Copy(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,12 +104,15 @@ pub struct Terminal {
     events: Events,
     palette: Palette,
     revision: u64,
+    title: Option<String>,
+    notices: Vec<Notice>,
+    search: search::Search,
 }
 
 impl Terminal {
     pub fn new(rows: usize, cols: usize) -> Self {
-        // OSC 52는 원격 프로그램이 로컬 클립보드를 바꾸게 하므로 정책을 정하기 전까지 받지 않습니다.
-        let config = Config { scrolling_history: HISTORY_LINES, osc52: Osc52::Disabled, ..Config::default() };
+        // 클립보드에 쓰는 요청은 앱이 허용할지 정합니다. 읽는 요청은 내용이 서버로 새므로 받지 않습니다.
+        let config = Config { scrolling_history: HISTORY_LINES, osc52: Osc52::OnlyCopy, ..Config::default() };
         let events = Events::default();
         Self {
             term: Term::new(config, &Self::size(rows, cols), events.clone()),
@@ -98,6 +120,9 @@ impl Terminal {
             events,
             palette: Palette::default(),
             revision: 0,
+            title: None,
+            notices: Vec::new(),
+            search: search::Search::default(),
         }
     }
 
@@ -153,10 +178,27 @@ impl Terminal {
                     let color = self.term.colors()[index].unwrap_or_else(|| self.palette.index(index));
                     response.extend(format(color).into_bytes());
                 }
+                Event::Title(title) => {
+                    let title: String = title.chars().filter(|c| !c.is_control()).take(MAX_TITLE).collect();
+                    self.title = Some(title.trim().to_owned()).filter(|t| !t.is_empty());
+                }
+                Event::ResetTitle => self.title = None,
+                // 연달아 울려도 한 번만 알립니다.
+                Event::Bell if !self.notices.contains(&Notice::Bell) => self.notices.push(Notice::Bell),
+                Event::ClipboardStore(_, text) if text.len() <= MAX_COPY => self.notices.push(Notice::Copy(text)),
                 _ => {}
             }
         }
         response
+    }
+
+    /// 프로그램이 정한 제목입니다.
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    pub fn take_notices(&mut self) -> Vec<Notice> {
+        std::mem::take(&mut self.notices)
     }
 
     /// core는 폭이 2인 글자의 한쪽 셀만 지우면 다른 쪽을 남깁니다. 남은 반쪽을 공백으로 바꿉니다.
@@ -264,6 +306,8 @@ impl Terminal {
         let content = self.term.renderable_content();
         let (colors, selection) = (content.colors, content.selection);
         let offset = content.display_offset as i32;
+        // 칸과 찾은 결과가 모두 위에서부터 나오므로 나란히 따라갑니다.
+        let mut matches = self.visible_matches().iter().peekable();
         content.display_iter.filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER)).map(move |indexed| {
             let (point, cell) = (indexed.point, indexed.cell);
             let mut fg = self.palette.resolve(cell.fg, colors);
@@ -279,6 +323,7 @@ impl Terminal {
             }
             let width = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
             let last = Point::new(point.line, point.column + (width - 1));
+            while matches.next_if(|m| *m.end() < point).is_some() {}
             Cell {
                 row: (point.line.0 + offset) as usize,
                 col: point.column.0,
@@ -293,6 +338,7 @@ impl Terminal {
                 underline: cell.flags.intersects(Flags::ALL_UNDERLINES),
                 strikeout: cell.flags.contains(Flags::STRIKEOUT),
                 selected: selection.is_some_and(|s| s.contains(point) || s.contains(last)),
+                found: matches.peek().is_some_and(|m| *m.start() <= last),
             }
         })
     }
@@ -320,6 +366,11 @@ impl Terminal {
     /// 키를 연결로 보낼 바이트로 바꿉니다. 보낼 것이 없으면 비어 있습니다.
     pub fn encode_key(&self, key: &Key, mods: Modifiers) -> Vec<u8> {
         input::key(key, mods, *self.term.mode())
+    }
+
+    /// 붙여넣은 줄을 바로 실행하지 않는 프로그램인지입니다(bracketed paste).
+    pub fn holds_paste(&self) -> bool {
+        self.term.mode().contains(TermMode::BRACKETED_PASTE)
     }
 
     pub fn encode_paste(&self, text: &str) -> Vec<u8> {

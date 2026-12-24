@@ -10,6 +10,7 @@ pub mod local_shell;
 pub mod logging;
 pub mod moba_import;
 pub mod profile;
+pub mod record;
 pub mod session;
 pub mod settings;
 pub mod tunnel;

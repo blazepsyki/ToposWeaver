@@ -21,7 +21,7 @@ pub enum Kind {
 }
 
 pub struct Field {
-    pub protocol: Protocol,
+    pub protocols: &'static [Protocol],
     pub kind: Kind,
     pub label: &'static str,
     pub help: &'static str,
@@ -29,39 +29,51 @@ pub struct Field {
     pub tuning: bool,
 }
 
-const fn field(protocol: Protocol, kind: Kind, label: &'static str, help: &'static str) -> Field {
-    Field { protocol, kind, label, help, tuning: false }
+const SSH: &[Protocol] = &[Protocol::Ssh];
+const RDP: &[Protocol] = &[Protocol::Rdp];
+const VNC: &[Protocol] = &[Protocol::Vnc];
+const SERIAL: &[Protocol] = &[Protocol::Serial];
+const REMOTE_TEXT: &[Protocol] = &[Protocol::Ssh, Protocol::Telnet, Protocol::Serial];
+const TEXT: &[Protocol] = &[Protocol::Ssh, Protocol::Telnet, Protocol::Serial, Protocol::Local];
+
+const fn field(protocols: &'static [Protocol], kind: Kind, label: &'static str, help: &'static str) -> Field {
+    Field { protocols, kind, label, help, tuning: false }
 }
 
 const fn tuning(key: Text, max: u32, label: &'static str, help: &'static str) -> Field {
-    Field { protocol: Protocol::Vnc, kind: Kind::Number(key, 1, max), label, help, tuning: true }
+    Field { protocols: VNC, kind: Kind::Number(key, 1, max), label, help, tuning: true }
 }
 
 /// [`FIELDS`]에서 개인키 파일의 위치입니다. 세션 편집 창에서는 기본 설정에 보여 줍니다.
 pub const KEY_FILE: usize = 0;
 
+const ENCODINGS: &[&str] = &["UTF-8", "EUC-KR", "Shift_JIS", "EUC-JP", "GB18030", "Big5", "windows-1252"];
+
 pub const FIELDS: &[Field] = &[
-    field(Protocol::Ssh, Kind::File(Text::SshKeyFile), "개인키 파일", "OpenSSH, PEM, PuTTY(.ppk) 형식을 씁니다. 지정하면 이 키만 씁니다."),
-    field(Protocol::Ssh, Kind::Toggle(Toggle::SshUseAgent), "SSH agent 사용", "Windows OpenSSH, Bitwarden, 1Password, Pageant의 키로 로그인합니다."),
-    field(Protocol::Ssh, Kind::Toggle(Toggle::UseAgentForwarding), "SSH agent 전달", "접속한 서버에서 이 컴퓨터의 키를 쓸 수 있게 합니다. 믿을 수 있는 서버에서만 켜십시오."),
-    field(Protocol::Ssh, Kind::Number(Text::SshKeepAliveInterval, 0, 3600), "연결 유지 신호 간격(초)", "0이면 보내지 않습니다."),
-    field(Protocol::Ssh, Kind::Free(Text::SshTerminalType), "터미널 종류", "서버의 TERM 값입니다."),
-    field(Protocol::Rdp, Kind::Toggle(Toggle::RdpNla), "네트워크 수준 인증(NLA)", "로그인을 확인한 뒤 화면을 엽니다."),
-    field(Protocol::Rdp, Kind::Choice(Text::RdpColorDepth, &["16", "24", "32"]), "색 품질(비트)", ""),
-    field(Protocol::Rdp, Kind::Toggle(Toggle::RdpEnableAudio), "소리 재생", "서버의 소리를 이 PC에서 재생합니다."),
-    field(Protocol::Rdp, Kind::Toggle(Toggle::RdpFontSmoothing), "글꼴 다듬기", ""),
-    field(Protocol::Rdp, Kind::Toggle(Toggle::RdpDesktopComposition), "창 효과", ""),
-    field(Protocol::Rdp, Kind::Toggle(Toggle::RdpGraphicsPipeline), "그래픽 파이프라인(GFX) 사용", "최신 압축 방식으로 화면을 받습니다. 화면이 깨지거나 비어 보이면 끄십시오."),
-    field(Protocol::Vnc, Kind::Toggle(Toggle::VncViewOnly), "보기만 하기", "키와 마우스를 보내지 않습니다."),
-    field(Protocol::Vnc, Kind::Toggle(Toggle::VncSharedSession), "다른 접속과 함께 쓰기", "끄면 서버가 기존 접속을 끊을 수 있습니다."),
-    field(Protocol::Vnc, Kind::Toggle(Toggle::VncRemoteCursor), "마우스 커서를 PC에서 그리기", ""),
-    field(Protocol::Vnc, Kind::Toggle(Toggle::VncUseCopyRect), "화면 복사 명령(CopyRect) 사용", ""),
-    field(Protocol::Vnc, Kind::Number(Text::VncTimeout, 1, 600), "연결 제한 시간(초)", ""),
-    field(Protocol::Vnc, Kind::Toggle(Toggle::AutoReconnect), "끊기면 자동으로 다시 연결", ""),
-    field(Protocol::Serial, Kind::Choice(Text::SerialDataBits, &["5", "6", "7", "8"]), "데이터 비트", ""),
-    field(Protocol::Serial, Kind::Choice(Text::SerialStopBits, &["1", "2"]), "정지 비트", ""),
-    field(Protocol::Serial, Kind::Choice(Text::SerialParity, &["None", "Odd", "Even"]), "패리티", ""),
-    field(Protocol::Serial, Kind::Toggle(Toggle::HardwareFlowControl), "하드웨어 흐름 제어(RTS/CTS)", ""),
+    field(SSH, Kind::File(Text::SshKeyFile), "개인키 파일", "OpenSSH, PEM, PuTTY(.ppk) 형식을 씁니다. 지정하면 이 키만 씁니다."),
+    field(SSH, Kind::Toggle(Toggle::SshUseAgent), "SSH agent 사용", "Windows OpenSSH, Bitwarden, 1Password, Pageant의 키로 로그인합니다."),
+    field(SSH, Kind::Toggle(Toggle::UseAgentForwarding), "SSH agent 전달", "접속한 서버에서 이 컴퓨터의 키를 쓸 수 있게 합니다. 믿을 수 있는 서버에서만 켜십시오."),
+    field(SSH, Kind::Number(Text::SshKeepAliveInterval, 0, 3600), "연결 유지 신호 간격(초)", "0이면 보내지 않습니다."),
+    field(SSH, Kind::Free(Text::SshTerminalType), "터미널 종류", "서버의 TERM 값입니다."),
+    field(RDP, Kind::Toggle(Toggle::RdpNla), "네트워크 수준 인증(NLA)", "로그인을 확인한 뒤 화면을 엽니다."),
+    field(RDP, Kind::Choice(Text::RdpColorDepth, &["16", "24", "32"]), "색 품질(비트)", ""),
+    field(RDP, Kind::Toggle(Toggle::RdpEnableAudio), "소리 재생", "서버의 소리를 이 PC에서 재생합니다."),
+    field(RDP, Kind::Toggle(Toggle::RdpFontSmoothing), "글꼴 다듬기", ""),
+    field(RDP, Kind::Toggle(Toggle::RdpDesktopComposition), "창 효과", ""),
+    field(RDP, Kind::Toggle(Toggle::RdpGraphicsPipeline), "그래픽 파이프라인(GFX) 사용", "최신 압축 방식으로 화면을 받습니다. 화면이 깨지거나 비어 보이면 끄십시오."),
+    field(VNC, Kind::Toggle(Toggle::VncViewOnly), "보기만 하기", "키와 마우스를 보내지 않습니다."),
+    field(VNC, Kind::Toggle(Toggle::VncSharedSession), "다른 접속과 함께 쓰기", "끄면 서버가 기존 접속을 끊을 수 있습니다."),
+    field(VNC, Kind::Toggle(Toggle::VncRemoteCursor), "마우스 커서를 PC에서 그리기", ""),
+    field(VNC, Kind::Toggle(Toggle::VncUseCopyRect), "화면 복사 명령(CopyRect) 사용", ""),
+    field(VNC, Kind::Number(Text::VncTimeout, 1, 600), "연결 제한 시간(초)", ""),
+    field(VNC, Kind::Toggle(Toggle::AutoReconnect), "끊기면 자동으로 다시 연결", ""),
+    field(SERIAL, Kind::Choice(Text::SerialDataBits, &["5", "6", "7", "8"]), "데이터 비트", ""),
+    field(SERIAL, Kind::Choice(Text::SerialStopBits, &["1", "2"]), "정지 비트", ""),
+    field(SERIAL, Kind::Choice(Text::SerialParity, &["None", "Odd", "Even"]), "패리티", ""),
+    field(SERIAL, Kind::Toggle(Toggle::HardwareFlowControl), "하드웨어 흐름 제어(RTS/CTS)", ""),
+    field(REMOTE_TEXT, Kind::Choice(Text::TerminalEncoding, ENCODINGS), "문자 인코딩", "한글이 깨지는 오래된 서버나 장비에서 바꿉니다. 다음 연결부터 적용합니다."),
+    field(TEXT, Kind::Toggle(Toggle::TerminalRecord), "출력을 파일로 기록", "연결할 때마다 자료 폴더의 recordings 폴더에 새 파일을 만듭니다. 화면에 나온 비밀번호나 개인 정보도 그대로 남습니다."),
+    field(TEXT, Kind::Toggle(Toggle::TerminalCopy), "프로그램이 클립보드에 복사(OSC 52)", "서버의 tmux나 vim에서 복사한 글을 이 PC의 클립보드에 넣습니다. 읽어 가는 요청은 켜도 거부합니다."),
     tuning(Text::VncRectCollapseThresholdDefault, 4096, "합쳐서 갱신할 영역 수", "기본 방식"),
     tuning(Text::VncMaxEventsPerTickDefault, 8192, "한 번에 처리할 갱신 수", "기본 방식"),
     tuning(Text::VncEventBudgetMsDefault, 100, "한 번에 쓸 시간(ms)", "기본 방식"),
@@ -125,7 +137,7 @@ impl OptionsForm {
     pub fn invalid(&self, protocol: Protocol, cx: &App) -> Option<&'static str> {
         let wrong = |(field, input): &(&Field, &Option<Entity<InputState>>)| {
             let input = input.as_ref().map(|i| i.read(cx).value());
-            field.protocol == protocol && input.is_some_and(|v| !valid(&field.kind, v.trim()))
+            field.protocols.contains(&protocol) && input.is_some_and(|v| !valid(&field.kind, v.trim()))
         };
         FIELDS.iter().zip(&self.inputs).find(wrong).map(|(field, _)| field.label)
     }
@@ -181,6 +193,7 @@ impl OptionsForm {
                 let key = *key;
                 let current = self.data.text(key).to_owned();
                 h_flex()
+                    .flex_wrap()
                     .gap_1()
                     .children(values.iter().enumerate().map(|(i, value)| {
                         let label = if *value == "None" { "없음" } else { value };

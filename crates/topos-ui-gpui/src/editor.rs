@@ -488,7 +488,7 @@ impl Editor {
         let rows: Vec<_> = FIELDS
             .iter()
             .enumerate()
-            .filter(|(i, f)| f.protocol == self.protocol && !f.tuning && *i != KEY_FILE)
+            .filter(|(i, f)| f.protocols.contains(&self.protocol) && !f.tuning && *i != KEY_FILE)
             .map(|(i, f)| {
                 let control = self.options.update(cx, |form, cx| form.control(i, cx));
                 setting_row(f.label, f.help, control, cx)
@@ -498,7 +498,7 @@ impl Editor {
     }
 
     fn has_advanced(&self) -> bool {
-        FIELDS.iter().any(|f| f.protocol == self.protocol && !f.tuning)
+        FIELDS.iter().any(|f| f.protocols.contains(&self.protocol) && !f.tuning)
     }
 }
 

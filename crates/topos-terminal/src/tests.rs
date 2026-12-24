@@ -226,3 +226,140 @@ fn focus_is_reported_only_when_requested() {
     feed(&mut t, "\x1b[?1004h");
     assert_eq!(t.encode_focus(false).unwrap(), b"\x1b[O");
 }
+
+// ── 찾기, 주소, 기록 ────────────────────────────────────────────────────
+
+/// 찾은 글에 `[]`를, 지금 가리키는 글에 `<>`를 두릅니다.
+fn marks(t: &mut Terminal, row: usize) -> String {
+    t.refresh_search();
+    let mut out = String::new();
+    for cell in t.cells().filter(|c| c.row == row) {
+        match (cell.selected, cell.found) {
+            (true, _) => out.extend(['<', cell.c, '>']),
+            (_, true) => out.extend(['[', cell.c, ']']),
+            _ => out.push(cell.c),
+        }
+    }
+    out.trim_end().to_owned()
+}
+
+#[test]
+fn search_walks_through_history_and_wraps_around() {
+    let mut t = Terminal::new(3, 20);
+    for i in 0..50 {
+        feed(&mut t, format!("line {i} {}\r\n", if i % 20 == 0 { "찾을 글" } else { "-" }));
+    }
+    feed(&mut t, "찾을 글 a.c abc");
+    assert_eq!(t.search("찾을 글"), Found { index: 4, total: 4 });
+    assert_eq!(marks(&mut t, 2), "<찾><을>< ><글> a.c abc");
+    assert_eq!(t.find(true), Found { index: 3, total: 4 });
+    assert!(t.scroll_offset() > 0 && t.screen_text().contains("line 40"), "{}", t.screen_text());
+    assert_eq!(t.selected_text().as_deref(), Some("찾을 글"));
+    // 출력이 더 와도 가리키던 곳에서 이어집니다.
+    feed(&mut t, "\r\n\r\n\r\n\r\n");
+    assert_eq!([true, true, true].map(|older| t.find(older).index), [2, 1, 4]);
+    assert_eq!([false, false].map(|older| t.find(older).index), [1, 2]);
+    // 특수 문자는 글자 그대로 찾고, 대문자가 있을 때만 구분합니다.
+    assert_eq!([("a.c", 1), ("LINE", 0), ("line 4", 11), ("없음", 0), ("", 0)].map(|(q, _)| t.search(q).total), [1, 0, 11, 0, 0]);
+    assert!(!t.cells().any(|c| c.found));
+}
+
+#[test]
+fn search_highlights_only_while_the_screen_is_the_same() {
+    let mut t = with(2, 10, "ab ab\r\nab");
+    assert_eq!(t.search("ab").total, 3);
+    assert_eq!((marks(&mut t, 0), marks(&mut t, 1)), ("[a][b] [a][b]".into(), "<a><b>".into()));
+    feed(&mut t, "\r\nx");
+    assert!(!t.cells().any(|c| c.found));
+    assert_eq!(marks(&mut t, 0), "<a><b>");
+}
+
+#[test]
+fn finds_urls_in_text() {
+    let url = |text: &str, col: usize| with(4, 40, text).link_at(0, col).map(|l| l.uri);
+    for (text, expected) in [
+        ("see https://example.com/a?b=c#d.", Some("https://example.com/a?b=c#d")),
+        ("(https://en.wikipedia.org/wiki/A_(b))", Some("https://en.wikipedia.org/wiki/A_(b)")),
+        ("https://example.com/를 여십시오", Some("https://example.com/")),
+        ("HTTP://EXAMPLE.COM", Some("HTTP://EXAMPLE.COM")),
+        ("file:///C:/Windows/notepad.exe", None),
+        ("no address here at all", None),
+        ("a https:// b", None),
+    ] {
+        assert_eq!(url(text, 8).as_deref(), expected, "{text}");
+    }
+    assert_eq!(url("https://a.com,https://b.com", 20).as_deref(), Some("https://b.com"));
+    assert_eq!(url("https://a.com,https://b.com", 3).as_deref(), Some("https://a.com"));
+    assert_eq!(url("한글 https://a.com/x", 4), None);
+
+    // 자동 줄바꿈된 주소는 이어 붙입니다.
+    let t = with(3, 10, "go https://example.com/abc");
+    let link = t.link_at(1, 2).unwrap();
+    assert_eq!((link.uri.as_str(), link.cells.as_slice()), ("https://example.com/abc", &[(0, 3, 7), (1, 0, 10), (2, 0, 6)][..]));
+}
+
+#[test]
+fn hidden_link_addresses_are_limited_to_web_and_mail() {
+    let link = |uri: &str| with(1, 20, format!("\x1b]8;;{uri}\x1b\\여기\x1b]8;;\x1b\\ 끝")).link_at(0, 2);
+    let found = link("https://example.com/").unwrap();
+    assert_eq!((found.uri.as_str(), found.cells.as_slice()), ("https://example.com/", &[(0, 0, 4)][..]));
+    assert!(link("mailto:a@b.c").is_some());
+    assert_eq!(["file:///c:/a.exe", "ms-settings:", "javascript:alert(1)", "https://a.com/\" --x"].map(link), [None, None, None, None]);
+}
+
+#[test]
+fn transcript_keeps_what_was_seen() {
+    let mut log = Transcript::new(&Terminal::new(3, 10));
+    let mut out = String::new();
+    // 색, 지우고 다시 쓰기, 진행률, 자동 줄바꿈입니다.
+    for part in ["\x1b[31m빨강\x1b[0m\r\n", "abd\x08c\r\n", "10%\r50%\r100%\r\n", "0123456789가나\r\n"] {
+        out += &log.advance(part.as_bytes());
+    }
+    assert_eq!(out, "빨강\nabc\n100%\n");
+    assert_eq!(log.tail().as_deref(), Some("0123456789가나\n"));
+    // 전체 화면 프로그램의 화면은 남기지 않습니다.
+    out += &log.advance(b"$ vim\r\n\x1b[?1049h\x1b[H~~~~\r\n\r\n\r\n\r\nxx");
+    assert_eq!(log.tail(), None);
+    out += &log.advance("\x1b[?1049l끝".as_bytes());
+    // 화면을 지워도 보였던 글은 남습니다.
+    out += &log.advance(b"\x1b[H\x1b[2Jnew");
+    out += &log.finish();
+    assert_eq!(out, "빨강\nabc\n100%\n0123456789가나\n$ vim\n끝\nnew\n");
+}
+
+#[test]
+fn transcript_loses_no_line_in_bulk_output() {
+    let mut log = Transcript::new(&Terminal::new(24, 80));
+    let input: String = (0..50_000).map(|i| format!("{i}\r\n")).collect();
+    let mut out = String::new();
+    for part in input.as_bytes().chunks(32 * 1024) {
+        out += &log.advance(part);
+    }
+    out += &log.finish();
+    assert_eq!(out, input.replace('\r', ""));
+}
+
+#[test]
+fn transcript_can_start_in_the_middle() {
+    let mut log = Transcript::new(&with(2, 10, "하나\r\n둘\r\n셋\r\n$ "));
+    let mut out = log.advance(b"");
+    assert_eq!(out, "하나\n둘\n");
+    out += &log.advance(b"ls\r\n");
+    out += &log.finish();
+    assert_eq!(out, "하나\n둘\n셋\n$ ls\n");
+    let mut log = Transcript::new(&with(2, 10, "a\x1b[?1049hb"));
+    assert_eq!(log.advance(b"c\r\n\r\n\r\n\x1b[?1049ld"), "");
+    assert_eq!(log.finish(), "d\n");
+}
+
+#[test]
+fn programs_ask_for_title_bell_and_copy() {
+    let mut t = with(1, 10, "\x1b]0;vim 문서\x07\x07\x07\x1b]52;c;7ZWc6riA\x07");
+    assert_eq!(t.title(), Some("vim 문서"));
+    assert_eq!(t.take_notices(), [Notice::Bell, Notice::Copy("한글".into())]);
+    assert!(t.take_notices().is_empty());
+    feed(&mut t, "\x1b]2;\x07");
+    assert_eq!(t.title(), None);
+    // 클립보드를 읽는 요청에는 답하지 않습니다.
+    assert!(t.advance(b"\x1b]52;c;?\x07").is_empty());
+}

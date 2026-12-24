@@ -23,7 +23,7 @@ use crate::home::Home;
 use crate::info::Info;
 use crate::live::{self, Live, Open};
 use crate::pane::SwitchPane;
-use crate::session_panel::{BackTab, Copy, Interrupt, Paste, SessionPanel, Tab, hwnd};
+use crate::session_panel::{BackTab, Copy, FindText, Interrupt, Paste, SessionPanel, Tab, hwnd};
 use crate::settings_view::SettingsView;
 use crate::sidebar::Sidebar;
 use crate::status::Status;
@@ -50,6 +50,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-c", Copy, Some("Session")),
         KeyBinding::new("ctrl-shift-v", Paste, Some("Session")),
         KeyBinding::new("shift-insert", Paste, Some("Session")),
+        KeyBinding::new("ctrl-shift-f", FindText, Some("Session")),
         KeyBinding::new("ctrl-c", Interrupt, Some("Session")),
         KeyBinding::new("tab", Tab, Some("Session")),
         KeyBinding::new("shift-tab", BackTab, Some("Session")),
@@ -83,6 +84,11 @@ pub struct Workspace {
 pub fn with_workspace(cx: &mut App, f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)) {
     let Some((workspace, window)) = store(cx).workspace.clone() else { return };
     let _ = window.update(cx, |_, window, cx| workspace.update(cx, |workspace, cx| f(workspace, window, cx)));
+}
+
+/// 주 창에 알립니다. 세션을 처리하는 중에도 부를 수 있습니다.
+pub fn tell(note: Notification, cx: &mut App) {
+    cx.defer(move |cx| with_workspace(cx, |_, window, cx| window.push_notification(note, cx)));
 }
 
 // ── 세션 열기와 닫기 ────────────────────────────────────────────────────

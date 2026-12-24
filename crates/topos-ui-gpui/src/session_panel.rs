@@ -9,21 +9,24 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::notification::Notification;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use topos_core::connection::RemoteMouseButton;
 use topos_core::profile::{Protocol, Target};
+use topos_core::record;
 use topos_core::session::Screen;
 use topos_protocols::clipboard;
 use topos_terminal::input::{Key, Modifiers as TermModifiers, MouseAction, MouseButton as TermButton};
 
+use crate::find::{self, Find};
 use crate::live::{Link, Live};
 use crate::paint::{self, Metrics};
 use crate::remote::Fit;
 use crate::store::{Store, store};
 use crate::{dialogs, files_tab, keyhook, theme, workspace};
 
-actions!(terminal, [Copy, Paste, Tab, BackTab, Interrupt]);
+actions!(terminal, [Copy, Paste, FindText, Tab, BackTab, Interrupt]);
 
 const SCROLLBAR: Pixels = px(10.);
 
@@ -41,6 +44,11 @@ pub struct SessionPanel {
     selecting: bool,
     scrolling: bool,
     wheel: f32,
+    /// 마우스가 있는 칸과, 그곳의 주소를 열 수 있는 키를 누르고 있는지입니다.
+    over: (usize, usize),
+    hovering: bool,
+    pointing: bool,
+    find: Option<(Entity<Find>, Subscription)>,
     hwnd: isize,
     _subs: Vec<Subscription>,
 }
@@ -109,13 +117,17 @@ impl SessionPanel {
             cx.on_blur(&focus, window, |this, window, cx| {
                 keyhook::clear_target(hwnd(window), this.id);
                 this.marked = None;
-                this.live.update(cx, |live, _| live.session.set_focus(false));
+                this.live.update(cx, |live, cx| {
+                    live.session.set_focus(false);
+                    live.watch(false, cx);
+                });
                 cx.notify();
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if this.focus.is_focused(window) {
                     let active = window.is_window_active();
-                    this.live.update(cx, |live, _| {
+                    this.live.update(cx, |live, cx| {
+                        live.watch(active, cx);
                         if !active {
                             live.release_keys();
                         }
@@ -135,6 +147,10 @@ impl SessionPanel {
             selecting: false,
             scrolling: false,
             wheel: 0.,
+            over: (0, 0),
+            hovering: false,
+            pointing: false,
+            find: None,
             hwnd: 0,
             _subs: subs,
         }
@@ -202,10 +218,74 @@ impl SessionPanel {
         }
     }
 
-    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.type_into(cx, |live| live.session.paste(&text));
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        // 셸이 붙여넣기를 구분하지 못하면 줄마다 바로 실행합니다.
+        let runs = |live: &Entity<Live>| {
+            let live = live.read(cx);
+            live.is_connected() && live.session.terminal().is_some_and(|t| !t.holds_paste())
+        };
+        let ask = store(cx).prefs.confirm_paste && text.contains(['\n', '\r']) && self.targets(cx).iter().any(runs);
+        if !ask {
+            return self.type_into(cx, |live| live.session.paste(&text));
         }
+        const SHOWN: usize = 8;
+        let lines: Vec<&str> = text.lines().collect();
+        let mut detail = String::from("줄마다 명령으로 바로 실행될 수 있습니다.\n");
+        for line in lines.iter().take(SHOWN) {
+            detail.push('\n');
+            detail.extend(line.chars().take(80));
+            if line.chars().nth(80).is_some() {
+                detail.push('…');
+            }
+        }
+        if lines.len() > SHOWN {
+            detail.push_str(&format!("\n… 외 {}줄", lines.len() - SHOWN));
+        }
+        let title = format!("{}줄을 붙여넣겠습니까?", lines.len());
+        let this = cx.weak_entity();
+        dialogs::confirm(title, detail, "붙여넣기", false, window, cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.type_into(cx, |live| live.session.paste(&text));
+                window.focus(&this.focus, cx);
+            });
+        });
+    }
+
+    fn find(&mut self, _: &FindText, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.live.read(cx).is_terminal() {
+            return;
+        }
+        if let Some((find, _)) = &self.find {
+            return find.update(cx, |find, cx| find.focus(window, cx));
+        }
+        let find = cx.new(|cx| Find::new(self.live.clone(), window, cx));
+        let closed = cx.subscribe_in(&find, window, |this, _, _: &find::Closed, window, cx| {
+            this.find = None;
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        self.find = Some((find, closed));
+        cx.notify();
+    }
+
+    // ── 주소 열기 ───────────────────────────────────────────────────────
+
+    /// Ctrl을 누르고 가리킨 곳의 주소입니다.
+    fn link(&self, cx: &App) -> Option<topos_terminal::Link> {
+        let (row, col) = self.pointing.then_some(self.over)?;
+        self.live.read(cx).session.terminal()?.link_at(row, col)
+    }
+
+    /// 프로그램이 마우스를 쓰면 Shift도 함께 눌러야 합니다.
+    fn point_at(&mut self, over: Option<(usize, usize)>, mods: Modifiers, cx: &mut Context<Self>) {
+        let wants_mouse = self.live.read(cx).session.terminal().is_some_and(|t| t.wants_mouse());
+        let pointing = over.is_some() && mods.control && !mods.alt && (mods.shift || !wants_mouse);
+        let over = over.unwrap_or(self.over);
+        if (pointing || self.pointing) && (pointing, over) != (self.pointing, self.over) {
+            cx.notify();
+        }
+        (self.pointing, self.over) = (pointing, over);
     }
 
     // ── 마우스 ──────────────────────────────────────────────────────────
@@ -250,6 +330,12 @@ impl SessionPanel {
         if was_scrolling {
             return;
         }
+        if button == MouseButton::Left && down {
+            self.point_at(Some((row, col)), mods, cx);
+            if let Some(link) = self.link(cx) {
+                return cx.open_url(&link.uri);
+            }
+        }
         let wants_mouse = self.live.read(cx).session.terminal().is_some_and(|t| t.wants_mouse());
         self.live.update(cx, |live, cx| {
             if wants_mouse && !mods.shift && !self.selecting {
@@ -279,6 +365,7 @@ impl SessionPanel {
             return self.scroll_to(event.position.y, cx);
         }
         let Some((row, col, right_half)) = self.cell_at(event.position) else { return };
+        self.point_at(Some((row, col)), event.modifiers, cx);
         let selecting = self.selecting && event.pressed_button == Some(MouseButton::Left);
         self.live.update(cx, |live, cx| {
             if selecting {
@@ -351,6 +438,9 @@ impl SessionPanel {
             keyhook::clear_target(self.hwnd, self.id);
         }
         if is_terminal {
+            if focused && window.is_window_active() {
+                self.live.update(cx, |live, cx| live.watch(true, cx));
+            }
             self.paint_terminal(bounds, focused, window, cx);
             window.handle_input(&self.focus, ElementInputHandler::new(bounds, cx.entity()), cx);
         } else {
@@ -363,13 +453,20 @@ impl SessionPanel {
     }
 
     fn paint_terminal(&mut self, bounds: Bounds<Pixels>, focused: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let m = Metrics::new(px(store(cx).prefs.terminal_font_size), window);
+        let m = Metrics::new(px(store(cx).prefs.terminal_font_size), window, cx);
         let (rows, cols) = m.grid(size(bounds.size.width - SCROLLBAR, bounds.size.height));
         let marked = self.marked.clone();
+        let link = self.link(cx);
         self.live.update(cx, |live, cx| {
             live.session.resize_terminal(rows, cols);
+            if let Some(t) = live.session.terminal_mut() {
+                t.refresh_search();
+            }
             let Some(t) = live.session.terminal() else { return };
             paint::terminal(t, bounds.origin, &m, window, cx);
+            if let Some(link) = &link {
+                paint::link(&link.cells, bounds.origin, &m, window, cx);
+            }
             if let (Some(text), Some(at)) = (&marked, t.cursor()) {
                 Self::paint_marked(text, m.at(bounds.origin, at.row, at.col), &m, window, cx);
             } else if live.is_open() {
@@ -762,12 +859,22 @@ impl Panel for SessionPanel {
         let live = self.live.read(cx);
         let protocol = live.protocol();
         let id = self.id;
+        let bell = live.bell.then(|| Icon::new(IconName::Bell).xsmall().text_color(cx.theme().warning));
+        let recording = live.session.recorder().map(|_| Icon::new(IconName::Disc).xsmall().text_color(cx.theme().danger));
+        let mut tip = vec![format!("{}  {}", live.name, live.target.address())];
+        tip.extend(live.session.terminal().and_then(|t| t.title()).map(|title| format!("프로그램 제목: {title}")));
+        tip.extend(live.bell.then(|| "보지 않는 동안 벨이 울렸습니다.".into()));
+        tip.extend(recording.is_some().then(|| "출력을 파일로 기록하고 있습니다.".into()));
+        let tip = tip.join("\n");
         h_flex()
             .id(("tab", id))
             .gap_2()
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .child(paint::status_dot(live, cx))
             .child(Icon::new(theme::protocol_icon(protocol)).xsmall().text_color(theme::protocol_color(protocol, cx)))
             .child(div().max_w_48().truncate().child(live.name.clone()))
+            .children(recording)
+            .children(bell)
             .child(workspace::tab_close(id, move |window, cx| workspace::request_close(id, window, cx), cx))
             .on_mouse_down(MouseButton::Middle, move |_, window, cx| workspace::request_close(id, window, cx))
     }
@@ -795,6 +902,7 @@ impl Render for SessionPanel {
                 this.mouse(button, false, (e.position, e.modifiers), cx)
             })
         };
+        let link = self.link(cx);
         let screen = div()
             .id("screen")
             .size_full()
@@ -816,6 +924,13 @@ impl Render for SessionPanel {
                 }),
             )
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                this.hovering = *over;
+                if !over {
+                    this.point_at(None, Modifiers::default(), cx);
+                }
+            }))
+            .when(link.is_some(), |s| s.cursor_pointer())
             .on_scroll(cx.listener(Self::scroll))
             .when(is_rdp, |s| {
                 s.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -835,24 +950,59 @@ impl Render for SessionPanel {
             );
         // 프로그램이 마우스를 직접 쓰면 오른쪽 단추도 프로그램에 보냅니다.
         let screen = if is_terminal && !wants_mouse {
-            let focus = self.focus.clone();
+            let (focus, live) = (self.focus.clone(), self.live.clone());
             screen
-                .context_menu(move |menu, _, _| {
+                .context_menu(move |menu, _, cx| {
+                    let file = live.read(cx).session.recorder().map(|r| r.path().to_owned());
+                    let toggle = live.clone();
                     menu.action_context(focus.clone())
                         .item(PopupMenuItem::new("복사").action(Box::new(Copy)).disabled(!selected))
                         .item(PopupMenuItem::new("붙여넣기").action(Box::new(Paste)))
+                        .item(PopupMenuItem::new("찾기").action(Box::new(FindText)))
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(if file.is_some() { "출력 기록 중지" } else { "출력을 파일로 기록" })
+                                .on_click(move |_, _, cx| toggle.update(cx, |live, cx| live.toggle_recording(cx))),
+                        )
+                        .when(file.is_some() || record::folder().is_dir(), |menu| {
+                            menu.item(PopupMenuItem::new("기록 폴더 열기").on_click(move |_, _, cx| match &file {
+                                Some(file) => cx.reveal_path(file),
+                                None => cx.open_with_system(&record::folder()),
+                            }))
+                        })
                 })
                 .into_any_element()
         } else {
             screen.into_any_element()
         };
-        v_flex()
+        let address = link.map(|link| {
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .max_w(relative(0.9))
+                .px_2()
+                .py_0p5()
+                .text_xs()
+                .truncate()
+                .bg(cx.theme().popover)
+                .text_color(cx.theme().popover_foreground)
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(link.uri)
+        });
+        let find = self.find.as_ref().map(|(find, _)| div().absolute().top_1().right_4().child(find.clone()));
+        let panel = v_flex()
             .size_full()
             .relative()
             .track_focus(&self.focus)
             .key_context("Session")
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::find))
+            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, cx| {
+                this.point_at(this.hovering.then_some(this.over), e.modifiers, cx);
+            }))
             .on_action(cx.listener(|this, _: &Tab, _, cx| this.send_key(Key::Tab, TermModifiers::default(), cx)))
             .on_action(cx.listener(|this, _: &BackTab, _, cx| {
                 this.send_key(Key::Tab, TermModifiers { shift: true, ..Default::default() }, cx)
@@ -873,8 +1023,11 @@ impl Render for SessionPanel {
                     .relative()
                     .when(is_terminal, |area| area.children(paint::backdrop(cx)))
                     .child(div().size_full().when(is_terminal, |d| d.pl_1()).child(screen))
+                    .children(address)
                     .children(self.notice(cx)),
-            )
+            );
+        // 찾기 띠의 키가 터미널로 가지 않도록 터미널 바깥에 둡니다.
+        div().size_full().relative().child(panel).children(find)
     }
 }
 

@@ -7,8 +7,9 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::notification::Notification;
+use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, IndexPath, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use topos_core::profile::Protocol;
 use topos_core::settings::save_settings;
@@ -85,6 +86,7 @@ pub struct SettingsView {
     category: Category,
     search: Entity<InputState>,
     options: Entity<OptionsForm>,
+    font: Entity<SelectState<SearchableVec<SharedString>>>,
     sample: Terminal,
     /// 자격 증명 관리자에 보관한 항목입니다. 분류를 고를 때 다시 읽습니다.
     kept: Vec<Entry>,
@@ -98,12 +100,40 @@ fn kept(cx: &App) -> Vec<Entry> {
     })
 }
 
+/// 설치된 글꼴 가운데 글자 폭이 모두 같은 것입니다. 모두 열어 봐야 하므로 한 번만 구합니다.
+fn fixed_width_fonts(cx: &App) -> Vec<SharedString> {
+    static FONTS: std::sync::OnceLock<Vec<SharedString>> = std::sync::OnceLock::new();
+    let find = || {
+        let text = cx.text_system();
+        let fixed = |name: &String| {
+            let id = text.resolve_font(&font(SharedString::from(name.clone())));
+            // 없는 글꼴 대신 고른 것이면 이름이 다릅니다.
+            let same = text.get_font_for_id(id).is_some_and(|f| f.family.as_ref() == name);
+            let width = |c| text.advance(id, px(100.), c).ok().map(|size| size.width).filter(|w| *w > px(0.));
+            same && width('i').is_some() && ['M', '0', '.'].iter().all(|c| width(*c) == width('i'))
+        };
+        // `@`로 시작하는 이름은 세로쓰기용입니다.
+        let names = text.all_font_names().into_iter().filter(|name| !name.starts_with(['@', '.']) && fixed(name));
+        names.map(SharedString::from).collect()
+    };
+    FONTS.get_or_init(find).clone()
+}
+
 impl SettingsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = store(cx).settings.clone();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("설정 찾기"));
         let options = cx.new(|cx| OptionsForm::new(settings, window, cx));
+        let fonts = fixed_width_fonts(cx);
+        let chosen = store(cx).prefs.terminal_font.clone().map_or(paint::FONT.into(), SharedString::from);
+        let at = fonts.iter().position(|f| *f == chosen).map(IndexPath::new);
+        let font = cx.new(|cx| SelectState::new(SearchableVec::new(fonts), at, window, cx).searchable(true));
         let subs = vec![
+            cx.subscribe_in(&font, window, |_, _, event: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+                let SelectEvent::Confirm(name) = event;
+                let name = name.as_ref().filter(|name| *name != paint::FONT).map(|name| name.to_string());
+                Self::change(window, cx, |p| p.terminal_font = name);
+            }),
             cx.observe_global::<Store>(|_, cx| cx.notify()),
             cx.observe(&options, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
@@ -120,7 +150,7 @@ impl SettingsView {
         ];
         let mut sample = Terminal::new(4, 60);
         let _ = sample.advance(SAMPLE.as_bytes());
-        Self { focus: cx.focus_handle(), category: Category::Look, search, options, sample, kept: kept(cx), _subs: subs }
+        Self { focus: cx.focus_handle(), category: Category::Look, search, options, font, sample, kept: kept(cx), _subs: subs }
     }
 
     fn change(window: &mut Window, cx: &mut App, change: impl FnOnce(&mut Prefs)) {
@@ -214,6 +244,21 @@ impl SettingsView {
                 }),
             ));
         }
+        let font = h_flex()
+            .gap_1()
+            .child(div().w(px(220.)).child(Select::new(&self.font).small().search_placeholder("글꼴 찾기")))
+            .when(prefs.terminal_font.is_some(), |d| {
+                d.child(Button::new("default-font").small().ghost().label("기본값").on_click(cx.listener(|this, _, window, cx| {
+                    Self::change(window, cx, |p| p.terminal_font = None);
+                    this.font.update(cx, |font, cx| font.set_selected_value(&paint::FONT.into(), window, cx));
+                })))
+            });
+        rows.push(row(
+            Category::Terminal,
+            "글꼴",
+            "이 PC에 설치된 고정폭 글꼴입니다. 글꼴에 없는 글자는 기본 글꼴(D2Coding)로 표시합니다.",
+            font.into_any_element(),
+        ));
         rows.push(row(
             Category::Terminal,
             "글자 크기",
@@ -234,6 +279,18 @@ impl SettingsView {
                 })
                 .into_any_element(),
         ));
+        rows.push(row(
+            Category::Terminal,
+            "여러 줄을 붙여넣기 전에 확인",
+            "붙여넣은 줄이 바로 실행되는 셸에서만 묻습니다.",
+            Switch::new("confirm-paste")
+                .checked(prefs.confirm_paste)
+                .on_click(|on: &bool, window, cx| {
+                    let on = *on;
+                    Self::change(window, cx, |p| p.confirm_paste = on);
+                })
+                .into_any_element(),
+        ));
         for (i, entry) in self.kept.iter().enumerate() {
             let (kind, account) = entry.label();
             let entry = entry.clone();
@@ -245,8 +302,12 @@ impl SettingsView {
         }
         for (i, f) in FIELDS.iter().enumerate() {
             let control = self.options.update(cx, |form, cx| form.control(i, cx));
-            let category = if f.tuning { Category::VncTuning } else { Category::Protocol(f.protocol) };
-            rows.push(row(category, f.label, f.help, control));
+            let (category, help) = match f.protocols {
+                _ if f.tuning => (Category::VncTuning, f.help.to_owned()),
+                [one] => (Category::Protocol(*one), f.help.to_owned()),
+                _ => (Category::Terminal, format!("새로 만드는 세션의 기본값입니다. {}", f.help)),
+            };
+            rows.push(row(category, f.label, &help, control));
         }
         rows
     }
@@ -275,7 +336,7 @@ impl SettingsView {
                         move |bounds, _, window, cx| {
                             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                                 this.update(cx, |this, cx| {
-                                    let m = Metrics::new(font, window);
+                                    let m = Metrics::new(font, window, cx);
                                     paint::terminal(&this.sample, bounds.origin, &m, window, cx);
                                     paint::cursor(&this.sample, bounds.origin, &m, true, window);
                                 });

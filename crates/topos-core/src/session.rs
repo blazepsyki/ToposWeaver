@@ -2,8 +2,10 @@
 
 //! 실행 중인 세션입니다. 화면은 이벤트를 넘기고 상태를 읽어 그리기만 합니다.
 
+use std::path::Path;
 use std::time::Instant;
 
+use encoding_rs::{Decoder, EncoderResult, Encoding, UTF_8};
 use tokio::sync::mpsc::UnboundedSender;
 use topos_terminal::Terminal;
 use topos_terminal::input::{Key, Modifiers, MouseAction};
@@ -12,6 +14,7 @@ use crate::connection::{ConnectRequest, ConnectionEvent, ConnectionInput, Remote
 use crate::display::RemoteDisplayState;
 use crate::input::{current_keyboard_indicators, remote_secure_attention_inputs, unicode_inputs_for_text};
 use crate::logging::rdp_trace_enabled;
+use crate::record::Recorder;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteDisplayProtocol {
@@ -31,6 +34,25 @@ pub struct Session {
     sender: Option<UnboundedSender<ConnectionInput>>,
     /// 원격 화면을 표시할 영역의 픽셀 크기입니다. 연결되면 서버에 알립니다.
     viewport: (u16, u16),
+    /// UTF-8이 아닌 서버의 문자 인코딩입니다. 받은 데이터가 글자 중간에서 끊길 수 있어 decoder를 이어서 씁니다.
+    encoding: Option<(&'static Encoding, Decoder)>,
+    recorder: Option<Recorder>,
+}
+
+/// 글을 서버의 인코딩으로 바꿉니다. 그 인코딩에 없는 글자는 `?`로 보냅니다.
+fn encode(text: &str, encoding: &'static Encoding) -> Vec<u8> {
+    let mut encoder = encoding.new_encoder();
+    let (mut out, mut rest) = (Vec::new(), text);
+    loop {
+        out.reserve(rest.len() * 4 + 16);
+        let (result, read) = encoder.encode_from_utf8_to_vec_without_replacement(rest, &mut out, true);
+        rest = &rest[read..];
+        match result {
+            EncoderResult::InputEmpty => return out,
+            EncoderResult::OutputFull => {}
+            EncoderResult::Unmappable(_) => out.push(b'?'),
+        }
+    }
 }
 
 impl Session {
@@ -47,7 +69,7 @@ impl Session {
         if let Screen::Remote { display, protocol: RemoteDisplayProtocol::Vnc } = &mut screen {
             display.status_message = Some("Connecting to VNC server...".to_string());
         }
-        Self { id, title: request.title(), screen, sender: None, viewport }
+        Self { id, title: request.title(), screen, sender: None, viewport, encoding: None, recorder: None }
     }
 
     pub fn id(&self) -> u64 {
@@ -76,6 +98,39 @@ impl Session {
         }
     }
 
+    /// 서버의 문자 인코딩입니다. 모르는 이름이면 UTF-8로 봅니다.
+    pub fn set_encoding(&mut self, name: &str) {
+        let encoding = Encoding::for_label(name.as_bytes()).filter(|e| *e != UTF_8 && e.output_encoding() == *e);
+        self.encoding = encoding.map(|e| (e, e.new_decoder_without_bom_handling()));
+    }
+
+    // ── 출력 기록 ───────────────────────────────────────────────────────
+
+    /// 지금까지의 출력부터 파일로 기록합니다.
+    pub fn record(&mut self, folder: &Path, name: &str) -> Result<(), String> {
+        if let Screen::Terminal(terminal) = &self.screen {
+            self.recorder = Some(Recorder::start(folder, name, terminal)?);
+        }
+        Ok(())
+    }
+
+    pub fn stop_recording(&mut self) {
+        self.recorder = None;
+    }
+
+    pub fn recorder(&self) -> Option<&Recorder> {
+        self.recorder.as_ref()
+    }
+
+    /// 터미널에 출력하고 프로그램에 보낼 답을 반환합니다.
+    fn output(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let Screen::Terminal(terminal) = &mut self.screen else { return Vec::new() };
+        if let Some(recorder) = &self.recorder {
+            recorder.output(bytes);
+        }
+        terminal.advance(bytes)
+    }
+
     pub fn is_rdp(&self) -> bool {
         matches!(self.screen, Screen::Remote { protocol: RemoteDisplayProtocol::Rdp, .. })
     }
@@ -102,14 +157,24 @@ impl Session {
         match event {
             ConnectionEvent::Connected(sender) => {
                 self.sender = Some(sender);
+                if let Some((encoding, decoder)) = &mut self.encoding {
+                    *decoder = encoding.new_decoder_without_bom_handling();
+                }
                 self.send_size();
                 if let Screen::Remote { .. } = self.screen {
                     self.send(ConnectionInput::SyncKeyboardIndicators(current_keyboard_indicators()));
                 }
             }
-            ConnectionEvent::Data(data) => match &mut self.screen {
-                Screen::Terminal(terminal) => {
-                    let response = terminal.advance(&data);
+            ConnectionEvent::Data(data) => match &self.screen {
+                Screen::Terminal(_) => {
+                    let response = match &mut self.encoding {
+                        Some((_, decoder)) => {
+                            let mut text = String::with_capacity(decoder.max_utf8_buffer_length(data.len()).unwrap_or(0));
+                            let _ = decoder.decode_to_string(&data, &mut text, false);
+                            self.output(text.as_bytes())
+                        }
+                        None => self.output(&data),
+                    };
                     self.send_bytes(response);
                 }
                 Screen::Remote { .. } => {
@@ -137,8 +202,8 @@ impl Session {
             ConnectionEvent::Reconnecting(text) => {
                 self.sender = None;
                 match &mut self.screen {
-                    Screen::Terminal(terminal) => {
-                        let _ = terminal.advance(format!("\r\n[{text}]\r\n").as_bytes());
+                    Screen::Terminal(_) => {
+                        let _ = self.output(format!("\r\n[{text}]\r\n").as_bytes());
                     }
                     Screen::Remote { display, .. } => display.status_message = Some(text),
                 }
@@ -154,10 +219,10 @@ impl Session {
     fn end(&mut self, message: String) {
         self.sender = None;
         match &mut self.screen {
-            Screen::Terminal(terminal) => {
+            Screen::Terminal(_) => {
                 // 전체 화면 프로그램 실행 중에 끊겨도 원래 화면과 커서로 돌아와 안내를 표시합니다.
                 let text = format!("\x1b[?1049l\x1b[?25h\x1b[0m\r\n\x1b[31m[{message}]\x1b[0m\r\n");
-                let _ = terminal.advance(text.as_bytes());
+                let _ = self.output(text.as_bytes());
             }
             Screen::Remote { display, .. } => display.status_message = Some(message),
         }
@@ -185,6 +250,9 @@ impl Session {
 
     pub fn resize_terminal(&mut self, rows: usize, cols: usize) {
         if self.terminal_mut().is_some_and(|terminal| terminal.resize(rows, cols)) {
+            if let (Some(recorder), Some(terminal)) = (&self.recorder, self.terminal()) {
+                recorder.resize(terminal.rows(), terminal.cols());
+            }
             self.send_size();
         }
     }
@@ -223,7 +291,10 @@ impl Session {
             terminal.scroll_to(0);
             terminal.clear_selection();
         }
-        self.send_bytes(bytes);
+        self.send_bytes(match (&self.encoding, std::str::from_utf8(&bytes)) {
+            (Some((encoding, _)), Ok(text)) => encode(text, encoding),
+            _ => bytes,
+        });
     }
 
     pub fn key(&mut self, key: &Key, mods: Modifiers) {
@@ -341,6 +412,32 @@ mod tests {
         assert_eq!(sent(&mut rx), r#""\u{1b}OA" "한" "\u{1b}[200~a\rb\u{1b}[201~""#);
         drop(session);
         assert_eq!(sent(&mut rx), "shutdown");
+    }
+
+    #[test]
+    fn other_encodings_are_converted_both_ways() {
+        let (mut session, mut rx) = connected(telnet());
+        let _ = sent(&mut rx);
+        session.set_encoding("EUC-KR");
+        // 글자 중간에서 끊겨 와도 이어 붙입니다.
+        for part in [&b"\xb0"[..], b"\xa1\x1b[31m\xb3", b"\xaa\r\n"] {
+            session.handle_event(ConnectionEvent::Data(part.to_vec()));
+        }
+        assert!(session.terminal().unwrap().screen_text().starts_with("가나"));
+        session.text("똠A");
+        session.paste("가😀");
+        let mut bytes = Vec::new();
+        while let Ok(ConnectionInput::Data(data)) = rx.try_recv() {
+            bytes.push(data);
+        }
+        assert_eq!(bytes, [b"\x8c\x63A".to_vec(), b"\xb0\xa1?".to_vec()]);
+        // 앱이 넣는 안내는 바꾸지 않습니다.
+        session.handle_event(ConnectionEvent::Reconnecting("다시".into()));
+        assert!(session.terminal().unwrap().screen_text().contains("[다시]"));
+        for name in ["UTF-8", "없는 이름", "UTF-16LE"] {
+            session.set_encoding(name);
+            assert!(session.encoding.is_none(), "{name}");
+        }
     }
 
     #[test]

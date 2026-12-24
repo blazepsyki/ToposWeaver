@@ -10,6 +10,7 @@ mod dialogs;
 mod editor;
 mod files;
 mod files_tab;
+mod find;
 mod home;
 mod info;
 mod keyhook;
@@ -71,6 +72,14 @@ fn main() -> anyhow::Result<()> {
         let store = Store::load(rt, background, writable, cx);
         cx.set_global(store);
         apply_look(cx);
+        // 기록하던 출력을 끝까지 씁니다.
+        cx.on_app_quit(|cx| {
+            for (_, live) in crate::store::store(cx).lives.clone() {
+                live.update(cx, |live, _| live.session.stop_recording());
+            }
+            async {}
+        })
+        .detach();
 
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1320.), px(840.)), cx))),
