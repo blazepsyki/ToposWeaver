@@ -257,6 +257,56 @@ async fn vnc_draws_and_accepts_input() {
     assert!(c.screen.2 != before, "입력 후 화면이 바뀌지 않음");
 }
 
+/// 앱의 기본 설정으로 접속해 첫 화면이 모두 채워지는 데 걸린 시간을 잽니다.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 VNC 서버가 필요합니다"]
+async fn vnc_first_screen_is_filled_quickly() {
+    let password = std::env::var("TOPOS_TEST_PASSWORD").ok().filter(|p| !p.is_empty());
+    let host = env("TOPOS_TEST_HOST", "127.0.0.1");
+    let request =
+        topos_core::connection::ConnectRequest::Vnc { host, port: port("TOPOS_TEST_VNC_PORT", "35920"), password };
+    let mut events = crate::connect(1, request, &Default::default(), Default::default());
+    let (mut start, mut filled) = (None, None);
+    let (mut left, mut width, mut covered) = (usize::MAX, 0, Vec::new());
+    let (mut batches, mut pixels) = (0, 0);
+    let end = tokio::time::Instant::now() + Duration::from_secs(7);
+    while let Ok(event) = tokio::time::timeout_at(end, events.next()).await {
+        match event.expect("연결이 끝남") {
+            ConnectionEvent::Connected(tx) => start = Some((tokio::time::Instant::now(), tx)),
+            ConnectionEvent::Error(e) => panic!("{e}"),
+            ConnectionEvent::Frames(frames) => {
+                batches += 1;
+                for frame in frames {
+                    match frame {
+                        // 크기를 알릴 때 오는 빈 화면은 세지 않습니다.
+                        FrameUpdate::Full { width: w, height: h, rgba } if rgba.iter().all(|b| *b == 0) => {
+                            left = usize::from(w) * usize::from(h);
+                            (width, covered) = (usize::from(w), vec![false; left]);
+                        }
+                        FrameUpdate::Full { rgba, .. } => (left, pixels) = (0, pixels + rgba.len() / 4),
+                        FrameUpdate::Rect { x, y, width: w, height: h, rgba } => {
+                            pixels += rgba.len() / 4;
+                            for row in usize::from(y)..usize::from(y) + usize::from(h) {
+                                let at = row * width + usize::from(x);
+                                for seen in &mut covered[at..at + usize::from(w)] {
+                                    left -= usize::from(!std::mem::replace(seen, true));
+                                }
+                            }
+                        }
+                    }
+                }
+                if left == 0 && filled.is_none() {
+                    filled = Some((start.as_ref().unwrap().0.elapsed(), batches));
+                }
+            }
+            _ => {}
+        }
+    }
+    let (time, parts) = filled.expect("첫 화면이 다 채워지지 않음");
+    println!("첫 화면 {time:?}, {parts}번에 나눠 표시. 7초 동안 {batches}번, {pixels}픽셀");
+    assert!(time < Duration::from_millis(500), "첫 화면이 {time:?} 만에 채워졌습니다.");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "NLA를 요구하는 RDP 서버가 필요합니다"]
 async fn nla_login_and_wrong_password() {

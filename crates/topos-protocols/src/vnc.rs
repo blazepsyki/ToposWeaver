@@ -37,6 +37,8 @@ const VNC_RECONNECT_MAX_DELAY: Duration = Duration::from_secs(8);
 const VNC_RECONNECT_MAX_ATTEMPTS: u32 = 5;
 /// 이 시간 넘게 연결을 유지했으면 다시 연결한 횟수를 처음부터 셉니다.
 const VNC_RECONNECT_RESET: Duration = Duration::from_secs(60);
+/// 서버가 연결을 닫았을 때의 오류입니다. vnc-rs는 이때 이유를 알려 주지 않습니다.
+const VNC_CLOSED: &str = "서버와 연결이 끊겼습니다.";
 const VNC_METRICS_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default)]
@@ -238,8 +240,11 @@ async fn run_vnc_worker(
                 }
                 let retryable = auto_reconnect && was_connected && !is_non_retryable_vnc_error(&err);
                 if !retryable {
-                    let message =
-                        if was_connected { format!("서버와 연결이 끊겼습니다. ({err})") } else { err };
+                    let message = if was_connected && err != VNC_CLOSED {
+                        format!("{VNC_CLOSED} ({err})")
+                    } else {
+                        err
+                    };
                     let _ = tx_from_worker.send(ConnectionEvent::Error(message));
                     break;
                 }
@@ -393,8 +398,38 @@ async fn run_vnc_worker_inner(
     let mut metrics_jpeg_events = 0usize;
     refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
+    let (max_events_per_tick, event_budget_per_tick) = match (remote_cursor, copyrect_enabled) {
+        (true, true) => (
+            tuning.max_events_per_tick_remote_cursor_copyrect,
+            tuning.event_budget_per_tick_remote_cursor_copyrect,
+        ),
+        (true, false) => {
+            (tuning.max_events_per_tick_remote_cursor, tuning.event_budget_per_tick_remote_cursor)
+        }
+        (false, _) => (tuning.max_events_per_tick_default, tuning.event_budget_per_tick_default),
+    };
+    let mut received = VncEventEffect::default();
+    let mut jpeg_events_this_tick = 0usize;
+    let mut events_this_tick = 0usize;
+    let mut time_this_tick = Duration::ZERO;
+
     loop {
         tokio::select! {
+            // vnc-rs는 풀어 낸 조각을 두 개까지만 쌓아 두고 기다리므로 도착하는 대로 받습니다.
+            // 정한 양을 넘으면 다음 갱신까지 받지 않아 화면보다 앞서 쌓이지 않습니다.
+            event = vnc.recv_event(),
+                if events_this_tick < max_events_per_tick && time_this_tick < event_budget_per_tick =>
+            {
+                let event = event.map_err(|_| VNC_CLOSED.to_owned())?;
+                let start = tokio::time::Instant::now();
+                events_this_tick += 1;
+                jpeg_events_this_tick += usize::from(matches!(&event, VncEvent::JpegImage(_, _)));
+                let effect = handle_vnc_event(&mut framebuffer, &mut cursor, &pointer, event).await?;
+                received.updates.extend(effect.updates);
+                received.request_sync_refresh |= effect.request_sync_refresh;
+                received.cursor_dirty |= effect.cursor_dirty;
+                time_this_tick += start.elapsed();
+            }
             input = rx_from_iced.recv() => {
                 match input {
                     Some(input) => {
@@ -449,64 +484,15 @@ async fn run_vnc_worker_inner(
                     last_full_refresh = tokio::time::Instant::now();
                 }
 
-                let mut pending_updates = Vec::new();
-                let mut request_sync_refresh = false;
-                let mut cursor_dirty = false;
-                let mut jpeg_event_count = 0usize;
-                let mut event_budget_hit = false;
-                let max_events_per_tick = if remote_cursor {
-                    if copyrect_enabled {
-                        tuning.max_events_per_tick_remote_cursor_copyrect
-                    } else {
-                        tuning.max_events_per_tick_remote_cursor
-                    }
-                } else {
-                    tuning.max_events_per_tick_default
-                };
-                let event_budget_per_tick = if remote_cursor {
-                    if copyrect_enabled {
-                        tuning.event_budget_per_tick_remote_cursor_copyrect
-                    } else {
-                        tuning.event_budget_per_tick_remote_cursor
-                    }
-                } else {
-                    tuning.event_budget_per_tick_default
-                };
-                let event_loop_start = tokio::time::Instant::now();
-                let mut events_processed_this_tick = 0usize;
-
-                loop {
-                    if events_processed_this_tick >= max_events_per_tick
-                        || event_loop_start.elapsed() >= event_budget_per_tick
-                    {
-                        event_budget_hit = true;
-                        break;
-                    }
-
-                    match vnc.poll_event().await {
-                        Ok(Some(event)) => {
-                            metrics_events += 1;
-                            events_processed_this_tick += 1;
-                            if matches!(&event, VncEvent::JpegImage(_, _)) {
-                                jpeg_event_count += 1;
-                            }
-                            let effect = handle_vnc_event(
-                                &mut framebuffer,
-                                &mut cursor,
-                                &pointer,
-                                event,
-                            )
-                            .await?;
-                            pending_updates.extend(effect.updates);
-                            request_sync_refresh |= effect.request_sync_refresh;
-                            cursor_dirty |= effect.cursor_dirty;
-                        }
-                        Ok(None) => break,
-                        Err(e) => {
-                            return Err(format!("VNC event polling failed: {}", e));
-                        }
-                    }
-                }
+                // 직전 갱신 뒤로 받은 조각을 한 번에 넘깁니다.
+                let mut pending_updates = std::mem::take(&mut received.updates);
+                let request_sync_refresh = std::mem::take(&mut received.request_sync_refresh);
+                let cursor_dirty = std::mem::take(&mut received.cursor_dirty);
+                let jpeg_event_count = std::mem::take(&mut jpeg_events_this_tick);
+                let event_budget_hit =
+                    events_this_tick >= max_events_per_tick || time_this_tick >= event_budget_per_tick;
+                metrics_events += std::mem::take(&mut events_this_tick);
+                time_this_tick = Duration::ZERO;
 
                 if jpeg_event_count > 0 {
                     metrics_jpeg_events += jpeg_event_count;
