@@ -2,7 +2,7 @@
 
 - 검토일: 2026-11-09, 한국 시간 기준입니다.
 - ToposWeaver 기준: `d5fb4954377ab1824b8674c6f094a80848c98f71`, 버전 0.1.2입니다.
-- 상태: **2026-12-23에 채택해 적용했습니다.** 결과는 [K05 기록](development-log.md#k05-terminal-교체-기록)에 있습니다. 아래 본문은 채택 전의 검토 내용이며 "현재"는 검토일 기준입니다.
+- 상태: **2026-12-23에 채택해 적용했습니다.** 결과는 [K05 기록](development-log.md#k05-terminal-교체-기록)에 있습니다. 아래 본문은 채택 전의 검토 내용이며 "현재"는 검토일 기준입니다. 본문의 `src/` 파일은 이전 `iced` 앱과 함께 지웠으므로 위 기준 커밋에서 확인합니다.
 - 확인 범위: 로컬 소스, 공식 저장소의 manifest·구현·API 문서와 crates.io metadata입니다. 후보를 연결한 Windows 빌드, GUI·실서버 동작, 성능은 검증하지 않았습니다.
 - **확인**은 조회한 소스·API의 사실, **판단**은 ToposWeaver에 대한 적용 제안, **미검증**은 추가 실행이 필요한 항목입니다.
 
@@ -16,11 +16,11 @@ Alacritty renderer와 창·입력 계층을 함께 가져오면 OpenGL·`winit`�
 
 ## 현재 ToposWeaver와 교체 경계
 
-현재 [terminal.rs](../src/terminal.rs)는 `vte` parser, grid·history·cursor·style·reflow, selection, terminal 응답, Canvas cache·렌더링, IME preedit를 함께 관리합니다. 셀은 `char` 하나와 속성을 보관하고 wide character의 뒤쪽 셀에는 NUL을 사용합니다.
+현재 `src/terminal.rs`는 `vte` parser, grid·history·cursor·style·reflow, selection, terminal 응답, Canvas cache·렌더링, IME preedit를 함께 관리합니다. 셀은 `char` 하나와 속성을 보관하고 wide character의 뒤쪽 셀에는 NUL을 사용합니다.
 
-- [model.rs](../src/app/model.rs)는 세션마다 `TerminalEmulator`를 보관합니다.
-- [update.rs](../src/app/update.rs)는 출력 바이트 전달, resize·scroll·selection, terminal 응답 회수와 연결 송신을 처리합니다.
-- [subscription.rs](../src/app/subscription.rs)는 키·IME 이벤트를 받고 방향키 등 일부 입력을 고정 escape sequence로 만듭니다.
+- `src/app/model.rs`는 세션마다 `TerminalEmulator`를 보관합니다.
+- `src/app/update.rs`는 출력 바이트 전달, resize·scroll·selection, terminal 응답 회수와 연결 송신을 처리합니다.
+- `src/app/subscription.rs`는 키·IME 이벤트를 받고 방향키 등 일부 입력을 고정 escape sequence로 만듭니다.
 - 붙여넣기는 clipboard 문자열을 바이트로 바꾸어 sender에 보냅니다. core만 교체해도 bracketed paste가 자동 적용되지는 않습니다.
 - [local.rs](../crates/topos-protocols/src/local.rs)는 `portable-pty`로 로컬 셸을 시작하고 입출력·resize를 처리합니다.
 

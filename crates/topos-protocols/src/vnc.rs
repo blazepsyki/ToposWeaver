@@ -350,7 +350,7 @@ async fn run_vnc_worker_inner(
     let vnc = within(connect_timeout, handshake).await?;
 
     // 연결할 때마다 새 통로를 씁니다. 화면이 보내는 쪽을 버리면 연결도 끝납니다.
-    let (tx_to_vnc, mut rx_from_iced) = mpsc::unbounded_channel::<ConnectionInput>();
+    let (tx_to_vnc, mut rx_from_ui) = mpsc::unbounded_channel::<ConnectionInput>();
     *connected_at = Some(tokio::time::Instant::now());
     let _ = tx_from_worker.send(ConnectionEvent::Connected(tx_to_vnc));
 
@@ -430,7 +430,7 @@ async fn run_vnc_worker_inner(
                 received.cursor_dirty |= effect.cursor_dirty;
                 time_this_tick += start.elapsed();
             }
-            input = rx_from_iced.recv() => {
+            input = rx_from_ui.recv() => {
                 match input {
                     Some(input) => {
                         if matches!(input, ConnectionInput::Shutdown) {

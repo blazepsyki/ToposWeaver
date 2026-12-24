@@ -76,7 +76,7 @@ pub fn connect_and_subscribe(
     desktop_composition: bool,
     trust: Trust,
 ) -> futures::stream::BoxStream<'static, ConnectionEvent> {
-    let (tx_to_rdp, rx_from_iced) = mpsc::unbounded_channel::<ConnectionInput>();
+    let (tx_to_rdp, rx_from_ui) = mpsc::unbounded_channel::<ConnectionInput>();
     let (tx_from_worker, rx_from_worker) = mpsc::unbounded_channel::<ConnectionEvent>();
 
     // `connect_finalize` is not provably `Send`, so `tokio::spawn` rejects the worker.
@@ -86,7 +86,7 @@ pub fn connect_and_subscribe(
         match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(runtime) => runtime.block_on(while_wanted(
                 tx_from_worker.clone(),
-                run_rdp_worker(host, port, username, password, width, height, rx_from_iced, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, trust),
+                run_rdp_worker(host, port, username, password, width, height, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, trust),
             )),
             Err(e) => {
                 let _ = tx_from_worker.send(ConnectionEvent::Error(format!("RDP runtime failed: {}", e)));
@@ -143,7 +143,7 @@ async fn run_rdp_worker(
     password: String,
     width: u16,
     height: u16,
-    rx_from_iced: mpsc::UnboundedReceiver<ConnectionInput>,
+    rx_from_ui: mpsc::UnboundedReceiver<ConnectionInput>,
     tx_from_worker: mpsc::UnboundedSender<ConnectionEvent>,
     tx_to_rdp: mpsc::UnboundedSender<ConnectionInput>,
     cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
@@ -156,7 +156,7 @@ async fn run_rdp_worker(
     trust: Trust,
 ) {
     let tx_err = tx_from_worker.clone();
-    if let Err(err) = run_rdp_worker_inner(host, port, username, password, width, height, rx_from_iced, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, trust).await {
+    if let Err(err) = run_rdp_worker_inner(host, port, username, password, width, height, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, trust).await {
         let _ = tx_err.send(ConnectionEvent::Error(err));
     }
 }
@@ -168,7 +168,7 @@ async fn run_rdp_worker_inner(
     password: String,
     width: u16,
     height: u16,
-    mut rx_from_iced: mpsc::UnboundedReceiver<ConnectionInput>,
+    mut rx_from_ui: mpsc::UnboundedReceiver<ConnectionInput>,
     tx_from_worker: mpsc::UnboundedSender<ConnectionEvent>,
     tx_to_rdp: mpsc::UnboundedSender<ConnectionInput>,
     cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
@@ -390,7 +390,7 @@ async fn run_rdp_worker_inner(
                 }
             }
 
-            maybe_input = rx_from_iced.recv() => {
+            maybe_input = rx_from_ui.recv() => {
                 let Some(input) = maybe_input else {
                     let _ = tx_from_worker.send(ConnectionEvent::Data(
                         b"\r\n[RDP] input channel closed; stopping RDP worker.\r\n".to_vec(),
@@ -416,7 +416,7 @@ async fn run_rdp_worker_inner(
                     &mut input_db, &mut pending_rect).await?;
                 // Drain any additional inputs that arrived concurrently.
                 loop {
-                    match rx_from_iced.try_recv() {
+                    match rx_from_ui.try_recv() {
                         Ok(inp) => {
                             batch_size += 1;
                             if let ConnectionInput::SyncKeyboardIndicators(ind) = &inp {

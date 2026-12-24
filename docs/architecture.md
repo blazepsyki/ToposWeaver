@@ -7,7 +7,7 @@
 
 ## 새 화면(GPUI)
 
-실행 파일은 `topos-weaver-gpui`이며 연결·terminal·저장은 아래의 공통 crate를 사용합니다. 이전 `iced` 앱은 [릴리즈를 새 앱으로 바꿀 때](development-plan.md#새-앱으로-전환)까지 유지합니다.
+실행 파일은 `topos-weaver-gpui`이며 연결·terminal·저장은 아래의 공통 crate를 사용합니다. 이전 `iced` 앱은 2026-12-24에 지웠으며 소스는 git 이력과 `v0.1.1` 태그에 있습니다.
 
 | `topos-ui-gpui` | 역할 |
 |---|---|
@@ -31,37 +31,21 @@
 
 ## 모듈과 데이터 흐름
 
-이 절의 그림과 첫 표는 이전 `iced` 앱입니다. `iced`의 상태·메시지·update·view 흐름을 사용합니다. 연결 모듈은 공통 이벤트를 발행하고 앱은 세션 ID로 해당 화면에 반영합니다.
+연결 모듈은 공통 이벤트를 발행하고, 화면은 세션마다 하나인 `Live`에서 이벤트를 받아 `Session`에 반영합니다. 화면 쪽 모듈은 [위의 표](#새-화면gpui)에 있습니다.
 
 ```mermaid
 flowchart LR
-    M[main: 초기화] --> S[State / Session]
-    S --> V[ui: 화면]
-    V --> U[app/update: 메시지 처리]
-    I[subscription / remote_keys] --> U
-    U --> S
-    U -->|topos_protocols::connect| C[프로토콜 worker / 로컬 PTY]
-    C -->|ConnectionEvent| U
-    U --> T[topos_core::Session / topos_terminal]
-    U --> R[RemoteDisplayState]
-    T --> V
-    R --> G[wgpu renderer]
-    G --> V
-    U --> P[SettingsData 저장]
-    P --> S
+    W[workspace / home: 세션 열기] --> L[live: 열린 세션]
+    L -->|topos_protocols::connect| C[프로토콜 worker / 로컬 PTY]
+    C -->|ConnectionEvent| L
+    L --> S[topos_core::Session]
+    S --> T[topos_terminal]
+    S --> R[RemoteDisplayState]
+    T --> P[session_panel / paint: terminal 그리기]
+    R --> D[remote: 원격 화면 그리기]
+    K[키·마우스·IME / keyhook] --> S
+    S -->|ConnectionInput| C
 ```
-
-| 위치 | 역할 |
-|---|---|
-| [main.rs](../src/main.rs) | 초기화, 폰트·설정 로드, window와 RDP 해상도 preset입니다. |
-| [model.rs](../src/app/model.rs), [state.rs](../src/app/state.rs), [message.rs](../src/app/message.rs) | 탭, 프로토콜·설정 종류, 전역 상태와 메시지입니다. |
-| [update.rs](../src/app/update.rs) | 연결 시작, 세션 ID 라우팅, 입력 송신과 화면·설정·탭 상태 변경입니다. |
-| [subscription.rs](../src/app/subscription.rs) | 화면별 keyboard·mouse·IME·window 이벤트 수집입니다. |
-| [remote_keys.rs](../src/app/remote_keys.rs) | `iced` 키 이벤트를 scancode·Unicode 입력으로 바꿉니다. 새 앱은 Windows 메시지에서 scancode를 읽으므로 쓰지 않습니다. |
-| [terminal_keys.rs](../src/app/terminal_keys.rs) | `iced` 키 이벤트를 `topos_terminal::input::Key`로 바꿉니다. |
-| [view.rs](../src/ui/view.rs), [settings.rs](../src/ui/settings.rs) | Welcome·terminal·원격 화면·설정·탭·창 컨트롤입니다. |
-| [terminal.rs](../src/terminal.rs) | terminal 화면을 Canvas로 그리고 마우스·IME를 연결하는 위젯입니다. |
-| [remote_display/mod.rs](../src/remote_display/mod.rs), [remote_display.wgsl](../src/remote_display/remote_display.wgsl) | GPU texture 업로드, source·frame 변경 추적과 화면비 유지입니다. |
 
 연결·설정·세션·terminal 상태는 UI 라이브러리에 의존하지 않는 세 crate에 있습니다. [check-backend-deps.ps1](../.github/check-backend-deps.ps1)이 CI에서 이를 검사합니다.
 
@@ -96,11 +80,11 @@ flowchart LR
 
 ### 세션과 연결 계약
 
-`Session`은 ID, 이름, 화면(terminal 또는 원격 화면)과 입력 sender를 가지며, 없어질 때 연결에 Shutdown을 보냅니다. 새 앱은 저장 세션(`Profile`)과 연결 상태 `Link`(연결 중·연결됨·다시 연결 중·끝남)를 따로 둡니다. 이전 앱에는 둘 다 없습니다.
+`Session`은 ID, 이름, 화면(terminal 또는 원격 화면)과 입력 sender를 가지며, 없어질 때 연결에 Shutdown을 보냅니다. 앱은 저장 세션(`Profile`)과 연결 상태 `Link`(연결 중·연결됨·다시 연결 중·끝남)를 따로 둡니다.
 
 `ConnectionEvent`는 Connected·Data·Frames·Reconnecting·Disconnected·Error이고, `ConnectionInput`은 Data·Resize·RemoteInput·SyncKeyboardIndicators·ReleaseAllModifiers·Shutdown입니다. terminal은 바이트를, 원격 화면은 scancode·Unicode·mouse 입력을 주로 사용합니다. Resize의 cols/rows는 terminal에서 문자 수, 원격 화면에서 pixel 크기입니다.
 
-연결 이벤트는 stream으로 앱에 전달됩니다. 새 앱은 stream이 끝날 때까지 읽습니다. SSH는 unfold 기반 상태를, Telnet·Serial·PTY는 `task::events`를, RDP/VNC는 worker와 채널을 사용합니다. VNC worker는 앱의 Tokio runtime에서, RDP worker는 세션별 전용 스레드에서 실행합니다.
+연결 이벤트는 stream으로 앱에 전달됩니다. 앱은 stream이 끝날 때까지 읽습니다. SSH는 unfold 기반 상태를, Telnet·Serial·PTY는 `task::events`를, RDP/VNC는 worker와 채널을 사용합니다. VNC worker는 앱의 Tokio runtime에서, RDP worker는 세션별 전용 스레드에서 실행합니다.
 
 모든 프로토콜은 다음 규칙을 지킵니다. [lifecycle_tests.rs](../crates/topos-protocols/src/lifecycle_tests.rs)가 확인합니다.
 
@@ -113,10 +97,10 @@ flowchart LR
 
 1. 앱이 연결 이벤트를 세션 ID로 찾아 `Session::handle_event`에 넘깁니다.
 2. `Session`이 바이트를 `Terminal::advance`에 넣고, 프로그램에 돌려줄 응답을 연결로 보냅니다.
-3. 화면이 `Terminal::cells`와 `cursor`를 읽어 그립니다. 새 앱은 `session_panel.rs`와 `paint.rs`, 이전 앱은 `TerminalView`입니다.
+3. 화면이 `Terminal::cells`와 `cursor`를 읽어 그립니다. `session_panel.rs`와 `paint.rs`가 맡습니다.
 4. 키·확정된 글자·붙여넣기·마우스·포커스는 `Session`을 거쳐 현재 terminal mode에 맞는 바이트로 나갑니다.
 
-화면 상태와 제어 시퀀스 처리는 `alacritty_terminal 0.26.0`이 맡습니다. history 상한은 10,000줄이며 글꼴은 D2Coding입니다. 새 앱에서는 글자 크기를 바꿀 수 있습니다. 래퍼에서 더하거나 정한 동작은 다음과 같습니다.
+화면 상태와 제어 시퀀스 처리는 `alacritty_terminal 0.26.0`이 맡습니다. history 상한은 10,000줄이며 글꼴은 D2Coding입니다. 글자 크기를 바꿀 수 있습니다. 래퍼에서 더하거나 정한 동작은 다음과 같습니다.
 
 - 폭이 두 칸인 글자의 한쪽만 지워지면 나머지 반쪽도 지웁니다. core는 반쪽을 남깁니다.
 - 동기화 출력(`?2026`)이 끝나지 않으면 150ms 뒤에 앱이 `flush_expired_sync`를 호출해 화면에 표시합니다.
@@ -131,9 +115,7 @@ flowchart LR
 
 RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다. RGBA는 `Arc<Vec<u8>>` 기반이며 `source_id`는 세션 간 texture 혼합을 방지하고 `frame_seq`는 중복 업로드를 줄입니다. 첫 rect-only 배치와 큰 rect 배치는 full upload로 승격합니다.
 
-새 앱은 바뀐 영역이 걸친 조각 이미지만 다시 올리고 화면비를 유지해 그립니다. 마우스 좌표는 패널이 실제로 그려진 위치에서 계산하며, 키는 포커스가 있는 패널의 세션에만 보냅니다. RDP는 FastPath 입력, VNC는 key/pointer 이벤트로 변환합니다.
-
-이전 앱은 full 또는 dirty rectangle을 texture에 업로드하고 WGSL에서 화면비를 유지합니다. 마우스 좌표를 고정된 sidebar·header 크기로 계산합니다.
+앱은 바뀐 영역이 걸친 조각 이미지만 다시 올리고 화면비를 유지해 그립니다. 마우스 좌표는 패널이 실제로 그려진 위치에서 계산하며, 키는 포커스가 있는 패널의 세션에만 보냅니다. RDP는 FastPath 입력, VNC는 key/pointer 이벤트로 변환합니다.
 
 ## 프로토콜별 구현
 
@@ -155,13 +137,13 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 3. 서버가 질문(keyboard-interactive)을 보내면 답합니다. 비밀번호만 묻는 질문에는 이미 아는 비밀번호를 먼저 씁니다.
 4. 비밀번호를 씁니다. 틀리면 다시 묻습니다.
 
-한 방식이 성공해도 서버가 다른 방식을 더 요구하면 계속합니다. 질문은 `Prompts` 채널로 화면에 보내며 한 번에 하나만 표시합니다. 답을 기다리는 동안은 접속 제한 시간을 세지 않습니다. 화면이 없으면(이전 앱) 이미 아는 값만 쓰고 실패를 알립니다.
+한 방식이 성공해도 서버가 다른 방식을 더 요구하면 계속합니다. 질문은 `Prompts` 채널로 화면에 보내며 한 번에 하나만 표시합니다. 답을 기다리는 동안은 접속 제한 시간을 세지 않습니다. 묻는 화면을 연결하지 않으면(지금은 자동 시험에서만) 이미 아는 값만 쓰고 실패를 알립니다.
 
 agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\pipe\openssh-ssh-agent`를 열고 Pageant도 찾습니다. agent 전달을 켜지 않은 세션에서 서버가 agent를 요청하면 거절합니다.
 
 ### RDP 상세
 
-- 새 앱은 세션에 저장한 해상도를 쓰고, 정하지 않았으면 패널 크기에 맞춥니다. 이전 앱은 Welcome preset에서 선택합니다.
+- 세션에 저장한 해상도를 쓰고, 정하지 않았으면 패널 크기에 맞춥니다.
 - FastPath·slow-path bitmap fallback, RDP6 32bpp·RLE 16/24bpp·비압축 pixel 변환과 RemoteFX 경로가 있습니다. NSCodec은 현재 협상하지 않습니다.
 - GFX PDU는 ironrdp-egfx에서 가져옵니다. Drdynvc의 `GfxProcessor`에 ZGFX 처리·surface 생성/삭제/매핑·frame acknowledge와 Uncompressed WireToSurface1 경로가 있습니다. 다른 codec과 일부 명령은 처리하지 않습니다.
 - NLA 옵션을 `enable_credssp`에 전달합니다. domain과 Kerberos config는 `None`이며 TLS 신뢰는 별개입니다.
@@ -184,21 +166,19 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 
 | 파일 | 내용 | 읽지 못했을 때 |
 |---|---|---|
-| `topos_weaver_settings.json` | 연결 설정의 전역 값입니다. 기본값과 다른 항목만 저장합니다. 두 앱이 함께 씁니다. | 내용이 손상됐으면 `이름.damaged-날짜_시각.json`으로 옮기고 기본값으로 시작합니다. 열거나 옮기지 못했으면 다시 시작할 때까지 저장을 막습니다. |
-| `topos_weaver_ui.json` | 새 앱의 화면 설정입니다. | 위와 같습니다. |
+| `topos_weaver_settings.json` | 연결 설정의 전역 값입니다. 기본값과 다른 항목만 저장합니다. | 내용이 손상됐으면 `이름.damaged-날짜_시각.json`으로 옮기고 기본값으로 시작합니다. 열거나 옮기지 못했으면 다시 시작할 때까지 저장을 막습니다. |
+| `topos_weaver_ui.json` | 화면 설정입니다. | 위와 같습니다. |
 | `topos_weaver_sessions.json` | 저장 세션입니다. 형식 버전이 있습니다. | 저장을 막아 원래 파일을 보존합니다. |
 | `topos_weaver_tunnels.json`, `topos_weaver_trusted.json` | 터널과 승인한 서버의 지문입니다. | 오류를 표시하고 파일을 보존합니다. |
 
-새 앱은 임시 파일에 쓴 뒤 이름을 바꾸고, 저장에 실패하면 화면에 알립니다. 이전 앱은 실패를 로그에만 남깁니다. 진단 로그는 자료 폴더의 `logs`에 두고, 쓸 수 없으면 `%TEMP%\ToposWeaver\logs`에 둡니다.
+파일은 임시 파일에 쓴 뒤 이름을 바꾸고, 저장에 실패하면 화면에 알립니다. 진단 로그는 자료 폴더의 `logs`에 두고, 쓸 수 없으면 `%TEMP%\ToposWeaver\logs`에 둡니다.
 
-연결 설정이 실제로 반영되는 범위입니다. 새 앱은 반영되는 항목만 화면에 표시합니다.
+연결 설정이 실제로 반영되는 범위입니다. 화면에는 반영되는 항목만 표시합니다. 이전 앱에만 있던 반영되지 않는 항목 7개는 이전 앱과 함께 지웠습니다. 설정 파일에 남아 있어도 무시합니다.
 
 | 상태 | 설정 |
 |---|---|
 | 연결에 반영됩니다. | SSH 개인키 파일·agent 사용·agent 전달·keepalive·terminal type, Serial data/stop bits·parity·flow control, RDP NLA·audio·color depth·font smoothing·composition, VNC cursor·CopyRect·shared·view-only·접속 제한 시간·튜닝값입니다. |
 | VNC에만 반영됩니다. | 전역 AutoReconnect입니다. |
-| 이전 앱에만 있고 실행에 반영되지 않습니다. | CommonTimeout, Telnet LineEnding·EchoLocally, Local DefaultShell·StartupArgs·LoginMode, CompactTabStyle입니다. |
-| 이전 앱의 동작하지 않는 화면입니다. | Theme 폰트·색상, View/Help 더미 항목입니다. |
 
 ## 확인된 문제
 
@@ -211,17 +191,16 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 | RDP-01 | `encode_resize` 호출은 있으나 DisplayControlClient를 등록하지 않아 요청이 만들어지지 않습니다. | 접속 중에 창 크기를 바꿔도 원격 해상도가 그대로입니다. | K15 |
 | RDP-02 | GFX에서 비압축 영역만 처리하고 다른 codec은 로그만 남기고 버립니다. | GFX를 쓰는 서버에서 화면 일부가 빠질 수 있습니다. | K06 |
 | VNC-01 | Tight 협상 뒤 받은 JPEG 영역을 버립니다. | 서버가 JPEG를 보내면 그 영역이 갱신되지 않습니다. | K06 |
-| PERF-01 | RDP·VNC 작업이 화면 갱신을 넘기는 채널에는 크기 제한이 없습니다. Telnet·Serial·로컬 셸은 16개, 새 앱의 화면으로 넘기는 채널은 64개로 제한합니다. 설정은 바꿀 때마다 바로 씁니다. | 화면보다 빠르게 쏟아지는 갱신에서 메모리가 늘 수 있습니다. 측정하지 않았습니다. | K17 |
+| PERF-01 | RDP·VNC 작업이 화면 갱신을 넘기는 채널에는 크기 제한이 없습니다. Telnet·Serial·로컬 셸은 16개, 화면으로 넘기는 채널은 64개로 제한합니다. 설정은 바꿀 때마다 바로 씁니다. | 화면보다 빠르게 쏟아지는 갱신에서 메모리가 늘 수 있습니다. 측정하지 않았습니다. | K17 |
 
 위 항목은 소스에서 확인했습니다.
-
-이전 `iced` 앱에만 있는 문제는 두 가지입니다. 일부 설정이 저장만 되고 반영되지 않으며(CFG-01), 원격 화면의 마우스 좌표를 고정 크기로 계산합니다(INPUT-01). 새 앱에서는 해결했으므로 이전 앱은 고치지 않습니다.
 
 ### 해결한 문제
 
 | ID | 해결한 내용 |
 |---|---|
-| SEC-01 | SSH 서버 키를 무조건 허용하던 문제입니다. 새 앱은 처음 보는 키를 묻고 바뀐 키를 경고합니다. 이전 앱은 묻는 창이 없어 처음 보는 키를 허용하고, 저장한 지문이나 `known_hosts`와 다른 키만 거절합니다. |
+| SEC-01 | SSH 서버 키를 무조건 허용하던 문제입니다. 처음 보는 키를 묻고 바뀐 키를 경고합니다. |
+| CFG-01, INPUT-01 | 일부 설정이 저장만 되고, 원격 화면의 마우스 좌표를 고정 크기로 계산하던 문제입니다. 이전 `iced` 앱에만 있었으며 그 앱을 지웠습니다. |
 | SEC-02 | RDP의 모든 인증서를 허용하던 문제입니다. 비밀번호를 보내기 전에 SHA-256 지문을 같은 방식으로 확인합니다. 발급 기관은 검사하지 않습니다. 이유는 [결정 사항](decisions.md#서버-신뢰와-비밀번호)에 있습니다. |
 | SEC-03 | VNC clipboard 본문이 로그에 남던 문제입니다. byte 길이만 debug 로그에 남깁니다. |
 | TERM-01~04 | 이전 terminal의 오류 네 건입니다. terminal을 교체한 뒤 회귀 시험이 모두 통과합니다. [K05 기록](development-log.md#k05-terminal-교체-기록)에 있습니다. |
@@ -271,7 +250,6 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 |---|---|---|
 | alacritty_terminal | 0.26.0 | Apache-2.0 |
 | anyhow | 1.0.104 | MIT OR Apache-2.0 |
-| bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT |
 | chrono | 0.4.45 | MIT OR Apache-2.0 |
 | encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | env_logger | 0.11.11 | MIT OR Apache-2.0 |
@@ -280,7 +258,6 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | gpui-component | 1.1.0 | Apache-2.0 |
 | gpui-kit-assets | 1.1.0 | Apache-2.0 |
 | gpui_platform | 0.3.0 | Apache-2.0 |
-| iced | 0.14.0 | MIT |
 | image | 0.25.10 | MIT OR Apache-2.0 |
 | ironrdp | 0.19.0 | MIT OR Apache-2.0 |
 | ironrdp-cliprdr | 0.10.0 | MIT OR Apache-2.0 |

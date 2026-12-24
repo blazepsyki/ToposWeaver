@@ -29,7 +29,7 @@ jobs:
           #   asset_name: topos-weaver-macos-x86_64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact_name: topos-weaver.exe
+            artifact_name: topos-weaver-gpui.exe
             asset_name: topos-weaver-windows-x86_64.exe
 
     steps:
@@ -45,7 +45,7 @@ jobs:
 
       # 3. 코드를 릴리즈 모드로 컴파일합니다.
       - name: Build binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       # 4. 빌드된 실행 파일을 GitHub Releases에 업로드합니다.
       - name: Upload binaries to release

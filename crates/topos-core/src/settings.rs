@@ -10,9 +10,7 @@ pub enum SettingsToggleKey {
     AutoReconnect,
     SshUseAgent,
     UseAgentForwarding,
-    EchoLocally,
     HardwareFlowControl,
-    LaunchInLoginMode,
     RdpNla,
     RdpEnableAudio,
     RdpFontSmoothing,
@@ -21,21 +19,16 @@ pub enum SettingsToggleKey {
     VncUseCopyRect,
     VncSharedSession,
     VncViewOnly,
-    CompactTabStyle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTextKey {
-    CommonTimeout,
     SshKeepAliveInterval,
     SshTerminalType,
     SshKeyFile,
-    TelnetLineEnding,
     SerialDataBits,
     SerialStopBits,
     SerialParity,
-    LocalDefaultShell,
-    LocalStartupArgs,
     RdpColorDepth,
     VncTimeout,
     VncRectCollapseThresholdDefault,
@@ -64,14 +57,8 @@ pub struct SettingsData {
     #[serde(skip_serializing_if = "is_false")]
     pub ssh_use_agent_forwarding: bool,
 
-    #[serde(skip_serializing_if = "is_true")]
-    pub telnet_echo_locally: bool,
-
     #[serde(skip_serializing_if = "is_false")]
     pub serial_hardware_flow_control: bool,
-
-    #[serde(skip_serializing_if = "is_true")]
-    pub local_launch_in_login_mode: bool,
 
     #[serde(skip_serializing_if = "is_true")]
     pub rdp_nla: bool,
@@ -97,13 +84,7 @@ pub struct SettingsData {
     #[serde(skip_serializing_if = "is_false")]
     pub vnc_view_only: bool,
 
-    #[serde(skip_serializing_if = "is_false")]
-    pub theme_compact_tab_style: bool,
-
     // ── Text settings ───────────────────────────────────────────────────
-    #[serde(skip_serializing_if = "is_default_30")]
-    pub common_timeout: String,
-
     #[serde(skip_serializing_if = "is_default_0")]
     pub ssh_keepalive: String,
 
@@ -114,9 +95,6 @@ pub struct SettingsData {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub ssh_key_file: String,
 
-    #[serde(skip_serializing_if = "is_default_crlf")]
-    pub telnet_line_ending: String,
-
     #[serde(skip_serializing_if = "is_default_8")]
     pub serial_data_bits: String,
 
@@ -125,12 +103,6 @@ pub struct SettingsData {
 
     #[serde(skip_serializing_if = "is_default_none_str")]
     pub serial_parity: String,
-
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub local_default_shell: String,
-
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub local_startup_args: String,
 
     #[serde(skip_serializing_if = "is_default_32")]
     pub rdp_color_depth: String,
@@ -171,10 +143,8 @@ pub struct SettingsData {
 fn is_false(v: &bool) -> bool { !v }
 fn is_true(v: &bool) -> bool { *v }
 
-fn is_default_30(v: &str) -> bool { v == "30" }
 fn is_default_0(v: &str) -> bool { v == "0" }
 fn is_default_xterm256color(v: &str) -> bool { v == "xterm-256color" }
-fn is_default_crlf(v: &str) -> bool { v == "CRLF" }
 fn is_default_8(v: &str) -> bool { v == "8" }
 fn is_default_1(v: &str) -> bool { v == "1" }
 fn is_default_none_str(v: &str) -> bool { v == "None" }
@@ -194,9 +164,7 @@ impl Default for SettingsData {
             auto_reconnect: false,
             ssh_use_agent: true,
             ssh_use_agent_forwarding: false,
-            telnet_echo_locally: true,
             serial_hardware_flow_control: false,
-            local_launch_in_login_mode: true,
             rdp_nla: true,
             rdp_enable_audio: true,
             rdp_font_smoothing: true,
@@ -205,17 +173,12 @@ impl Default for SettingsData {
             vnc_use_copyrect: false,
             vnc_shared_session: true,
             vnc_view_only: false,
-            theme_compact_tab_style: false,
-            common_timeout: "30".to_string(),
             ssh_keepalive: "0".to_string(),
             ssh_terminal_type: "xterm-256color".to_string(),
             ssh_key_file: String::new(),
-            telnet_line_ending: "CRLF".to_string(),
             serial_data_bits: "8".to_string(),
             serial_stop_bits: "1".to_string(),
             serial_parity: "None".to_string(),
-            local_default_shell: String::new(),
-            local_startup_args: String::new(),
             rdp_color_depth: "32".to_string(),
             vnc_timeout: "10".to_string(),
             vnc_rect_collapse_threshold_default: "96".to_string(),
@@ -239,9 +202,7 @@ impl SettingsData {
             SettingsToggleKey::AutoReconnect => self.auto_reconnect,
             SettingsToggleKey::SshUseAgent => self.ssh_use_agent,
             SettingsToggleKey::UseAgentForwarding => self.ssh_use_agent_forwarding,
-            SettingsToggleKey::EchoLocally => self.telnet_echo_locally,
             SettingsToggleKey::HardwareFlowControl => self.serial_hardware_flow_control,
-            SettingsToggleKey::LaunchInLoginMode => self.local_launch_in_login_mode,
             SettingsToggleKey::RdpNla => self.rdp_nla,
             SettingsToggleKey::RdpEnableAudio => self.rdp_enable_audio,
             SettingsToggleKey::RdpFontSmoothing => self.rdp_font_smoothing,
@@ -250,7 +211,6 @@ impl SettingsData {
             SettingsToggleKey::VncUseCopyRect => self.vnc_use_copyrect,
             SettingsToggleKey::VncSharedSession => self.vnc_shared_session,
             SettingsToggleKey::VncViewOnly => self.vnc_view_only,
-            SettingsToggleKey::CompactTabStyle => self.theme_compact_tab_style,
         }
     }
 
@@ -259,9 +219,7 @@ impl SettingsData {
             SettingsToggleKey::AutoReconnect => self.auto_reconnect = !self.auto_reconnect,
             SettingsToggleKey::SshUseAgent => self.ssh_use_agent = !self.ssh_use_agent,
             SettingsToggleKey::UseAgentForwarding => self.ssh_use_agent_forwarding = !self.ssh_use_agent_forwarding,
-            SettingsToggleKey::EchoLocally => self.telnet_echo_locally = !self.telnet_echo_locally,
             SettingsToggleKey::HardwareFlowControl => self.serial_hardware_flow_control = !self.serial_hardware_flow_control,
-            SettingsToggleKey::LaunchInLoginMode => self.local_launch_in_login_mode = !self.local_launch_in_login_mode,
             SettingsToggleKey::RdpNla => self.rdp_nla = !self.rdp_nla,
             SettingsToggleKey::RdpEnableAudio => self.rdp_enable_audio = !self.rdp_enable_audio,
             SettingsToggleKey::RdpFontSmoothing => self.rdp_font_smoothing = !self.rdp_font_smoothing,
@@ -270,22 +228,17 @@ impl SettingsData {
             SettingsToggleKey::VncUseCopyRect => self.vnc_use_copyrect = !self.vnc_use_copyrect,
             SettingsToggleKey::VncSharedSession => self.vnc_shared_session = !self.vnc_shared_session,
             SettingsToggleKey::VncViewOnly => self.vnc_view_only = !self.vnc_view_only,
-            SettingsToggleKey::CompactTabStyle => self.theme_compact_tab_style = !self.theme_compact_tab_style,
         }
     }
 
     pub fn text(&self, key: SettingsTextKey) -> &str {
         match key {
-            SettingsTextKey::CommonTimeout => &self.common_timeout,
             SettingsTextKey::SshKeepAliveInterval => &self.ssh_keepalive,
             SettingsTextKey::SshTerminalType => &self.ssh_terminal_type,
             SettingsTextKey::SshKeyFile => &self.ssh_key_file,
-            SettingsTextKey::TelnetLineEnding => &self.telnet_line_ending,
             SettingsTextKey::SerialDataBits => &self.serial_data_bits,
             SettingsTextKey::SerialStopBits => &self.serial_stop_bits,
             SettingsTextKey::SerialParity => &self.serial_parity,
-            SettingsTextKey::LocalDefaultShell => &self.local_default_shell,
-            SettingsTextKey::LocalStartupArgs => &self.local_startup_args,
             SettingsTextKey::RdpColorDepth => &self.rdp_color_depth,
             SettingsTextKey::VncTimeout => &self.vnc_timeout,
             SettingsTextKey::VncRectCollapseThresholdDefault => {
@@ -314,16 +267,12 @@ impl SettingsData {
 
     pub fn set_text(&mut self, key: SettingsTextKey, value: String) {
         match key {
-            SettingsTextKey::CommonTimeout => self.common_timeout = value,
             SettingsTextKey::SshKeepAliveInterval => self.ssh_keepalive = value,
             SettingsTextKey::SshTerminalType => self.ssh_terminal_type = value,
             SettingsTextKey::SshKeyFile => self.ssh_key_file = value,
-            SettingsTextKey::TelnetLineEnding => self.telnet_line_ending = value,
             SettingsTextKey::SerialDataBits => self.serial_data_bits = value,
             SettingsTextKey::SerialStopBits => self.serial_stop_bits = value,
             SettingsTextKey::SerialParity => self.serial_parity = value,
-            SettingsTextKey::LocalDefaultShell => self.local_default_shell = value,
-            SettingsTextKey::LocalStartupArgs => self.local_startup_args = value,
             SettingsTextKey::RdpColorDepth => self.rdp_color_depth = value,
             SettingsTextKey::VncTimeout => self.vnc_timeout = value,
             SettingsTextKey::VncRectCollapseThresholdDefault => {
@@ -412,7 +361,7 @@ mod tests {
         assert!(json.contains("rdp_nla"));
         assert!(json.contains("ssh_terminal_type"));
         assert!(!json.contains("auto_reconnect"));
-        assert!(!json.contains("common_timeout"));
+        assert!(!json.contains("vnc_timeout"));
     }
 
     #[test]
@@ -426,7 +375,7 @@ mod tests {
         assert_eq!(loaded.serial_parity, "Even");
         // Non-changed fields should still be defaults
         assert!(loaded.rdp_nla);
-        assert_eq!(loaded.common_timeout, "30");
+        assert_eq!(loaded.vnc_timeout, "10");
     }
 
     #[test]
@@ -438,23 +387,23 @@ mod tests {
         let legacy_path = dir.join("kterm_settings.json");
         let timeout = || {
             let (data, notice) = load_settings_from(&path);
-            (data.common_timeout, notice.is_some())
+            (data.vnc_timeout, notice.is_some())
         };
-        assert_eq!(timeout(), ("30".into(), false));
+        assert_eq!(timeout(), ("10".into(), false));
 
-        std::fs::write(&legacy_path, r#"{"common_timeout":"42"}"#).unwrap();
+        std::fs::write(&legacy_path, r#"{"vnc_timeout":"42"}"#).unwrap();
         assert_eq!(timeout(), ("42".into(), false));
         assert!(!path.exists());
 
-        let data = SettingsData { common_timeout: "60".into(), ..Default::default() };
+        let data = SettingsData { vnc_timeout: "60".into(), ..Default::default() };
         files::save_config(&path, &data).unwrap();
         assert_eq!(timeout(), ("60".into(), false));
 
         // 새 파일이 손상되면 기본값으로 시작하고, 다음에도 이전 파일로 돌아가지 않습니다.
         std::fs::write(&path, "invalid json").unwrap();
-        assert_eq!(timeout(), ("30".into(), true));
-        assert_eq!(timeout(), ("30".into(), false));
-        assert_eq!(std::fs::read_to_string(&legacy_path).unwrap(), r#"{"common_timeout":"42"}"#);
+        assert_eq!(timeout(), ("10".into(), true));
+        assert_eq!(timeout(), ("10".into(), false));
+        assert_eq!(std::fs::read_to_string(&legacy_path).unwrap(), r#"{"vnc_timeout":"42"}"#);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

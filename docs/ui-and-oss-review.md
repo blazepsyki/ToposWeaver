@@ -146,7 +146,7 @@
 ### GPUI의 확인 필요 사항
 
 - **한글 입력:** Zed의 Windows 한/영 키 이슈([#39971](https://github.com/zed-industries/zed/issues/39971), [#40335](https://github.com/zed-industries/zed/issues/40335))는 닫혔고, 한자 키 이슈([#46319](https://github.com/zed-industries/zed/issues/46319))는 열려 있습니다. 시제품에서는 실제 키보드의 한/영·한자 키가 RDP·VNC 시험 서버에 전달됐고 terminal 한글 입력도 정상이었습니다. xrdp와 TigerVNC에서는 한자 변환까지 확인했습니다.
-- **원격 화면:** 현재 [remote_display/mod.rs](../src/remote_display/mod.rs)는 `iced`의 `wgpu` 셰이더 위젯을 사용하므로 그대로 옮길 수 없습니다. MyXterm은 화면을 타일로 나누고 변경된 타일을 이미지로 다시 만들어 그립니다. 시제품도 같은 방식이며 결과는 [시제품 결과](#원격-화면-성능)에 있습니다.
+- **원격 화면:** 이전 앱의 `remote_display/mod.rs`는 `iced`의 `wgpu` 셰이더 위젯을 사용하므로 그대로 옮길 수 없습니다. MyXterm은 화면을 타일로 나누고 변경된 타일을 이미지로 다시 만들어 그립니다. 시제품도 같은 방식이며 결과는 [시제품 결과](#원격-화면-성능)에 있습니다.
 - **분할선 조절:** 분할선을 끌 때 크기 조절이 마우스보다 늦다는 이슈([#2488](https://github.com/longbridge/gpui-kit/issues/2488))가 열려 있습니다. 시제품에서는 약 한 프레임 안에 따라왔습니다.
 
 ### Tauri를 제외한 근거
@@ -169,8 +169,8 @@
 
 2026-12-23에 연결·설정·세션과 terminal 상태를 [topos-core](../crates/topos-core/), [topos-protocols](../crates/topos-protocols/), [topos-terminal](../crates/topos-terminal/)로 옮겼습니다. 세 crate는 UI 라이브러리에 의존하지 않습니다.
 
-- `iced` 키를 scancode로 바꾸는 [remote_keys.rs](../src/app/remote_keys.rs)는 앱에 남겼습니다. 시제품의 GPUI 화면은 scancode를 직접 받으므로 공용 키 타입이 필요하지 않습니다.
-- 앱의 [terminal.rs](../src/terminal.rs)에는 `iced`로 그리는 위젯만 남겼습니다. GPUI로 이식할 때 이 파일을 바꿉니다.
+- `iced` 키를 scancode로 바꾸는 `remote_keys.rs`는 이전 앱에 남겼습니다. 시제품의 GPUI 화면은 scancode를 직접 받으므로 공용 키 타입이 필요하지 않습니다.
+- 이전 앱의 `terminal.rs`에는 `iced`로 그리는 위젯만 남겼습니다. 이전 앱은 2026-12-24에 지웠습니다.
 
 ### 제안 구조
 
@@ -215,7 +215,7 @@ skins/<이름>/
 - 세션 목록, terminal, SFTP, RDP/VNC, 터널, 로그를 독립된 패널로 만듭니다.
 - 스킨의 기본 배치와 사용자가 바꾼 배치를 따로 저장합니다. 스킨을 업데이트해도 사용자 배치를 유지하고 기본값으로 되돌릴 수 있어야 합니다.
 - 스킨을 바꿀 때 색상만 적용할지 배치까지 적용할지 선택하게 합니다.
-- 화면 코드에는 색상값 대신 `배경`, `강조`, `위험` 같은 의미 이름을 사용합니다. 현재는 색상이 코드에 직접 적혀 있고 [테마 설정](../src/ui/settings.rs)은 표시만 됩니다.
+- 화면 코드에는 색상값 대신 `배경`, `강조`, `위험` 같은 의미 이름을 사용합니다. 현재는 색상이 코드에 직접 적혀 있고 이전 앱의 테마 설정은 표시만 됩니다.
 - `layout.json`은 GPUI Kit 형식을 그대로 노출하지 않고 자체 형식에서 변환하는 방안을 우선 검토합니다. UI 라이브러리 교체나 버전 변경의 영향을 줄이기 위해서입니다.
 
 ## 진행 순서와 결정 기준

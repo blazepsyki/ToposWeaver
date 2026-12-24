@@ -9,7 +9,8 @@
 | [gpui-shell/testserver](gpui-shell/testserver) | 127.0.0.1에서만 접속을 받는 RDP·VNC 시험 서버입니다. |
 | [gpui-shell/skins](gpui-shell/skins) | 테마와 배치 예시입니다. |
 | [wsl-server](wsl-server) | 시험 전용 WSL 배포판에 SSH, xrdp, TigerVNC를 구성합니다. |
-| [iced-bench](iced-bench) | 제품의 현재 원격 화면 렌더러를 측정합니다. |
+
+이전 `iced` 앱의 렌더러를 재던 `iced-bench`는 이전 앱과 함께 지웠습니다. 소스는 git 이력에 있습니다.
 
 ## 빌드
 

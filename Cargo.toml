@@ -1,6 +1,6 @@
 [workspace]
+resolver = "3"
 members = ["crates/*"]
-default-members = [".", "crates/topos-core", "crates/topos-protocols", "crates/topos-terminal", "crates/topos-ui-gpui"]
 
 [workspace.package]
 version = "0.1.2"
@@ -13,18 +13,3 @@ topos-protocols = { path = "crates/topos-protocols" }
 topos-terminal = { path = "crates/topos-terminal" }
 log = "0.4.34"
 tokio = { version = "1.53.2", features = ["full"] }
-
-[package]
-name = "topos-weaver"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
-[dependencies]
-topos-core.workspace = true
-topos-protocols.workspace = true
-topos-terminal.workspace = true
-log.workspace = true
-tokio.workspace = true
-bytemuck = { version = "1.25.2", features = ["derive"] }
-iced = { version = "0.14.0", features = ["canvas", "image", "tokio", "advanced", "wgpu"] }
