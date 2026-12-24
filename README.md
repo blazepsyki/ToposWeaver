@@ -53,9 +53,9 @@ cargo build --release --locked
 | 로컬 셸 | 실행 파일 탐지, 셸·인자 저장, PTY 입출력·resize입니다. | WSL 배포판을 고를 수 없습니다. |
 | RDP | TLS/CredSSP, 인증서 지문 확인, bitmap·RemoteFX·GFX, 화면·입력, Windows clipboard(글·파일)·오디오 채널입니다. | GFX의 H.264를 쓰지 않으며 접속 중에 해상도를 바꿀 수 없습니다. 오디오와 파일 붙여넣기는 Windows 서버에서 확인하지 않았습니다. |
 | VNC | ZRLE·Tight(JPEG 포함)·Raw 협상, CopyRect·커서·view-only, 접속 제한 시간·자동 재시도입니다. | OS clipboard·SetDesktopSize가 없습니다. 서버별 검증이 필요합니다. |
-| 연결 경로 | 저장한 SSH 세션이나 SOCKS5·HTTP 프록시를 거쳐 SSH, SFTP, Telnet, RDP, VNC에 접속합니다. 거치는 서버마다 확인하고 로그인합니다. | 실제 프록시 프로그램으로는 확인하지 않았습니다. |
+| 연결 경로 | 저장한 SSH 세션이나 SOCKS5·HTTP 프록시를 거쳐 SSH, SFTP, Telnet, RDP, VNC에 접속합니다. 거치는 서버마다 확인하고 로그인합니다. | SOCKS4, HTTPS 프록시, Windows 통합 인증은 지원하지 않습니다. |
 | 비밀번호 | 접속 창에서 저장을 고른 값만 Windows 자격 증명 관리자에 보관합니다. | 다른 PC로 옮길 수 없습니다. |
-| 화면 | 저장 세션(폴더·태그·즐겨찾기·검색), 탭·분할·별도 창, 배치 저장과 복원, 열린 세션 전체 보기, 동시 입력, 빠른 실행, 원격 파일 패널과 두 칸 전송 탭, 터널 관리, 서버 상태, MobaXterm 세션 가져오기와 세션 내보내기, 테마·배경 이미지, 설정 검색, 닫기 확인입니다. | 탭을 끌어 옮기는 것과 배율이 다른 모니터는 직접 확인하지 않았습니다. 정한 내용과 다른 선택지는 [결정 사항](docs/decisions.md)에 있습니다. |
+| 화면 | 저장 세션(폴더·태그·즐겨찾기·검색), 탭·분할·별도 창, 배치 저장과 복원, 열린 세션 전체 보기, 동시 입력, 빠른 실행, 원격 파일 패널과 두 칸 전송 탭, 터널 관리, 서버 상태, MobaXterm 세션 가져오기와 세션 내보내기, 테마·배경 이미지, 설정 검색, 닫기 확인입니다. | 배율이 다른 모니터는 확인하지 않았습니다. 정한 내용과 다른 선택지는 [결정 사항](docs/decisions.md)에 있습니다. |
 
 확인 근거와 재현 결과는 [구조와 구현 현황](docs/architecture.md#확인된-문제)에 정리했습니다. 남은 기능은 [작업 목록](docs/development-plan.md#작업-목록)에서 확인하시면 됩니다.
 
@@ -98,7 +98,7 @@ cargo test --locked
 
 코드는 네 부분입니다. `crates/topos-ui-gpui`는 화면, `crates/topos-protocols`는 연결, `crates/topos-terminal`은 terminal 상태, `crates/topos-core`는 세션·저장·공통 타입·설정·로그입니다. 위 명령은 모두 시험합니다.
 
-2026-12-25 기준 결과는 **118 passed·0 failed·24 ignored**입니다. ignored는 [실서버·로컬 셸 시험](prototypes/README.md#제품-연결-코드-시험)이며 따로 실행합니다. 다른 검사 명령과 최근 결과, 직접 확인할 항목은 [검증](docs/development-plan.md#검증)에 있습니다.
+2026-12-25 기준 결과는 **118 passed·0 failed·25 ignored**입니다. ignored는 [실서버·로컬 셸 시험](prototypes/README.md#제품-연결-코드-시험)이며 따로 실행합니다. 다른 검사 명령과 최근 결과, 직접 확인할 항목은 [검증](docs/development-plan.md#검증)에 있습니다.
 
 ## 라이선스
 

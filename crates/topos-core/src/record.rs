@@ -43,7 +43,7 @@ fn file_name(name: &str) -> String {
 
 fn create(folder: &Path, name: &str) -> std::io::Result<(PathBuf, File)> {
     std::fs::create_dir_all(folder)?;
-    let base = format!("{}_{}", file_name(name), chrono::Local::now().format("%Y%m%d_%H%M%S"));
+    let base = format!("{}_{}", file_name(name), jiff::ZonedDateTime::now().strftime("%Y%m%d_%H%M%S"));
     let mut number = 1;
     loop {
         let path = folder.join(if number == 1 { format!("{base}.log") } else { format!("{base}_{number}.log") });

@@ -41,7 +41,7 @@ pub fn log_path() -> &'static Path {
 }
 
 fn log_path_in(dir: &Path) -> PathBuf {
-    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let timestamp = jiff::ZonedDateTime::now().strftime("%Y%m%d_%H%M%S");
     dir.join("logs").join(format!("topos_weaver_{timestamp}.log"))
 }
 
@@ -71,7 +71,7 @@ fn open_log(path: &Path) -> Result<File, String> {
     writeln!(
         file,
         "\n=== ToposWeaver run start {} ===",
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f")
+        jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S%.3f")
     )
     .map_err(|e| format!("{}: {e}", path.display()))?;
 

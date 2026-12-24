@@ -11,12 +11,13 @@ use std::time::Duration;
 use futures::StreamExt;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use topos_core::connection::{ConnectionEvent, ConnectionInput};
+use topos_core::connection::{ConnectionEvent, ConnectionInput, Secrets};
+use topos_core::profile::ProxyKind;
 use topos_core::tunnel::{Tunnel, TunnelKind};
 
 use crate::live_tests::{env, login, port, through_ssh, trust};
 use crate::Hooks;
-use crate::route::Route;
+use crate::route::{Hop, Proxy, Route};
 use crate::ssh_auth::Prompts;
 use crate::sftp::{CANCELLED, Progress, RemotePath, Sftp, join};
 use crate::ssh::{Client, Login, connect_and_subscribe};
@@ -93,6 +94,39 @@ async fn sftp_goes_through_a_gateway() {
     // 같은 서버를 한 번 거쳐 자기 자신에게 접속합니다.
     let client = Client::connect(account(), through_ssh().route, trust(), Prompts::default()).await.unwrap();
     sftp_session("gateway", client).await;
+}
+
+/// 이 컴퓨터에서 바로 닿지 않는 서버에 실제 프록시와 SSH 서버를 거쳐 접속합니다.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버와 프록시가 필요합니다"]
+async fn hidden_server_is_reached_through_real_proxies() {
+    let inner = |host: &str| Login { host: host.into(), port: 2222, ..account() };
+    let proxy = |kind, port, password: &str| {
+        let (host, user) = (env("TOPOS_TEST_HOST", "127.0.0.1"), env("TOPOS_TEST_USER", "tester"));
+        Hop::Proxy(Proxy { kind, host, port, user, secrets: Secrets::password(password.to_owned()).into() })
+    };
+    let password = std::env::var("TOPOS_TEST_PASSWORD").unwrap();
+    let ssh = || Hop::Ssh(Box::new(account()));
+    let connect = async |host, hops| Client::connect(inner(host), Route(hops), trust(), Prompts::default()).await;
+
+    for (host, hops) in [
+        ("inner.topos", vec![ssh()]),
+        ("inner.topos", vec![proxy(ProxyKind::Http, 33128, &password)]),
+        ("inner.topos", vec![proxy(ProxyKind::Socks5, 33180, &password)]),
+        ("inner.topos", vec![proxy(ProxyKind::Http, 33128, &password), ssh()]),
+        ("10.77.0.2", vec![proxy(ProxyKind::Socks5, 33180, &password), ssh()]),
+    ] {
+        let label = Route(hops.clone()).label();
+        let client = connect(host, hops).await.unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert!(monitor::read(&client).await.unwrap().is_some(), "{label}");
+    }
+    // 바로 접속하거나 프록시의 비밀번호가 틀리면 닿지 않아야 합니다.
+    let direct = tokio::time::timeout(Duration::from_secs(5), connect("10.77.0.2", vec![])).await;
+    assert!(!matches!(direct, Ok(Ok(_))), "바로 닿는 서버입니다");
+    for (kind, port) in [(ProxyKind::Http, 33128), (ProxyKind::Socks5, 33180)] {
+        let error = connect("inner.topos", vec![proxy(kind, port, "wrong")]).await.err().expect("틀린 비밀번호로 접속됨");
+        assert!(error.to_string().contains("맞지 않습니다"), "{error}");
+    }
 }
 
 async fn sftp_session(name: &str, client: Client) {

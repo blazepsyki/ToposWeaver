@@ -692,8 +692,8 @@ pub fn size_text(bytes: u64) -> String {
 }
 
 fn time_text(unix: u64) -> String {
-    let time = i64::try_from(unix).ok().and_then(|s| chrono::DateTime::from_timestamp(s, 0));
-    time.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+    let time = i64::try_from(unix).ok().and_then(|s| jiff::Timestamp::from_second(s).ok());
+    time.map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
 impl Render for Pane {

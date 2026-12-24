@@ -58,7 +58,7 @@ pub fn load_config<T: DeserializeOwned + Default + Serialize>(path: &Path) -> (T
         Ok(value) => return (value, None),
         Err(Unread::Damaged(e)) => {
             let name = path.file_stem().unwrap_or_default().to_string_lossy();
-            let time = chrono::Local::now().format("%Y%m%d_%H%M%S_%3f");
+            let time = jiff::ZonedDateTime::now().strftime("%Y%m%d_%H%M%S_%3f");
             let kept = path.with_file_name(format!("{name}.damaged-{time}.json"));
             match std::fs::rename(path, &kept) {
                 Ok(()) => {

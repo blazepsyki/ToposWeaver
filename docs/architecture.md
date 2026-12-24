@@ -280,7 +280,6 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | alacritty_terminal | 0.26.0 | Apache-2.0 |
 | anyhow | 1.0.104 | MIT OR Apache-2.0 |
 | base64 | 0.23.1 | MIT OR Apache-2.0 |
-| chrono | 0.4.45 | MIT OR Apache-2.0 |
 | encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | env_logger | 0.11.11 | MIT OR Apache-2.0 |
 | futures | 0.3.34 | MIT OR Apache-2.0 |
@@ -300,12 +299,13 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | ironrdp-rdpsnd-native | 0.10.0 | MIT OR Apache-2.0 |
 | ironrdp-tls | 0.3.2 | MIT OR Apache-2.0 |
 | ironrdp-tokio | 0.14.0 | MIT OR Apache-2.0 |
+| jiff | 1.1.1 | Unlicense OR MIT |
 | log | 0.4.35 | MIT OR Apache-2.0 |
 | portable-pty | 0.9.0 | MIT |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib |
 | russh | 0.66.2 | Apache-2.0 |
 | russh-sftp | 4.0.0 | Apache-2.0 |
-| serde | 1.0.229 | MIT OR Apache-2.0 |
+| serde | 1.0.230 | MIT OR Apache-2.0 |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 |
 | sha2 | 0.11.0 | MIT OR Apache-2.0 |
 | tokio | 1.55.0 | MIT |
@@ -316,7 +316,7 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | x509-cert | 0.3.2 | Apache-2.0 OR MIT |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib |
 
-역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. base64는 HTTP 프록시의 로그인에, encoding_rs는 terminal의 문자 인코딩과 MobaXterm 파일 읽기에 씁니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 GFX 화면 처리에, zune-jpeg는 VNC의 JPEG 해독에 씁니다. ironrdp-egfx의 OpenH264 feature는 켜지 않았습니다. picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 변경 내용은 [업그레이드 기록](development-log.md#의존성-업그레이드-기록)에 있습니다.
+역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. base64는 HTTP 프록시의 로그인에, encoding_rs는 terminal의 문자 인코딩과 MobaXterm 파일 읽기에, jiff는 이 컴퓨터의 시각 표시에 씁니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 GFX 화면 처리에, zune-jpeg는 VNC의 JPEG 해독에 씁니다. ironrdp-egfx의 OpenH264 feature는 켜지 않았습니다. picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 변경 내용은 [업그레이드 기록](development-log.md#의존성-업그레이드-기록)에 있습니다.
 
 ### MPL-2.0과 간접 의존성
 
@@ -330,7 +330,7 @@ MPL 코드를 변경하지 않고 직접 컴파일하여 외부 배포하는 경
 - MPL 원문: [LICENSE-MPL-2.0](license/LICENSE-MPL-2.0)입니다.
 - D2Coding: 2026-10-08에 공식 [1.4.0 릴리즈](https://github.com/naver/d2-coding-font/releases/tag/VER1.4.0)의 일반 Regular 파일로 갱신했습니다. `assets/fonts/D2Coding.ttf`로 포함하며 family는 기존과 같은 `D2Coding`입니다. [OFL 원문](../assets/fonts/OFL-1.1.txt)과 [출처·SHA-256·폰트 고지](../assets/fonts/D2Coding-LICENSE-NOTICE.txt)를 함께 배포합니다.
 - [deny.toml](../deny.toml)은 allowlist·exception을 선언합니다. 고지·source 제공 완료를 의미하지는 않습니다.
-- 2026-12-25에 `cargo deny check licenses bans sources`가 통과했습니다. 과거 기록은 [원본](archived/THIRD_PARTY_LICENSES.md)에 보관합니다.
+- 2026-12-25에 `cargo deny check`가 통과했습니다. 제외한 권고 4건은 [결정 A5](decisions.md#앱-전체)에 있습니다. 과거 기록은 [원본](archived/THIRD_PARTY_LICENSES.md)에 보관합니다.
 
 ## 갱신 원칙
 

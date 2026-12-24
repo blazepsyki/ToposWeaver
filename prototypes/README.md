@@ -53,7 +53,7 @@ wsl --unregister topos-rdp-test   # 시험이 끝난 뒤 배포판 삭제
 pwsh -File live-tests.ps1 -Bin ..\gpui-shell\target\release
 ```
 
-SSH 대량 출력·붙여넣기·로그인 실패, 개인키 다섯 종류와 추가 질문, agent 전달, RDP·VNC의 화면과 입력, RDP 반복 접속, NLA 로그인과 실패를 확인합니다. SSH의 vim·less·top·tmux와 로컬 PowerShell 7·CMD의 한글 편집도 확인합니다. 파일 전송, 세 종류의 터널, 서버 상태 읽기, 처음 보는 서버 키 확인도 포함합니다. 소리, 클립보드, Windows RDP 서버, 실제 SSH agent는 확인하지 않습니다. 2026-12-24 전에 만든 배포판에는 개인키 시험용 계정이 없으므로 `wsl -d topos-rdp-test -u root -- bash ./setup.sh`를 한 번 실행합니다. 컴퓨터에 부하가 크면 RDP 시험이 실패할 수 있으므로 빌드와 동시에 실행하지 않습니다. 시험 코드는 [live_tests.rs](../crates/topos-protocols/src/live_tests.rs), [terminal_live_tests.rs](../crates/topos-protocols/src/terminal_live_tests.rs), [service_live_tests.rs](../crates/topos-protocols/src/service_live_tests.rs)에 있습니다.
+SSH 대량 출력·붙여넣기·로그인 실패, 개인키 다섯 종류와 추가 질문, agent 전달, RDP·VNC의 화면과 입력, RDP 반복 접속, NLA 로그인과 실패를 확인합니다. SSH의 vim·less·top·tmux와 로컬 PowerShell 7·CMD의 한글 편집도 확인합니다. 파일 전송, 세 종류의 터널, 서버 상태 읽기, 처음 보는 서버 키 확인, 실제 프록시와 SSH 서버를 거친 접속도 포함합니다. 소리, 클립보드, Windows RDP 서버, 실제 SSH agent는 확인하지 않습니다. 2026-12-25 전에 만든 배포판에는 개인키 시험용 계정이나 프록시가 없으므로 `wsl -d topos-rdp-test -u root -- bash ./setup.sh`를 한 번 실행합니다. 컴퓨터에 부하가 크면 RDP 시험이 실패할 수 있으므로 빌드와 동시에 실행하지 않습니다. 시험 코드는 [live_tests.rs](../crates/topos-protocols/src/live_tests.rs), [terminal_live_tests.rs](../crates/topos-protocols/src/terminal_live_tests.rs), [service_live_tests.rs](../crates/topos-protocols/src/service_live_tests.rs)에 있습니다.
 
 ### 다른 서버
 

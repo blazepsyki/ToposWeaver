@@ -1,6 +1,16 @@
 [graph]
 all-features = true
 
+# 취약점이 아니라 더 이상 관리되지 않는다는 권고입니다. 모두 다른 라이브러리 안에서 쓰며 고친 버전이 없습니다.
+# GPUI나 IronRDP를 올릴 때 다시 확인합니다. 정한 이유는 docs/decisions.md의 A5에 있습니다.
+[advisories]
+ignore = [
+  { id = "RUSTSEC-2023-0089", reason = "atomic-polyfill: ironrdp의 sspi가 씁니다. Windows 빌드에는 들어가지 않습니다." },
+  { id = "RUSTSEC-2024-0436", reason = "paste: gpui-component와 image가 빌드할 때 씁니다." },
+  { id = "RUSTSEC-2026-0441", reason = "pin-utils: ironrdp의 sspi가 씁니다. Windows 빌드에는 들어가지 않습니다." },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser: gpui가 씁니다." },
+]
+
 [licenses]
 version = 2
 allow = [

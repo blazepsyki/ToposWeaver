@@ -9,7 +9,7 @@ printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d; chmod +x /usr/sbin/polic
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends openssh-server putty-tools xrdp xorgxrdp tigervnc-standalone-server tigervnc-tools openbox \
   ibus ibus-hangul ibus-gtk3 fonts-nanum dbus-x11 x11-utils x11-xkb-utils x11-xserver-utils xauth \
-  python3-gi gir1.2-gtk-3.0 locales >/tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; exit 1; }
+  python3-gi gir1.2-gtk-3.0 locales tinyproxy-bin microsocks iproute2 >/tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; exit 1; }
 locale-gen ko_KR.UTF-8 >/dev/null
 
 id tester >/dev/null 2>&1 || useradd -m -s /bin/bash tester
@@ -89,8 +89,41 @@ ExecStart=/bin/sh -c '/usr/bin/Xtigervnc :20 -geometry 1280x720 -depth 24 -local
 [Install]
 WantedBy=multi-user.target
 U
+# Windows에서 바로 닿지 않는 SSH 서버입니다. 이 배포판 안의 별도 네트워크에 있고 이름도 여기서만 찾을 수 있습니다.
+cat > /etc/systemd/system/topos-inner.service <<'U'
+[Unit]
+After=ssh.service
+[Service]
+# WSL이 켜질 때마다 hosts를 새로 쓰므로 이름도 그때마다 넣습니다.
+ExecStartPre=/bin/sh -c 'grep -q inner.topos /etc/hosts || echo "10.77.0.2 inner.topos" >> /etc/hosts'
+ExecStartPre=/bin/sh -c 'mkdir -p /run/sshd; ip netns del inner 2>/dev/null; ip netns add inner && ip link add to-inner type veth peer name eth0 netns inner && ip addr add 10.77.0.1/24 dev to-inner && ip link set to-inner up && ip -n inner addr add 10.77.0.2/24 dev eth0 && ip -n inner link set eth0 up && ip -n inner link set lo up'
+ExecStart=/usr/sbin/ip netns exec inner /usr/sbin/sshd -D -p 2222 -o ListenAddress=10.77.0.2
+ExecStopPost=-/usr/sbin/ip netns del inner
+[Install]
+WantedBy=multi-user.target
+U
+# 실제 프록시 프로그램 두 가지입니다. 둘 다 로그인해야 쓸 수 있습니다.
+cat > /etc/tinyproxy-topos.conf <<C
+Port 33128
+Listen 127.0.0.1
+Timeout 600
+BasicAuth tester $PW
+C
+chmod 600 /etc/tinyproxy-topos.conf
+cat > /etc/systemd/system/topos-http-proxy.service <<'U'
+[Service]
+ExecStart=/usr/bin/tinyproxy -d -c /etc/tinyproxy-topos.conf
+[Install]
+WantedBy=multi-user.target
+U
+cat > /etc/systemd/system/topos-socks-proxy.service <<'U'
+[Service]
+ExecStart=/bin/sh -c 'exec microsocks -i 127.0.0.1 -p 33180 -u tester -P "$(cat /root/password)"'
+[Install]
+WantedBy=multi-user.target
+U
 rm -f /usr/sbin/policy-rc.d
 systemctl daemon-reload
-systemctl enable -q ssh topos-x11 topos-vnc xrdp xrdp-sesman
-systemctl restart ssh topos-x11 xrdp-sesman xrdp topos-vnc
+systemctl enable -q ssh topos-x11 topos-vnc xrdp xrdp-sesman topos-inner topos-http-proxy topos-socks-proxy
+systemctl restart ssh topos-x11 xrdp-sesman xrdp topos-vnc topos-inner topos-http-proxy topos-socks-proxy
 echo 준비됐습니다.
