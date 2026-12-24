@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! SSH 터널을 만들고 켜고 끄는 패널입니다. 터널마다 따로 연결하므로 세션 탭을 닫아도 유지됩니다.
+//! SSH 터널을 만들고 켜고 끄는 패널입니다. 터널마다 따로 연결하므로 세션 탭을 닫아도 유지되고, 끊기면 다시
+//! 연결합니다.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -8,24 +9,27 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use tokio::task::AbortHandle;
 use topos_core::profile::Protocol;
 use topos_core::tunnel::{Tunnel, TunnelKind, TunnelStore};
 use topos_protocols::route::Account;
-use topos_protocols::ssh::Client;
-use topos_protocols::tunnel::{Traffic, run};
+use topos_protocols::tunnel::{Access, Status, Traffic, keep};
 
-use crate::store::{Store, store};
+use crate::store::{RightPanel, Store, change_prefs, store};
 use crate::live::{self, Place, Server};
-use crate::{dialogs, paint};
+use crate::{dialogs, paint, workspace};
 
 enum State {
     Connecting,
     Open,
+    /// 이 이유로 끊겼고, 적힌 초가 지나면 다시 연결합니다.
+    Waiting(String, u64),
     Ended(String),
 }
 
@@ -68,19 +72,20 @@ impl Tunnels {
         cx.notify();
     }
 
-    fn start(&mut self, id: u64, server: Server, cx: &mut Context<Self>) {
+    /// `unattended`이면 앱을 시작하면서 켜는 것이므로 묻지 않습니다.
+    fn start(&mut self, id: u64, server: Server, unattended: bool, cx: &mut Context<Self>) {
         self.stop(id, cx);
         let Some(tunnel) = self.saved.get(id).cloned() else { return };
         let traffic = Arc::new(Traffic::default());
-        let (ready, is_ready) = tokio::sync::oneshot::channel();
-        let (trust, prompts) = (store(cx).trust.clone(), store(cx).prompts.clone());
-        let (count, Server { login, route, .. }) = (traffic.clone(), server.clone());
-        let worker = store(cx).rt.spawn(async move {
-            match Client::connect(login, route, trust, prompts).await {
-                Ok(client) => run(client, tunnel, count, move || _ = ready.send(())).await,
-                Err(e) => e,
-            }
-        });
+        let access = Access {
+            login: server.login.clone(),
+            route: server.route.clone(),
+            trust: store(cx).trust.clone(),
+            prompts: store(cx).prompts.clone(),
+        };
+        let (name, count) = (tunnel.name.clone(), traffic.clone());
+        let (report, mut reported) = tokio::sync::mpsc::unbounded_channel();
+        let worker = store(cx).rt.spawn(keep(access, tunnel, unattended, count, move |status| _ = report.send(status)));
         let abort = worker.abort_handle();
         let watch = cx.spawn(async move |this, cx| {
             let set = |state: State, cx: &mut AsyncApp| {
@@ -91,16 +96,51 @@ impl Tunnels {
                     cx.notify();
                 });
             };
-            if is_ready.await.is_ok() {
-                set(State::Open, cx);
+            let mut opened = false;
+            while let Some(status) = reported.recv().await {
+                opened |= status == Status::Open;
+                let state = match status {
+                    Status::Open => State::Open,
+                    Status::Waiting(reason, secs) => State::Waiting(reason, secs),
+                };
+                set(state, cx);
             }
             let reason = worker.await.unwrap_or_else(|e| e.to_string());
-            set(State::Ended(reason), cx);
+            set(State::Ended(reason.clone()), cx);
+            if opened || unattended {
+                cx.update(|cx| stopped(name, reason, cx));
+            }
         });
         let running = Running { state: State::Connecting, traffic, server, worker: abort, _watch: watch };
         self.running.insert(id, running);
         cx.notify();
     }
+}
+
+/// 앱을 시작할 때 켜기로 한 터널을 켭니다. 켜지 못한 이유는 알림으로 보여 줍니다.
+pub fn start_saved(cx: &mut App) {
+    let tunnels = store(cx).tunnels.clone();
+    let list = tunnels.read(cx).saved.list().iter().filter(|t| t.auto_start);
+    let list: Vec<_> = list.map(|t| (t.id, t.name.clone(), t.session)).collect();
+    for (id, name, session) in list {
+        match live::known_ssh_login(session, cx) {
+            Ok(server) => tunnels.update(cx, |t, cx| t.start(id, server, true, cx)),
+            Err(e) => stopped(name, e, cx),
+        }
+    }
+}
+
+/// 사용자가 끄지 않은 터널이 꺼진 이유를 알립니다. 패널이 닫혀 있을 수 있습니다.
+fn stopped(name: String, reason: String, cx: &mut App) {
+    workspace::with_workspace(cx, move |_, window, cx| {
+        let title = format!("터널 '{name}'이(가) 꺼졌습니다");
+        // 누르면 터널 패널을 엽니다.
+        let note = Notification::error(reason).title(title).autohide(false).on_click(|_, window, cx| {
+            let result = change_prefs(cx, |p| p.right_side = Some(RightPanel::Tunnels));
+            dialogs::report(result, window, cx);
+        });
+        window.push_notification(note, cx);
+    });
 }
 
 fn toggle(id: u64, window: &mut Window, cx: &mut App) {
@@ -114,7 +154,7 @@ fn toggle(id: u64, window: &mut Window, cx: &mut App) {
         return edit(Some(id), window, cx);
     }
     live::with_ssh_login(Place::Profile(session), window, cx, move |server, cx| {
-        tunnels.update(cx, |t, cx| t.start(id, server, cx));
+        tunnels.update(cx, |t, cx| t.start(id, server, false, cx));
     });
 }
 
@@ -144,6 +184,7 @@ fn row(tunnel: &Tunnel, running: Option<&Running>, cx: &App) -> impl IntoElement
                 let (open, total) = (r.traffic.open.load(Relaxed), r.traffic.total.load(Relaxed));
                 (theme.success, format!("켜짐 · 연결 {open}개 (모두 {total}개)"))
             }
+            State::Waiting(reason, secs) => (theme.warning, format!("{reason} {secs}초 뒤 다시 연결합니다.")),
             State::Ended(reason) => (theme.danger, reason.clone()),
         },
     };
@@ -172,7 +213,10 @@ fn row(tunnel: &Tunnel, running: Option<&Running>, cx: &App) -> impl IntoElement
                 .text_xs()
                 .text_color(if missing { theme.danger } else { theme.muted_foreground })
                 .child(match server {
-                    Some(name) => format!("{} · {name}", tunnel.kind.label()),
+                    Some(name) => {
+                        let auto = if tunnel.auto_start { " · 앱을 시작할 때 켬" } else { "" };
+                        format!("{} · {name}{auto}", tunnel.kind.label())
+                    }
                     None => "저장한 SSH 세션이 없습니다. 편집에서 다시 고르십시오.".into(),
                 }),
         )
@@ -247,6 +291,7 @@ struct Editor {
     listen_port: Entity<InputState>,
     target_host: Entity<InputState>,
     target_port: Entity<InputState>,
+    auto_start: bool,
     error: Option<String>,
     scroll: ScrollHandle,
 }
@@ -316,6 +361,7 @@ fn edit(id: Option<u64>, window: &mut Window, cx: &mut App) {
         listen_port: 0,
         target_host: "127.0.0.1".into(),
         target_port: 0,
+        auto_start: false,
     });
     let scroll = ScrollHandle::new();
     if let Some(ix) = ssh_sessions(cx).iter().position(|(id, ..)| *id == t.session) {
@@ -335,6 +381,7 @@ fn edit(id: Option<u64>, window: &mut Window, cx: &mut App) {
             listen_port: input(port(t.listen_port), "예: 15432"),
             target_host: input(t.target_host, "예: 127.0.0.1"),
             target_port: input(port(t.target_port), "예: 5432"),
+            auto_start: t.auto_start,
             error: None,
             scroll,
         }
@@ -357,6 +404,7 @@ impl Editor {
             listen_port: port(&self.listen_port),
             target_host: text(&self.target_host),
             target_port: port(&self.target_port),
+            auto_start: self.auto_start,
         };
         if tunnel.name.is_empty() {
             tunnel.name = match self.kind {
@@ -438,6 +486,19 @@ impl Render for Editor {
                 form.child(address("연결할 주소와 포트", &self.target_host, &self.target_port))
             })
             .child(v_flex().gap_1().child(label("이름")).child(Input::new(&self.name)))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(Checkbox::new("auto-start").label("앱을 시작할 때 켜기").checked(self.auto_start).on_click(
+                        cx.listener(|this, on: &bool, _, cx| {
+                            this.auto_start = *on;
+                            cx.notify();
+                        }),
+                    ))
+                    .when(self.auto_start, |d| {
+                        d.child(label("시작할 때는 묻지 않으므로, 개인키나 저장한 비밀번호로 로그인할 수 있어야 켜집니다."))
+                    }),
+            )
             .child(
                 h_flex()
                     .gap_2()

@@ -21,7 +21,7 @@ use crate::ssh::Login;
 use crate::trust::ASKING;
 
 const WRONG_PASSWORD: &str = "사용자 이름이나 비밀번호가 맞지 않습니다.";
-const HUNG_UP: &str = "로그인하는 중에 서버가 연결을 끊었습니다. 로그인을 너무 여러 번 시도했거나 입력할 시간이 지났을 수 있습니다.";
+pub(crate) const HUNG_UP: &str = "로그인하는 중에 서버가 연결을 끊었습니다. 로그인을 너무 여러 번 시도했거나 입력할 시간이 지났을 수 있습니다.";
 
 /// 서버는 보통 여섯 번 실패하면 연결을 끊습니다. 비밀번호를 입력할 기회를 남깁니다.
 const AGENT_KEYS: usize = 4;
@@ -71,6 +71,11 @@ pub struct Prompts {
 impl Prompts {
     pub fn new(ask: mpsc::UnboundedSender<Prompt>, vault: Option<Vault>) -> Self {
         Self { ask: Some(ask), vault }
+    }
+
+    /// 묻지 않고 아는 값과 보관한 값만 씁니다.
+    pub fn quiet(&self) -> Self {
+        Self { ask: None, vault: self.vault.clone() }
     }
 
     pub(crate) fn saved(&self, entry: &Entry) -> Option<String> {

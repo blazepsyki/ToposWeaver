@@ -16,7 +16,8 @@
 | [F4](#파일) | 서버에서 지운 파일은 되돌릴 수 없습니다. |
 | [F6](#파일) | 보내기를 취소하면 서버에 일부만 보낸 파일이 남습니다. |
 | [R1](#rdpvnc의-파일-보내기) | RDP로 파일을 보내면 이 컴퓨터의 클립보드 내용이 바뀝니다. |
-| [T2](#터널) | 터널은 직접 켜야 하고, 끊겨도 자동으로 다시 연결하지 않습니다. |
+| [T2, T5](#터널) | 켠 터널은 끊기면 스스로 다시 연결합니다. 앱을 시작할 때 켜는 터널은 비밀번호를 묻지 않습니다. |
+| [L2](#연결과-종료) | SSH terminal은 끊겨도 자동으로 다시 연결하지 않습니다. |
 
 ## 서버 신뢰와 비밀번호
 
@@ -47,7 +48,7 @@ Windows PC의 RDP 인증서는 유효 기간이 지나면 새로 만들어지므
 | G2 | 탭, 전송 탭, 터널마다 경유 서버에 따로 연결합니다. | 하나가 끊기거나 닫혀도 나머지는 유지됩니다. | 한 연결을 함께 사용. 경유 서버의 로그인 횟수가 줄어듭니다. | 큼, [route.rs](../crates/topos-protocols/src/route.rs) |
 | G3 | 서버 지문과 비밀번호는 거치는 길마다 따로 기록합니다. | 경유 서버에서 보는 `10.0.0.5`나 `localhost`는 이 컴퓨터에서 보는 것과 다른 서버일 수 있습니다. | 주소만으로 구분 | 작음, [trust.rs](../crates/topos-protocols/src/trust.rs), [vault.rs](../crates/topos-core/src/vault.rs)의 `via` |
 | G4 | 프록시는 SOCKS5와 HTTP CONNECT를 지원합니다. 로그인은 사용자 이름과 비밀번호만 쓰며, 이 값은 암호화하지 않고 프록시에 보낸다고 알립니다. | 두 방식이 가장 널리 쓰이며 이 로그인 방식에는 암호화가 없습니다. | SOCKS4, HTTPS 프록시, Windows 통합 인증(NTLM), Windows의 프록시 설정 사용 | 각각 중간, [route.rs](../crates/topos-protocols/src/route.rs) |
-| G5 | 경유 서버의 이름 찾기(DNS)는 마지막에 거친 곳이 합니다. | 안쪽 네트워크의 이름을 그대로 쓸 수 있습니다. | 이 컴퓨터에서 찾기 | 작음, [route.rs](../crates/topos-protocols/src/route.rs) |
+| G5 | 접속할 서버의 이름 찾기(DNS)는 마지막에 거친 곳이 합니다. | 안쪽 네트워크의 이름을 그대로 쓸 수 있습니다. | 이 컴퓨터에서 찾기 | 작음, [route.rs](../crates/topos-protocols/src/route.rs) |
 | G6 | MobaXterm의 SSH gateway 설정은 가져오지 않습니다. | 가져온 뒤 세션 편집의 연결 경로에서 정할 수 있습니다. | 가져올 때 경유 세션을 함께 만들기 | 중간, [moba_import.rs](../crates/topos-core/src/moba_import.rs) |
 
 ## 파일
@@ -77,9 +78,11 @@ RDP의 파일 붙여넣기는 서버가 지원해야 합니다. Ubuntu의 xrdp�
 | 번호 | 정한 내용 | 이유 | 다른 선택지 | 수정 규모·위치 |
 |---|---|---|---|---|
 | T1 | 터널은 저장한 SSH 세션을 골라 만들고, 켜면 terminal과 별도로 연결합니다. | terminal을 닫아도 터널이 유지됩니다. | terminal의 연결을 함께 사용 | 중간, [tunnels.rs](../crates/topos-ui-gpui/src/tunnels.rs) |
-| T2 | 앱을 시작할 때 자동으로 켜지 않고, 끊겨도 다시 연결하지 않습니다. | 비밀번호를 저장하지 않으므로 시작할 때 물어야 합니다. | 자동 시작, 자동 재연결 | 중간, [tunnels.rs](../crates/topos-ui-gpui/src/tunnels.rs) |
+| T2 | 켠 터널은 끊기면 1초, 2초, 5초, 10초, 30초, 60초 간격으로 계속 다시 연결합니다. 로그인을 거절당하면 3번 만에 그만두고 알립니다. | 노트북을 덮거나 네트워크가 바뀌어도 터널이 유지됩니다. 횟수를 제한해 계정이 잠기는 것을 막습니다. | 터널마다 재연결 끄기, 횟수와 간격 변경 | 작음, [tunnel.rs](../crates/topos-protocols/src/tunnel.rs)의 `keep` |
 | T3 | 포트를 여는 주소의 기본값은 `127.0.0.1`입니다. 다른 주소를 넣으면 다른 컴퓨터도 접속할 수 있다고 알립니다. | 실수로 네트워크에 공개하지 않습니다. | 기본값을 전체 주소로 변경 | 작음, [tunnels.rs](../crates/topos-ui-gpui/src/tunnels.rs) |
 | T4 | SOCKS는 SOCKS5의 TCP 연결만 지원하며 인증은 없습니다. | 브라우저와 대부분의 프로그램이 이 방식을 씁니다. | SOCKS4, UDP, 사용자 인증 | 중간, [tunnel.rs](../crates/topos-protocols/src/tunnel.rs) |
+| T5 | 앱을 시작할 때 켜는 것은 터널마다 고르며 기본은 켜지 않음입니다. 시작할 때와 다시 연결할 때는 아무것도 묻지 않습니다. 개인키나 저장한 비밀번호로 로그인할 수 없거나 처음 보는 서버이면 켜지 않고 알립니다. | 앱을 열 때마다 여러 창이 뜨거나, 자리를 비운 사이 질문이 쌓이는 것을 막습니다. | 시작할 때 비밀번호 묻기 | 작음, [tunnels.rs](../crates/topos-ui-gpui/src/tunnels.rs)의 `start_saved` |
+| T6 | 세션 설정에서 연결 확인 간격을 0으로 두어도 터널은 30초마다 확인합니다. | 확인하지 않으면 네트워크가 끊긴 것을 알 수 없어 다시 연결하지 못합니다. | 세션 설정을 그대로 따르기 | 작음, [tunnel.rs](../crates/topos-protocols/src/tunnel.rs)의 `keep` |
 
 ## 서버 상태 감시
 
@@ -94,7 +97,7 @@ RDP의 파일 붙여넣기는 서버가 지원해야 합니다. Ubuntu의 xrdp�
 | 번호 | 정한 내용 | 이유 | 다른 선택지 | 수정 규모·위치 |
 |---|---|---|---|---|
 | L1 | 접속과 로그인을 30초로 제한합니다. 서버 지문을 묻는 동안은 세지 않습니다. VNC는 세션 설정값(기본 10초)을 씁니다. | 응답이 없는 서버를 계속 기다리지 않습니다. | 시간 변경, 세션마다 설정 | 시간은 작음, 설정은 중간, [task.rs](../crates/topos-protocols/src/task.rs)의 `CONNECT_LIMIT` |
-| L2 | 끊기면 알리기만 하고 다시 연결하지 않습니다. VNC만 설정을 켜면 최대 5번 다시 연결합니다. | 뜻하지 않은 재접속을 막습니다. | 다른 프로토콜에도 자동 재연결 추가, VNC의 기본값을 켬으로 변경 | 추가는 중간, 기본값은 작음, [settings.rs](../crates/topos-core/src/settings.rs) |
+| L2 | SSH terminal, Telnet, RDP는 끊기면 알리기만 하고, Enter나 단추로 다시 연결합니다. VNC는 설정을 켜면 최대 5번 다시 연결합니다. 터널은 T2를 따릅니다. | SSH는 다시 연결해도 실행하던 프로그램이 이어지지 않으므로, 끊긴 것을 알고 마지막 출력을 본 뒤에 연결하는 편이 안전합니다. | 세션 설정으로 자동 재연결 추가, VNC의 기본값을 켬으로 변경 | 추가는 중간, 기본값은 작음, [settings.rs](../crates/topos-core/src/settings.rs) |
 | L3 | VNC의 첫 접속이 실패하면 자동 재연결을 켰어도 바로 알립니다. | 주소나 비밀번호가 틀린 경우가 많습니다. | 첫 접속도 다시 시도 | 작음, [vnc.rs](../crates/topos-protocols/src/vnc.rs) |
 | L4 | 로컬 셸 탭을 닫으면 콘솔을 닫고, 2초 뒤에도 남은 셸은 강제로 끝냅니다. | 보이지 않는 셸이 남지 않습니다. | 기다리는 시간 변경 | 작음, [local.rs](../crates/topos-protocols/src/local.rs)의 `GRACE` |
 | L5 | RDP는 그래픽 파이프라인(GFX)을 기본으로 쓰고, H.264는 쓰지 않는다고 알립니다. GFX는 설정에서 끌 수 있습니다. | 압축 효율이 높은 방식을 쓰면서 풀 수 없는 화면을 받지 않습니다. H.264는 K15에서 Windows 내장 해독기로 추가합니다. | 기본값을 끔으로 변경, H.264에 OpenH264 사용(Cisco DLL을 따로 받아야 합니다) | 기본값은 작음, 해독기는 중간, [rdp.rs](../crates/topos-protocols/src/rdp.rs)의 `GfxCapabilities` |

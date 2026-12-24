@@ -210,9 +210,10 @@ pub struct Server {
     pub route: Route,
 }
 
-/// 터미널 없이 SSH에 로그인할 정보를 준비합니다. 사용자 이름이 없으면 먼저 묻고, 다른 값은 연결하면서 필요할 때
-/// 묻습니다.
-pub fn with_ssh_login(place: Place, window: &mut Window, cx: &mut App, then: impl FnOnce(Server, &mut App) + 'static) {
+/// 접속할 서버의 이름, 주소, 설정, 경로입니다.
+type Found = (String, Target, SettingsData, Route);
+
+fn find(place: Place, cx: &App) -> Result<Found, String> {
     let lives = || store(cx).lives.iter().map(|(_, live)| live.read(cx));
     // 저장한 세션에는 사용자 이름이 비어 있을 수 있으므로 열린 세션의 값을 먼저 씁니다.
     let live = match place {
@@ -220,30 +221,50 @@ pub fn with_ssh_login(place: Place, window: &mut Window, cx: &mut App, then: imp
         Place::Profile(id) => lives().find(|l| l.profile == Some(id) && l.is_connected()),
         Place::New(..) => None,
     };
-    let found = match (live, place) {
+    match (live, place) {
         (Some(l), _) => Ok((l.name.clone(), l.target.clone(), l.options.clone(), l.route.clone())),
-        (None, Place::Profile(id)) => match store(cx).profiles.get(id) {
-            Some(p) => route(&p.via, cx).map(|route| (p.name.clone(), p.target.clone(), p.options.clone(), route)),
-            None => Err("저장한 세션이 없습니다.".into()),
-        },
+        (None, Place::Profile(id)) => {
+            let p = store(cx).profiles.get(id).ok_or("저장한 세션이 없습니다.")?;
+            Ok((p.name.clone(), p.target.clone(), p.options.clone(), route(&p.via, cx)?))
+        }
         (None, Place::New(target, route)) => Ok((target.address(), target, store(cx).settings.clone(), route)),
-        (None, Place::Live(_)) => return,
-    };
-    let (name, target, options, route) = match found {
+        (None, Place::Live(_)) => Err("열린 세션이 없습니다.".into()),
+    }
+}
+
+fn server((name, target, options, route): Found, cx: &App) -> Option<Server> {
+    let secrets = remembered(entry(&target, &route).as_ref(), &options.ssh_key_file, cx);
+    let Target::Ssh { host, port, user } = target else { return None };
+    Some(Server { name, login: Login::new(host, port, user, secrets.into(), &options), route })
+}
+
+/// 터미널 없이 SSH에 로그인할 정보를 준비합니다. 사용자 이름이 없으면 먼저 묻고, 다른 값은 연결하면서 필요할 때
+/// 묻습니다.
+pub fn with_ssh_login(place: Place, window: &mut Window, cx: &mut App, then: impl FnOnce(Server, &mut App) + 'static) {
+    let (name, target, options, route) = match find(place, cx) {
         Ok(found) => found,
         Err(e) => return no_route(e, window, cx),
     };
     let label = route.label();
     let finish = move |target: Target, cx: &mut App| {
-        let secrets = remembered(entry(&target, &route).as_ref(), &options.ssh_key_file, cx);
-        let Target::Ssh { host, port, user } = target else { return };
-        then(Server { name, login: Login::new(host, port, user, secrets.into(), &options), route }, cx);
+        if let Some(server) = server((name, target, options, route), cx) {
+            then(server, cx);
+        }
     };
     if target.needs_login() {
         dialogs::login(target, &label, window, cx, move |entered, cx| finish(entered.target, cx));
     } else {
         cx.defer(move |cx| finish(target, cx));
     }
+}
+
+/// 묻지 않고 저장한 세션의 로그인 정보를 준비합니다.
+pub fn known_ssh_login(profile: u64, cx: &App) -> Result<Server, String> {
+    let found = find(Place::Profile(profile), cx)?;
+    if found.1.needs_login() {
+        return Err(format!("세션 '{}'에 사용자 이름이 없습니다.", found.0));
+    }
+    server(found, cx).ok_or_else(|| "SSH 세션이 아닙니다.".into())
 }
 
 /// 거칠 곳을 정하지 못해 접속하지 않은 이유를 알립니다.

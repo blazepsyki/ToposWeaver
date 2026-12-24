@@ -701,3 +701,108 @@ async fn telnet_goes_through_a_gateway_and_closes_it() {
     let failed = tokio::time::timeout(LIMIT, connect(port).next()).await.unwrap();
     assert!(matches!(&failed, Some(ConnectionEvent::Error(e)) if e.contains("경유 서버가 127.0.0.1")), "{failed:?}");
 }
+
+// ── 터널 ────────────────────────────────────────────────────────────────
+
+/// 연결을 이어 주다가 `cut`을 부르면 모두 끊는 중계입니다.
+struct Relay {
+    port: u16,
+    links: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+}
+
+impl Relay {
+    async fn new(to: Arc<Mutex<u16>>) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let links = Arc::<Mutex<Vec<_>>>::default();
+        let held = links.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let to = *to.lock().unwrap();
+                let link = tokio::spawn(async move {
+                    if let Ok(mut server) = TcpStream::connect(("127.0.0.1", to)).await {
+                        let _ = tokio::io::copy_bidirectional(&mut tcp, &mut server).await;
+                    }
+                });
+                held.lock().unwrap().push(link.abort_handle());
+            }
+        });
+        Self { port, links }
+    }
+
+    fn cut(&self) {
+        self.links.lock().unwrap().drain(..).for_each(|link| link.abort());
+    }
+}
+
+/// 끊기면 스스로 다시 켜지고, 비밀번호가 바뀌었으면 몇 번 만에 그만둡니다.
+#[tokio::test]
+async fn tunnel_reopens_and_gives_up_when_the_login_is_refused() {
+    use crate::tunnel::{Access, Status, keep};
+    use topos_core::tunnel::{Tunnel, TunnelKind};
+    let good = Server { any: vec![Password], ..Default::default() }.start().await;
+    let refusing = Server { any: vec![Key], ..Default::default() };
+    let refused = refusing.seen.clone();
+    let refusing = refusing.start().await;
+    let to = Arc::new(Mutex::new(good));
+    let relay = Relay::new(to.clone()).await;
+    let echo = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let tunnel = Tunnel {
+        id: 1,
+        name: "시험".into(),
+        session: 1,
+        kind: TunnelKind::Local,
+        listen_host: "127.0.0.1".into(),
+        listen_port: TcpListener::bind(("127.0.0.1", 0)).await.unwrap().local_addr().unwrap().port(),
+        target_host: "127.0.0.1".into(),
+        target_port: echo.local_addr().unwrap().port(),
+        auto_start: false,
+    };
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = echo.accept().await {
+            tcp.write_all(b"hello").await.unwrap();
+        }
+    });
+
+    let file = std::env::temp_dir().join(format!("topos-tunnel-trust-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let access = |prompts, trust| Access { login: login(relay.port), route: Route::default(), trust, prompts };
+    // 지켜보는 사람이 없으면 처음 보는 서버에 접속하지 않습니다.
+    let trust = Trust::with_file(file.clone(), None);
+    let ended = keep(access(Prompts::default(), trust.clone()), tunnel.clone(), true, Default::default(), |_| {});
+    let ended = tokio::time::timeout(LIMIT, ended).await.unwrap();
+    assert!(ended.contains("지문을 확인해야"), "{ended}");
+
+    // 비밀번호는 처음에 한 번만 묻습니다.
+    let (ask, mut questions) = mpsc::unbounded_channel::<Question>();
+    tokio::spawn(async move {
+        while let Some(q) = questions.recv().await {
+            let _ = q.answer.send(true);
+        }
+    });
+    let (prompts, asked) = answering(&[PASSWORD]);
+    let (tx, mut states) = mpsc::unbounded_channel();
+    let access = access(prompts, Trust::with_file(file.clone(), Some(ask)));
+    let port = tunnel.listen_port;
+    let running = tokio::spawn(keep(access, tunnel, false, Default::default(), move |s| _ = tx.send(s)));
+    let mut next = async || tokio::time::timeout(LIMIT, states.recv()).await.expect("상태가 오지 않습니다.").unwrap();
+    for _ in 0..2 {
+        assert_eq!(next().await, Status::Open);
+        let mut hello = [0; 5];
+        TcpStream::connect(("127.0.0.1", port)).await.unwrap().read_exact(&mut hello).await.unwrap();
+        assert_eq!(&hello, b"hello");
+        relay.cut();
+        assert!(matches!(next().await, Status::Waiting(..)));
+    }
+    assert_eq!(next().await, Status::Open);
+    // 서버가 다른 키를 보여 주므로 로그인하지 않고 그만둡니다.
+    *to.lock().unwrap() = refusing;
+    relay.cut();
+    let ended = tokio::time::timeout(Duration::from_secs(60), running).await.unwrap().unwrap();
+    assert!(ended.contains("지문을 확인해야"), "{ended}");
+    // 서버가 마지막 연결을 정리할 시간을 줍니다. 더 시도하지 않았는지도 함께 봅니다.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(refused.lock().unwrap().iter().filter(|s| *s == "끝").count(), 3);
+    assert_eq!(asked.await.unwrap(), ["비밀번호 | "]);
+    let _ = std::fs::remove_file(file);
+}

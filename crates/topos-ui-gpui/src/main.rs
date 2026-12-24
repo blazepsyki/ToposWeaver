@@ -83,6 +83,7 @@ fn main() -> anyhow::Result<()> {
         let window = cx.open_window(options, |window, cx| {
             window.set_window_title("ToposWeaver");
             let view = cx.new(|cx| Workspace::new(window, cx));
+            cx.defer(tunnels::start_saved);
             cx.new(|cx| Root::new(view, window, cx))
         });
         cx.spawn(async move |_| {

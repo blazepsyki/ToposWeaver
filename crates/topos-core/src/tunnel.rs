@@ -46,6 +46,9 @@ pub struct Tunnel {
     pub target_host: String,
     #[serde(default)]
     pub target_port: u16,
+    /// 앱을 시작할 때 켭니다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_start: bool,
 }
 
 impl Tunnel {
@@ -159,6 +162,7 @@ mod tests {
             listen_port: 15432,
             target_host: "db.internal".into(),
             target_port: 5432,
+            auto_start: false,
         }
     }
 
@@ -169,10 +173,10 @@ mod tests {
         let mut store = TunnelStore::load(path.clone());
         store.save(tunnel()).unwrap();
         store.save(Tunnel { kind: TunnelKind::Dynamic, target_port: 0, ..tunnel() }).unwrap();
-        store.save(Tunnel { id: 1, listen_port: 1, ..tunnel() }).unwrap();
+        store.save(Tunnel { id: 1, listen_port: 1, auto_start: true, ..tunnel() }).unwrap();
         store.remove(2).unwrap();
         let store = TunnelStore::load(path.clone());
-        assert_eq!(store.list(), [Tunnel { id: 1, listen_port: 1, ..tunnel() }]);
+        assert_eq!(store.list(), [Tunnel { id: 1, listen_port: 1, auto_start: true, ..tunnel() }]);
 
         std::fs::write(&path, "broken").unwrap();
         let mut store = TunnelStore::load(path.clone());

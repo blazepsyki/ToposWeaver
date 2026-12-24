@@ -76,6 +76,12 @@ impl Trust {
         Self { via: via.to_owned(), ..self.clone() }
     }
 
+    /// 묻지 않고, 물어야 하는 서버를 거절합니다. 사용자가 지켜보지 않을 때 씁니다.
+    pub fn quiet(&self) -> Self {
+        let (nobody, _) = mpsc::unbounded_channel();
+        Self { ask: Some(nobody), ..self.clone() }
+    }
+
     fn key(&self, kind: Kind, host: &str, port: u16) -> String {
         let via = if self.via.is_empty() { String::new() } else { format!(" via {}", self.via) };
         format!("{}://{}:{port}{via}", kind.scheme(), host.to_lowercase())
@@ -120,7 +126,10 @@ impl Trust {
         let (answer, answered) = oneshot::channel();
         let (host, via, shown) = (host.to_owned(), self.via.clone(), fingerprint.clone());
         let question = Question { kind, host, port, via, fingerprint: shown, previous, answer };
-        if ask.send(question).is_err() || !answered.await.unwrap_or(false) {
+        if ask.send(question).is_err() {
+            return Err("서버의 지문을 확인해야 합니다. 세션을 직접 열어 확인하십시오.".into());
+        }
+        if !answered.await.unwrap_or(false) {
             return Err("서버를 신뢰하지 않아 연결하지 않았습니다.".into());
         }
         let mut saved = self.load()?;
@@ -182,6 +191,9 @@ mod tests {
         assert!(trust.check(Kind::Rdp, "host", 22, "two".into(), Recorded::None).await.is_ok());
         let different = Recorded::Different("known_hosts".into());
         assert!(trust.check(Kind::Ssh, "other", 22, "x".into(), different).await.is_err());
+        // 지켜보는 사람이 없으면 처음 보는 서버도 거절합니다.
+        assert!(check(&trust.quiet(), "one").await.is_ok());
+        assert!(trust.quiet().check(Kind::Ssh, "new", 22, "x".into(), Recorded::None).await.is_err());
         // 읽을 수 없는 파일은 처음 보는 서버로 넘기지 않습니다.
         std::fs::write(&path, "broken").unwrap();
         assert!(check(&trust, "one").await.is_err());

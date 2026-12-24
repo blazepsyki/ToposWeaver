@@ -6,14 +6,17 @@ use std::io::{Error, ErrorKind};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use topos_core::tunnel::{Tunnel, TunnelKind};
 
-use crate::ssh::Client;
+use crate::route::Route;
+use crate::ssh::{Client, CloseOnDrop, Failure, Login};
+use crate::ssh_auth::Prompts;
+use crate::trust::Trust;
 
 /// 이 컴퓨터에서 받은 연결의 수입니다. 서버가 연 포트는 세지 않습니다.
 #[derive(Default)]
@@ -36,6 +39,89 @@ impl Drop for Open {
     fn drop(&mut self) {
         self.0.open.fetch_sub(1, Relaxed);
     }
+}
+
+/// 터널이 켜져 있는 동안의 상태입니다.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    Open,
+    /// 이 이유로 끊겼거나 접속하지 못했고, 적힌 초가 지나면 다시 연결합니다.
+    Waiting(String, u64),
+}
+
+/// 터널을 켜고, 끊기면 다시 연결합니다. 끝낼 때만 이유를 반환하며, 버리면 연결도 끊습니다.
+///
+/// 처음 켤 때 실패하면 바로 끝냅니다. `unattended`이면 사용자가 지켜보지 않으므로 묻지 않고, 네트워크가 아직
+/// 연결되지 않았을 수 있으므로 접속이 될 때까지 기다립니다. 다시 연결할 때도 묻지 않습니다.
+pub async fn keep(
+    access: Access,
+    tunnel: Tunnel,
+    unattended: bool,
+    traffic: Arc<Traffic>,
+    report: impl Fn(Status),
+) -> String {
+    /// 다시 연결하기까지 기다리는 초입니다. 마지막 값을 되풀이합니다.
+    const WAITS: [u64; 6] = [1, 2, 5, 10, 30, 60];
+    const UNIT: Duration = if cfg!(test) { Duration::from_millis(20) } else { Duration::from_secs(1) };
+    /// 이만큼 이어진 연결이 끊기면 기다리는 시간을 처음부터 다시 셉니다.
+    const STEADY: Duration = Duration::from_secs(30);
+    /// 다시 로그인하지 못하면 이만큼만 시도합니다. 계정이 잠기는 것을 막습니다.
+    const REFUSALS: usize = 3;
+    let Access { mut login, route, trust, prompts } = access;
+    if login.keepalive == 0 {
+        // 확인하지 않으면 네트워크가 끊긴 것을 알 수 없습니다.
+        login.keepalive = 30;
+    }
+    let (mut opened, mut refusals, mut tries) = (false, 0, 0);
+    loop {
+        let quiet = unattended || opened;
+        let (trust, prompts) =
+            if quiet { (trust.quiet(), prompts.quiet()) } else { (trust.clone(), prompts.clone()) };
+        let reason = match Client::try_connect(login.clone(), route.clone(), trust, prompts).await {
+            Ok(client) => {
+                let mut since = None;
+                let client = CloseOnDrop(client);
+                let ready = || {
+                    since = Some(Instant::now());
+                    report(Status::Open);
+                };
+                let reason = run(client.0.clone(), tunnel.clone(), traffic.clone(), ready).await;
+                match since {
+                    Some(since) => {
+                        (opened, refusals) = (true, 0);
+                        if since.elapsed() > STEADY {
+                            tries = 0;
+                        }
+                    }
+                    // 포트를 열지 못했습니다. 끊긴 직후에는 서버가 전의 포트를 아직 붙잡고 있을 수 있습니다.
+                    None if !opened => return reason,
+                    None => {}
+                }
+                reason
+            }
+            Err(Failure { text, refused }) => {
+                refusals += usize::from(refused);
+                if !quiet || refused && (!opened || refusals >= REFUSALS) {
+                    return text;
+                }
+                text
+            }
+        };
+        let wait = WAITS[tries.min(WAITS.len() - 1)];
+        tries += 1;
+        log::info!("[TUNNEL] {}: {reason} {wait}초 뒤 다시 연결합니다.", tunnel.name);
+        report(Status::Waiting(reason, wait));
+        tokio::time::sleep(UNIT * wait as u32).await;
+    }
+}
+
+/// 터널이 거치는 서버에 접속할 때 쓰는 값입니다.
+#[derive(Clone)]
+pub struct Access {
+    pub login: Login,
+    pub route: Route,
+    pub trust: Trust,
+    pub prompts: Prompts,
 }
 
 /// SSH 연결이 끊길 때까지 터널을 유지하고 끝난 이유를 반환합니다. 버리면 열린 연결도 모두 끊습니다.

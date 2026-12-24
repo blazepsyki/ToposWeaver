@@ -58,11 +58,11 @@ pub(crate) async fn within<T>(limit: Duration, work: impl Future<Output = Result
 }
 
 /// [`within`]과 같지만 `paused`가 참인 동안은 시간을 세지 않고, 거짓이 되면 처음부터 다시 셉니다.
-pub(crate) async fn within_unless<T>(
+pub(crate) async fn within_unless<T, E: From<String>>(
     limit: Duration,
     mut paused: watch::Receiver<bool>,
-    work: impl Future<Output = Result<T, String>>,
-) -> Result<T, String> {
+    work: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
     tokio::pin!(work);
     loop {
         let waiting = *paused.borrow_and_update();
@@ -71,7 +71,7 @@ pub(crate) async fn within_unless<T>(
             result = &mut work => return result,
             Ok(()) = paused.changed() => {}
             _ = tokio::time::sleep(limit), if !waiting => {
-                return Err(format!("{}초 안에 서버가 응답하지 않아 접속을 그만두었습니다.", limit.as_secs()));
+                return Err(format!("{}초 안에 서버가 응답하지 않아 접속을 그만두었습니다.", limit.as_secs()).into());
             }
         }
     }
@@ -100,7 +100,7 @@ mod tests {
     async fn the_limit_does_not_run_while_asking() {
         const LIMIT: Duration = Duration::from_millis(150);
         let start = Instant::now();
-        assert!(within(LIMIT, std::future::pending::<Result<(), _>>()).await.is_err());
+        assert!(within(LIMIT, std::future::pending::<Result<(), String>>()).await.is_err());
         assert!(start.elapsed() < LIMIT * 6);
 
         let (asking, paused) = watch::channel(false);
@@ -108,14 +108,14 @@ mod tests {
             asking.send_replace(true);
             tokio::time::sleep(LIMIT * 3).await;
             asking.send_replace(false);
-            Ok(1)
+            Ok::<_, String>(1)
         };
         assert_eq!(within_unless(LIMIT, paused, answered).await, Ok(1));
 
         let (asking, paused) = watch::channel(true);
         let silent = async {
             asking.send_replace(false);
-            std::future::pending::<Result<(), _>>().await
+            std::future::pending::<Result<(), String>>().await
         };
         assert!(within_unless(LIMIT, paused, silent).await.is_err());
     }

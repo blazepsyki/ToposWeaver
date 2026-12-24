@@ -21,7 +21,7 @@ use topos_core::vault::Entry;
 
 use crate::Hooks;
 use crate::route::{Route, Stream};
-use crate::ssh_auth::{Agent, Prompts, Session};
+use crate::ssh_auth::{Agent, HUNG_UP, Prompts, Session};
 use crate::task::{CONNECT_LIMIT, within, within_unless};
 use crate::trust::{Kind, Recorded, Trust};
 
@@ -61,13 +61,35 @@ impl Login {
     }
 }
 
-/// 화면에 그대로 보여 줄 수 있는 오류입니다.
+/// 접속하지 못한 이유입니다. 글은 화면에 그대로 보여 줄 수 있습니다.
 #[derive(Debug)]
-pub struct Error(String);
+pub struct Failure {
+    pub text: String,
+    /// 서버를 믿지 않거나 로그인하지 못했습니다. 그대로 다시 시도해도 결과가 같을 수 있습니다.
+    pub refused: bool,
+}
 
-impl From<russh::Error> for Error {
+impl Failure {
+    pub(crate) fn refused(text: String) -> Self {
+        Self { text, refused: true }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(text: String) -> Self {
+        Self { text, refused: false }
+    }
+}
+
+impl From<russh::Error> for Failure {
     fn from(e: russh::Error) -> Self {
-        Self(e.to_string())
+        e.to_string().into()
+    }
+}
+
+impl From<Failure> for String {
+    fn from(e: Failure) -> Self {
+        e.text
     }
 }
 
@@ -88,9 +110,9 @@ struct Handler {
 }
 
 impl client::Handler for Handler {
-    type Error = Error;
+    type Error = Failure;
 
-    async fn check_server_key(&mut self, server: &PublicKeyOrCertificate) -> Result<bool, Error> {
+    async fn check_server_key(&mut self, server: &PublicKeyOrCertificate) -> Result<bool, Failure> {
         let key = match server {
             PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
             PublicKeyOrCertificate::Certificate(cert) => cert.public_key().clone().into(),
@@ -110,7 +132,7 @@ impl client::Handler for Handler {
             _ = self.given_up.cancelled() => Err("접속을 그만두었습니다.".into()),
         };
         self.asking.send_replace(false);
-        checked.map_err(Error)?;
+        checked.map_err(Failure::refused)?;
         Ok(true)
     }
 
@@ -123,7 +145,7 @@ impl client::Handler for Handler {
         _: u32,
         reply: client::ChannelOpenHandle,
         _: &mut client::Session,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Failure> {
         let target = self.forwards.lock().unwrap().get(&port).cloned();
         tokio::spawn(async move {
             let Some((host, port)) = target else {
@@ -148,7 +170,7 @@ impl client::Handler for Handler {
         channel: Channel<client::Msg>,
         reply: client::ChannelOpenHandle,
         _: &mut client::Session,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Failure> {
         let agent = self.agent.clone();
         tokio::spawn(async move {
             // 전달을 켜지 않았는데 서버가 요청하면 거절합니다.
@@ -203,6 +225,16 @@ impl Client {
     /// 접속해 로그인합니다. 서버가 응답하지 않으면 그만두며, 사용자나 agent의 답을 기다리는 동안은 시간을 세지
     /// 않습니다.
     pub async fn connect(login: Login, route: Route, trust: Trust, prompts: Prompts) -> Result<Self, String> {
+        Ok(Self::try_connect(login, route, trust, prompts).await?)
+    }
+
+    /// [`Self::connect`]와 같지만 실패한 이유를 구분합니다.
+    pub(crate) async fn try_connect(
+        login: Login,
+        route: Route,
+        trust: Trust,
+        prompts: Prompts,
+    ) -> Result<Self, Failure> {
         let (asking, paused) = watch::channel(false);
         let work = async {
             let stream = route.open(&login.host, login.port, &trust, &prompts, &asking).await?;
@@ -219,7 +251,7 @@ impl Client {
         trust: &Trust,
         prompts: &Prompts,
         asking: &watch::Sender<bool>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, Failure> {
         let config = client::Config {
             keepalive_interval: (login.keepalive > 0).then(|| Duration::from_secs(login.keepalive)),
             ..Default::default()
@@ -238,9 +270,10 @@ impl Client {
         // 이 함수가 끝나기 전에 그만두면 취소합니다.
         let guard = given_up.clone().drop_guard();
         let wire = Wire { tcp: stream, given_up: Box::pin(given_up.cancelled_owned()) };
-        let mut handle = client::connect_stream(Arc::new(config), wire, handler).await.map_err(|Error(e)| e)?;
+        let mut handle = client::connect_stream(Arc::new(config), wire, handler).await?;
         let session = Session { handle: &mut handle, login, via, prompts, asking };
-        session.log_in().await?;
+        let hung_up = |e: String| if e == HUNG_UP { e.into() } else { Failure::refused(e) };
+        session.log_in().await.map_err(hung_up)?;
         guard.disarm();
         Ok(Self { handle: Arc::new(handle), forwards })
     }

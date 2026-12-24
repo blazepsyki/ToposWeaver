@@ -15,7 +15,7 @@ use topos_core::connection::{Known, Secrets};
 use topos_core::profile::ProxyKind;
 use topos_core::vault::Entry;
 
-use crate::ssh::{Client, CloseOnDrop, Login};
+use crate::ssh::{Client, CloseOnDrop, Failure, Login};
 use crate::ssh_auth::{Field, Prompts, Request};
 use crate::trust::Trust;
 
@@ -80,12 +80,12 @@ fn label(hops: &[Hop]) -> String {
 enum Failed {
     /// 이 순서의 프록시가 비밀번호를 거절했습니다.
     Password(usize, String),
-    Other(String),
+    Other(Failure),
 }
 
-impl From<String> for Failed {
-    fn from(e: String) -> Self {
-        Self::Other(e)
+impl<E: Into<Failure>> From<E> for Failed {
+    fn from(e: E) -> Self {
+        Self::Other(e.into())
     }
 }
 
@@ -128,7 +128,7 @@ impl Route {
         trust: &Trust,
         prompts: &Prompts,
         asking: &watch::Sender<bool>,
-    ) -> Result<Stream, String> {
+    ) -> Result<Stream, Failure> {
         let mut wrong = None;
         loop {
             match self.attempt(host, port, trust, prompts, asking, wrong.take()).await {
@@ -153,7 +153,9 @@ impl Route {
         for (at, hop) in self.0.iter().enumerate() {
             let (hop_host, hop_port) = hop.address();
             let via = label(&self.0[..at]);
-            let named = |e: String| format!("경유 서버 {hop_host}:{hop_port}: {e}");
+            let named = |Failure { text, refused }| {
+                Failure { text: format!("경유 서버 {hop_host}:{hop_port}: {text}"), refused }
+            };
             let stream = reached.go(hop_host, hop_port, prompts, &via).await.map_err(|e| match e {
                 Failed::Other(e) => Failed::Other(named(e)),
                 password => password,
@@ -164,7 +166,8 @@ impl Route {
                 }
                 Hop::Proxy(proxy) => {
                     let error = wrong.as_ref().filter(|(wrong, _)| *wrong == at).map(|(_, e)| e.clone());
-                    let (password, keep) = proxy.password(&via, error, prompts, asking).await?;
+                    let answered = proxy.password(&via, error, prompts, asking).await;
+                    let (password, keep) = answered.map_err(Failure::refused)?;
                     Reached::Proxy { stream, proxy, password, keep, at }
                 }
             };
@@ -201,15 +204,16 @@ impl Reached<'_> {
                         proxy.secrets.set(Secrets::password(password));
                         Ok(stream)
                     }
-                    Err(Refused::Login) if proxy.user.is_empty() => Err(Failed::Other(
+                    Err(Refused::Login) if proxy.user.is_empty() => Err(Failure::refused(
                         "프록시가 로그인을 요구합니다. 세션 편집에서 프록시의 사용자 이름을 입력하십시오.".into(),
-                    )),
+                    )
+                    .into()),
                     Err(Refused::Login) => {
                         proxy.secrets.set(Secrets::default());
                         Err(Failed::Password(at, "프록시의 사용자 이름이나 비밀번호가 맞지 않습니다.".into()))
                     }
                     Err(Refused::Other(e)) => {
-                        Err(Failed::Other(format!("프록시가 {host}:{port}에 접속하지 못했습니다: {e}")))
+                        Err(format!("프록시가 {host}:{port}에 접속하지 못했습니다: {e}").into())
                     }
                 }
             }

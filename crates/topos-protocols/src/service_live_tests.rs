@@ -190,6 +190,7 @@ async fn start(client: &Client, kind: TunnelKind, listen_port: u16, target_port:
         listen_port,
         target_host: "127.0.0.1".into(),
         target_port,
+        auto_start: false,
     };
     let (ready, is_ready) = tokio::sync::oneshot::channel();
     let traffic = Arc::new(Traffic::default());
@@ -219,7 +220,7 @@ async fn tunnels_in_three_directions() {
     assert_eq!(banner(&mut tcp).await, "SSH-2.0-");
     assert_eq!((local.1.open.load(Relaxed), local.1.total.load(Relaxed)), (1, 1));
     // 같은 포트를 또 열면 이유를 알려야 합니다.
-    let tunnel = Tunnel { id: 2, name: String::new(), session: 1, kind: TunnelKind::Dynamic, listen_host: "127.0.0.1".into(), listen_port: free, target_host: String::new(), target_port: 0 };
+    let tunnel = Tunnel { id: 2, name: String::new(), session: 1, kind: TunnelKind::Dynamic, listen_host: "127.0.0.1".into(), listen_port: free, target_host: String::new(), target_port: 0, auto_start: false };
     let reason = run(client.clone(), tunnel, Default::default(), || panic!("열리면 안 됨")).await;
     assert!(reason.contains("다른 프로그램"), "{reason}");
     // 멈추면 이미 맺은 연결도 끊어져야 합니다.
