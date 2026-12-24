@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! 저장한 세션입니다. 비밀번호는 저장하지 않습니다.
+//! 저장한 세션입니다. 비밀번호는 이 파일에 넣지 않고 [`crate::vault`]에 보관합니다.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +10,7 @@ use crate::connection::{ConnectRequest, Secrets};
 use crate::files;
 use crate::local_shell::LocalShellOption;
 use crate::settings::SettingsData;
+use crate::vault::Entry;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Protocol {
@@ -151,6 +152,16 @@ impl Target {
         }
     }
 
+    /// 비밀번호를 보관할 이름입니다. 비밀번호를 쓰지 않는 연결에는 없습니다.
+    pub fn password_entry(&self) -> Option<Entry> {
+        match self {
+            Self::Ssh { host, port, user } => Some(Entry::password("ssh", user, host, *port)),
+            Self::Rdp { host, port, user, .. } => Some(Entry::password("rdp", user, host, *port)),
+            Self::Vnc { host, port } => Some(Entry::password("vnc", "", host, *port)),
+            _ => None,
+        }
+    }
+
     /// `viewport`는 RDP 화면 크기를 정하지 않았을 때 쓸 패널 크기입니다.
     pub fn request(&self, secrets: Secrets, viewport: (u16, u16)) -> ConnectRequest {
         let password = secrets.password.clone();
@@ -242,6 +253,16 @@ struct File {
     sessions: Vec<Profile>,
 }
 
+impl File {
+    fn read(path: &Path) -> Result<Self, String> {
+        let file = files::load_json::<Self>(path)?;
+        if file.version > VERSION {
+            return Err(format!("{}: 더 새로운 버전에서 저장한 파일입니다.", path.display()));
+        }
+        Ok(file)
+    }
+}
+
 impl Default for File {
     fn default() -> Self {
         Self { version: VERSION, sessions: Vec::new() }
@@ -262,13 +283,7 @@ impl ProfileStore {
     }
 
     pub fn load(path: PathBuf) -> Self {
-        let file = files::load_json::<File>(&path).and_then(|file| {
-            if file.version > VERSION {
-                return Err(format!("{}: 더 새로운 버전에서 저장한 파일입니다.", path.display()));
-            }
-            Ok(file)
-        });
-        let (list, error) = match file {
+        let (list, error) = match File::read(&path) {
             Ok(file) => (file.sessions, None),
             Err(e) => {
                 log::error!("[SESSIONS] {e}");
@@ -316,6 +331,17 @@ impl ProfileStore {
         }
         self.commit(list)?;
         Ok(profile.id)
+    }
+
+    /// 모든 세션을 다른 컴퓨터로 옮길 파일에 씁니다. 비밀번호와 최근 접속 시각은 넣지 않습니다.
+    pub fn export(&self, path: &Path) -> Result<(), String> {
+        let sessions = self.list.iter().cloned().map(|p| Profile { last_used: None, ..p }).collect();
+        files::save_json(path, &File { version: VERSION, sessions })
+    }
+
+    /// [`ProfileStore::export`]로 만든 파일을 읽습니다.
+    pub fn read_exported(path: &Path) -> Result<Vec<Profile>, String> {
+        Ok(File::read(path)?.sessions)
     }
 
     /// 여러 세션을 한 번에 추가합니다. 폴더, 이름, 주소가 모두 같은 세션은 건너뜁니다.
@@ -468,6 +494,15 @@ mod tests {
         let list = vec![profile("a", ssh("a", 22, "")), profile("b", ssh("b", 22, "")), profile("a", ssh("a", 22, ""))];
         assert_eq!(store.import(list.clone()), Ok(2));
         assert_eq!(store.import(list), Ok(0));
+
+        // 내보낸 파일을 다른 목록에 넣으면 그대로 옮겨집니다.
+        store.update(1, |p| (p.last_used, p.folder) = (Some(1), "운영".into())).unwrap();
+        let moved = path.with_file_name("moved.json");
+        store.export(&moved).unwrap();
+        let mut other = ProfileStore::load(path.with_file_name("other.json"));
+        assert_eq!(other.import(ProfileStore::read_exported(&moved).unwrap()), Ok(2));
+        assert_eq!((other.list()[0].last_used, other.folders()), (None, vec!["운영".to_owned()]));
+        assert_eq!(other.list()[1].target, ssh("b", 22, ""));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

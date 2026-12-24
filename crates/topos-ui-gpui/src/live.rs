@@ -52,8 +52,10 @@ pub struct Live {
     pub ssh: Option<Client>,
     shared: Option<mpsc::UnboundedReceiver<Client>>,
     options: SettingsData,
-    /// 다시 연결하거나 같은 서버에 또 연결할 때만 쓰며 저장하지 않습니다.
+    /// 다시 연결하거나 같은 서버에 또 연결할 때 씁니다.
     secrets: Secrets,
+    /// 연결에 성공하면 비밀번호를 보관하거나(참) 지웁니다(거짓).
+    keep: Option<bool>,
     /// 이 값으로 연결된 적이 있습니다.
     verified: bool,
     viewport: (u16, u16),
@@ -70,6 +72,7 @@ pub struct Open {
     pub profile: Option<u64>,
     pub options: SettingsData,
     pub secrets: Secrets,
+    pub keep: Option<bool>,
 }
 
 /// 연결을 시작하고 열린 세션 목록에 넣습니다. RDP 클립보드 때문에 화면 스레드에서 불러야 합니다.
@@ -99,6 +102,7 @@ pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> 
             shared: None,
             options: open.options,
             secrets: open.secrets,
+            keep: open.keep,
             verified: false,
             viewport,
             pressed: Vec::new(),
@@ -136,7 +140,7 @@ pub fn close(id: u64, cx: &mut App) {
 }
 
 /// 이미 연결한 세션과 터널이 쓴 로그인 값입니다. 비밀번호는 주소와 사용자가 같을 때, 개인키 암호는 키 파일이 같을
-/// 때 다시 씁니다. 메모리에만 있으며 세션을 닫으면 사라집니다.
+/// 때 다시 씁니다. 메모리에만 있으며 세션을 닫으면 사라집니다. 보관한 값은 로그인할 때 따로 찾습니다.
 fn known_secrets(target: &Target, key_file: &str, cx: &App) -> Secrets {
     let store = store(cx);
     let lives = store.lives.iter().map(|(_, live)| live.read(cx)).filter(|l| l.verified && l.protocol() == Protocol::Ssh);
@@ -166,16 +170,16 @@ pub fn with_ssh_login(
         (None, Some(profile)) => (Some(profile.name.clone()), profile.options.clone()),
         (None, None) => (None, store(cx).settings.clone()),
     };
-    let finish = move |target: Target, _: String, cx: &mut App| {
+    let finish = move |target: Target, cx: &mut App| {
         let secrets = known_secrets(&target, &options.ssh_key_file, cx);
         let name = name.unwrap_or_else(|| target.address());
         let Target::Ssh { host, port, user } = target else { return };
         then(name, Login::new(host, port, user, secrets, &options), cx);
     };
     if target.needs_login() {
-        dialogs::login(target, window, cx, finish);
+        dialogs::login(target, window, cx, move |entered, cx| finish(entered.target, cx));
     } else {
-        cx.defer(move |cx| finish(target, String::new(), cx));
+        cx.defer(move |cx| finish(target, cx));
     }
 }
 
@@ -248,14 +252,14 @@ impl Live {
                 let batch = this.update(cx, |live, cx| {
                     let start = Instant::now();
                     match event {
-                        Some(event) => live.receive(event),
-                        None if live.is_open() => live.receive(ConnectionEvent::Disconnected),
+                        Some(event) => live.receive(event, cx),
+                        None if live.is_open() => live.receive(ConnectionEvent::Disconnected, cx),
                         None => {}
                     }
                     let mut more = true;
                     while more && start.elapsed() < BATCH {
                         match rx.try_recv() {
-                            Ok(event) => live.receive(event),
+                            Ok(event) => live.receive(event, cx),
                             Err(_) => more = false,
                         }
                     }
@@ -273,7 +277,20 @@ impl Live {
         cx.notify();
     }
 
-    fn receive(&mut self, event: ConnectionEvent) {
+    /// 비밀번호를 연결 전에 받는 세션이 연결하지 못했으면 로그인 정보를 다시 받을 수 있습니다.
+    pub fn can_log_in_again(&self) -> bool {
+        matches!(self.link, Link::Ended(Some(_))) && matches!(self.target, Target::Rdp { .. } | Target::Vnc { .. })
+    }
+
+    /// 새로 입력한 로그인 정보로 다시 연결합니다.
+    pub fn log_in_again(&mut self, entered: dialogs::Entered, cx: &mut Context<Self>) {
+        self.target = entered.target;
+        self.secrets = Secrets::password(entered.password);
+        self.keep = entered.keep;
+        self.connect(cx);
+    }
+
+    fn receive(&mut self, event: ConnectionEvent, cx: &App) {
         match &event {
             ConnectionEvent::Connected(_) => {
                 self.link = Link::Connected;
@@ -282,6 +299,9 @@ impl Live {
                 self.ssh = self.shared.as_mut().and_then(|s| s.try_recv().ok());
                 if let Some(ssh) = &self.ssh {
                     self.secrets = ssh.secrets().clone();
+                }
+                if let (Some(keep), Some(entry)) = (self.keep.take(), self.target.password_entry()) {
+                    store(cx).vault.keep(&entry, &self.secrets.password, keep);
                 }
             }
             ConnectionEvent::Reconnecting(text) => {

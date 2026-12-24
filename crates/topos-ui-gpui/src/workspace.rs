@@ -15,7 +15,7 @@ use gpui_component::{
 use gpui_kit_assets::IconName;
 use topos_core::connection::Secrets;
 use topos_core::files::data_dir;
-use topos_core::profile::{Profile, Target};
+use topos_core::profile::{Profile, Protocol, Target};
 use topos_core::settings::SettingsData;
 
 use crate::files::Files;
@@ -73,7 +73,7 @@ pub struct Workspace {
     files: Entity<Files>,
     tunnels: Entity<TunnelsPanel>,
     status: Entity<Status>,
-    _questions: [Task<()>; 2],
+    _questions: [Task<()>; 3],
     focus: FocusHandle,
     overview: bool,
     _tick: Task<()>,
@@ -91,7 +91,7 @@ pub fn with_workspace(cx: &mut App, f: impl FnOnce(&mut Workspace, &mut Window, 
 pub fn open_profile(id: u64, window: &mut Window, cx: &mut App) {
     let Some(p) = store(cx).profiles.get(id).cloned() else { return };
     let Profile { name, target, options, .. } = p;
-    start(Open { name, target, profile: Some(id), options, secrets: Secrets::default() }, window, cx);
+    start(Open { name, target, profile: Some(id), options, secrets: Secrets::default(), keep: None }, window, cx);
 }
 
 /// 저장하지 않은 주소를 엽니다.
@@ -101,13 +101,20 @@ pub fn open_target(target: Target, window: &mut Window, cx: &mut App) {
 
 pub fn open_named(name: String, target: Target, window: &mut Window, cx: &mut App) {
     let options: SettingsData = store(cx).settings.clone();
-    start(Open { name, target, profile: None, options, secrets: Secrets::default() }, window, cx);
+    start(Open { name, target, profile: None, options, secrets: Secrets::default(), keep: None }, window, cx);
 }
 
-fn start(open: Open, window: &mut Window, cx: &mut App) {
+fn start(mut open: Open, window: &mut Window, cx: &mut App) {
+    // 보관한 비밀번호가 있으면 묻지 않습니다. SSH는 로그인하면서 필요할 때 찾습니다.
+    let entry = open.target.password_entry().filter(|_| open.target.protocol() != Protocol::Ssh);
+    if let Some(password) = entry.and_then(|entry| store(cx).vault.get(&entry)) {
+        open.secrets = Secrets::password(password);
+        return cx.defer(move |cx| launch(open, cx));
+    }
     if open.target.needs_login() {
-        dialogs::login(open.target.clone(), window, cx, move |target, password, cx| {
-            launch(Open { target, secrets: Secrets::password(password), ..open }, cx);
+        dialogs::login(open.target.clone(), window, cx, move |entered, cx| {
+            let secrets = Secrets::password(entered.password);
+            launch(Open { target: entered.target, secrets, keep: entered.keep, ..open }, cx);
         });
     } else {
         cx.defer(move |cx| launch(open, cx));
@@ -307,6 +314,13 @@ impl Workspace {
                 let _ = cx.update(|window, cx| dialogs::prompt(prompt, window, cx));
             }
         });
+        let mut failures = cx.global_mut::<Store>().vault_failures.take();
+        let failures = cx.spawn_in(window, async move |_, cx| {
+            while let Some(text) = async { failures.as_mut()?.recv().await }.await {
+                let note = Notification::error(text).title("비밀번호를 보관하지 못했습니다");
+                let _ = cx.update(|window, cx| window.push_notification(note, cx));
+            }
+        });
         let this = Self {
             dock,
             _skin: skin,
@@ -315,7 +329,7 @@ impl Workspace {
             files: cx.new(|cx| Files::new(window, cx)),
             tunnels: cx.new(TunnelsPanel::new),
             status: cx.new(Status::new),
-            _questions: [questions, prompts],
+            _questions: [questions, prompts, failures],
             focus: cx.focus_handle(),
             overview: false,
             _tick: tick,
@@ -531,7 +545,7 @@ impl Workspace {
             .child(strip_button("new", IconName::Plus, "새 세션 (Ctrl+Shift+N)", Placement::Right).on_click(
                 |_, window, cx| editor::open(None, window, cx),
             ))
-            .child(strip_button("import", IconName::FileInput, "MobaXterm 세션 가져오기", Placement::Right).on_click(
+            .child(strip_button("import", IconName::FileInput, "세션 가져오기", Placement::Right).on_click(
                 |_, window, cx| dialogs::import_sessions(window, cx),
             ))
             .child(div().flex_1())

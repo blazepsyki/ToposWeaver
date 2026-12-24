@@ -15,6 +15,7 @@ use russh::{MethodKind, MethodSet};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 use topos_core::connection::Secrets;
+use topos_core::vault::{Entry, Vault};
 
 use crate::ssh::Login;
 use crate::trust::ASKING;
@@ -40,7 +41,6 @@ pub struct Field {
 }
 
 /// 사용자에게 물을 내용입니다. `answer`를 보내지 않고 버리면 로그인을 취소합니다.
-#[derive(Debug)]
 pub struct Prompt {
     /// 로그인하는 사용자와 서버입니다.
     pub account: String,
@@ -48,18 +48,47 @@ pub struct Prompt {
     /// 바로 앞의 시도가 실패한 이유입니다.
     pub error: Option<String>,
     pub fields: Vec<Field>,
-    /// `fields`와 같은 순서와 개수로 답합니다.
-    pub answer: oneshot::Sender<Vec<String>>,
+    /// 답을 자격 증명 관리자에 보관할 수 있으면 값이 있고, 그 값은 보관할지의 처음 상태입니다.
+    pub keep: Option<bool>,
+    pub answer: oneshot::Sender<Answer>,
 }
 
-/// 로그인 값을 물어보는 곳입니다. 기본값은 묻지 않으며, 이미 아는 값으로만 로그인합니다.
+/// 비밀번호가 있으므로 `Debug`를 구현하지 않습니다.
+pub struct Answer {
+    /// `fields`와 같은 순서와 개수로 답합니다.
+    pub values: Vec<String>,
+    /// 로그인에 성공하면 답을 보관합니다.
+    pub keep: bool,
+}
+
+/// 모르는 로그인 값을 찾거나 물어보는 곳입니다. 기본값은 이미 아는 값으로만 로그인합니다.
 #[derive(Clone, Default)]
-pub struct Prompts(Option<mpsc::UnboundedSender<Prompt>>);
+pub struct Prompts {
+    ask: Option<mpsc::UnboundedSender<Prompt>>,
+    vault: Option<Vault>,
+}
 
 impl Prompts {
-    pub fn new(ask: mpsc::UnboundedSender<Prompt>) -> Self {
-        Self(Some(ask))
+    pub fn new(ask: mpsc::UnboundedSender<Prompt>, vault: Option<Vault>) -> Self {
+        Self { ask: Some(ask), vault }
     }
+
+    fn saved(&self, entry: &Entry) -> Option<String> {
+        self.vault.as_ref()?.get(entry)
+    }
+
+    /// 보관할 수 있으면, 앞에서 고른 값이나 전에 보관했는지를 반환합니다.
+    fn keep(&self, entry: &Entry, chosen: Option<bool>) -> Option<bool> {
+        self.vault.as_ref().map(|vault| chosen.unwrap_or_else(|| vault.get(entry).is_some()))
+    }
+}
+
+/// 실제로 쓴 값과, 사용자가 그 값을 보관하라고 했는지입니다. 묻지 않았으면 보관한 값을 바꾸지 않습니다.
+#[derive(Default)]
+struct Used {
+    secrets: Secrets,
+    keep_password: Option<bool>,
+    keep_passphrase: Option<bool>,
 }
 
 /// 제한 시간을 멈춥니다. 버리면 다시 셉니다.
@@ -267,9 +296,29 @@ pub(crate) struct Session<'a, H: Handler> {
 impl<H: Handler> Session<'_, H> {
     /// 로그인하고, 실제로 쓴 비밀번호와 개인키 암호를 반환합니다.
     pub async fn log_in(mut self) -> Result<Secrets, String> {
+        let mut used = Used::default();
+        self.authenticate(&mut used).await?;
+        let Used { secrets, keep_password, keep_passphrase } = used;
+        if let Some(vault) = &self.prompts.vault {
+            if let Some(keep) = keep_password {
+                vault.keep(&self.account(), &secrets.password, keep);
+            }
+            if let Some(keep) = keep_passphrase {
+                vault.keep(&Entry::passphrase(&self.login.key_file), &secrets.passphrase, keep);
+            }
+        }
+        Ok(secrets)
+    }
+
+    fn account(&self) -> Entry {
+        Entry::password("ssh", &self.login.user, &self.login.host, self.login.port)
+    }
+
+    async fn authenticate(&mut self, used: &mut Used) -> Result<(), String> {
         let user = self.login.user.as_str();
-        let mut used = Secrets { password: String::new(), passphrase: self.login.secrets.passphrase.clone() };
-        let mut known = Some(self.login.secrets.password.clone()).filter(|p| !p.is_empty());
+        let account = self.account();
+        let known = Some(self.login.secrets.password.clone()).filter(|p| !p.is_empty());
+        let mut known = known.or_else(|| self.prompts.saved(&account));
         let mut agents = Vec::new();
         let mut candidates: Option<VecDeque<Candidate>> = None;
         // 질문 없이 거절하는 서버에서 같은 방법을 되풀이하지 않습니다.
@@ -281,7 +330,7 @@ impl<H: Handler> Session<'_, H> {
         let mut methods = MethodSet::empty();
         loop {
             match reply {
-                Tried::Replied(AuthResult::Success) => return Ok(used),
+                Tried::Replied(AuthResult::Success) => return Ok(()),
                 Tried::Replied(AuthResult::Failure { remaining_methods, partial_success }) => {
                     if remaining_methods.is_empty() {
                         // 연결이 끊겨도 빈 목록이 옵니다. 정리되기를 잠깐 기다려 구분합니다.
@@ -316,7 +365,7 @@ impl<H: Handler> Session<'_, H> {
                             }
                             tried
                         }
-                        Candidate::File(file) => self.key_file(file, &mut used).await?,
+                        Candidate::File(file) => self.key_file(file, used).await?,
                     };
                     let refused = |r: &AuthResult| matches!(r, AuthResult::Failure { partial_success: false, .. });
                     if matches!(&reply, Tried::Replied(r) if refused(r)) && !self.login.key_file.is_empty() {
@@ -327,18 +376,23 @@ impl<H: Handler> Session<'_, H> {
             }
             // 비밀번호와 함께 일회용 번호를 묻는 서버가 있으므로 서버의 질문을 먼저 받습니다.
             if interactive && methods.contains(&MethodKind::KeyboardInteractive) {
-                (reply, interactive) = self.questions(&mut known, &mut used, &note, &mut error).await?;
+                (reply, interactive) = self.questions(&mut known, used, &note, &mut error).await?;
                 continue;
             }
             if methods.contains(&MethodKind::Password) {
                 let password = match known.take() {
                     Some(password) => password,
-                    None => self.ask_one(&note, &error, "비밀번호").await?,
+                    None => {
+                        let keep = self.prompts.keep(&account, used.keep_password);
+                        let (password, keep) = self.ask_one(&note, &error, "비밀번호", keep).await?;
+                        used.keep_password = Some(keep);
+                        password
+                    }
                 };
                 let result = self.handle.authenticate_password(user, password.as_str()).await.map_err(text)?;
                 match &result {
                     AuthResult::Failure { partial_success: false, .. } => error = Some(WRONG_PASSWORD.into()),
-                    _ => used.password = password,
+                    _ => used.secrets.password = password,
                 }
                 reply = Tried::Replied(result);
                 continue;
@@ -410,7 +464,7 @@ impl<H: Handler> Session<'_, H> {
         }
     }
 
-    async fn key_file(&mut self, file: KeyFile, used: &mut Secrets) -> Result<Tried, String> {
+    async fn key_file(&mut self, file: KeyFile, used: &mut Used) -> Result<Tried, String> {
         let key = match file {
             KeyFile::Open(key) => key,
             KeyFile::Public(_) => return Ok(Tried::Skipped),
@@ -434,8 +488,10 @@ impl<H: Handler> Session<'_, H> {
     }
 
     /// 개인키 파일의 암호를 풉니다. 맞을 때까지 묻습니다.
-    async fn unlock(&self, text: String, used: &mut Secrets) -> Result<Arc<PrivateKey>, String> {
-        let mut known = Some(std::mem::take(&mut used.passphrase)).filter(|p| !p.is_empty());
+    async fn unlock(&self, text: String, used: &mut Used) -> Result<Arc<PrivateKey>, String> {
+        let entry = Entry::passphrase(&self.login.key_file);
+        let known = Some(self.login.secrets.passphrase.clone()).filter(|p| !p.is_empty());
+        let mut known = known.or_else(|| self.prompts.saved(&entry));
         let mut error = None;
         loop {
             let passphrase = match known.take() {
@@ -445,7 +501,10 @@ impl<H: Handler> Session<'_, H> {
                         "개인키 파일이 암호로 잠겨 있습니다. 이 암호는 이 컴퓨터에서만 쓰고 서버에 보내지 않습니다.\n{}",
                         self.login.key_file
                     );
-                    self.ask_one(&about, &error, "개인키 암호(passphrase)").await?
+                    let keep = self.prompts.keep(&entry, used.keep_passphrase);
+                    let (passphrase, keep) = self.ask_one(&about, &error, "개인키 암호(passphrase)", keep).await?;
+                    used.keep_passphrase = Some(keep);
+                    passphrase
                 }
             };
             let (secret, pass) = (text.clone(), passphrase.clone());
@@ -453,7 +512,7 @@ impl<H: Handler> Session<'_, H> {
             let opened = tokio::task::spawn_blocking(move || keys::decode_secret_key(&secret, Some(&pass)));
             match opened.await.map_err(self::text)? {
                 Ok(key) => {
-                    used.passphrase = passphrase;
+                    used.secrets.passphrase = passphrase;
                     return Ok(Arc::new(key));
                 }
                 Err(e) => {
@@ -468,7 +527,7 @@ impl<H: Handler> Session<'_, H> {
     async fn questions(
         &mut self,
         known: &mut Option<String>,
-        used: &mut Secrets,
+        used: &mut Used,
         note: &str,
         error: &mut Option<String>,
     ) -> Result<(Tried, bool), String> {
@@ -480,12 +539,12 @@ impl<H: Handler> Session<'_, H> {
         loop {
             let (name, instructions, prompts) = match reply {
                 Interactive::Success => {
-                    used.password = password.unwrap_or_default();
+                    used.secrets.password = password.unwrap_or_default();
                     return Ok((Tried::Replied(AuthResult::Success), true));
                 }
                 Interactive::Failure { remaining_methods, partial_success } => {
                     if partial_success {
-                        used.password = password.unwrap_or_default();
+                        used.secrets.password = password.unwrap_or_default();
                     } else if answered {
                         let only_password = password.is_some();
                         *error = Some(if only_password { WRONG_PASSWORD } else { "입력한 값이 맞지 않습니다." }.into());
@@ -511,7 +570,7 @@ impl<H: Handler> Session<'_, H> {
                 let known = known.take_if(|_| is_password);
                 // 물어볼 화면이 없으면 빈 답을 보내 끝내고 다른 방법으로 넘어갑니다. russh는 답을 보내기 전에는
                 // 다른 방법을 시작하지 않습니다.
-                let silent = known.is_none() && self.prompts.0.is_none();
+                let silent = known.is_none() && self.prompts.ask.is_none();
                 let answers = match known {
                     Some(password) => vec![password],
                     None if silent => vec![String::new(); fields.len()],
@@ -521,7 +580,12 @@ impl<H: Handler> Session<'_, H> {
                             about = format!("{about}\n서버의 안내: {said}").trim().to_owned();
                         }
                         said.clear();
-                        self.ask(about, error.take(), fields).await?
+                        let keep = self.prompts.keep(&self.account(), used.keep_password).filter(|_| is_password);
+                        let answer = self.ask(about, error.take(), fields, keep).await?;
+                        if is_password {
+                            used.keep_password = Some(answer.keep);
+                        }
+                        answer.values
                     }
                 };
                 if !silent {
@@ -534,14 +598,28 @@ impl<H: Handler> Session<'_, H> {
         }
     }
 
-    async fn ask_one(&self, about: &str, error: &Option<String>, label: &str) -> Result<String, String> {
+    /// 값 하나를 묻습니다. 그 값을 보관하라고 했는지를 함께 반환합니다.
+    async fn ask_one(
+        &self,
+        about: &str,
+        error: &Option<String>,
+        label: &str,
+        keep: Option<bool>,
+    ) -> Result<(String, bool), String> {
         let field = Field { label: label.into(), secret: true };
-        let mut answers = self.ask(about.to_owned(), error.clone(), vec![field]).await?;
-        answers.pop().ok_or_else(|| "로그인을 취소했습니다.".into())
+        let mut answer = self.ask(about.to_owned(), error.clone(), vec![field], keep).await?;
+        let value = answer.values.pop().ok_or("로그인을 취소했습니다.")?;
+        Ok((value, answer.keep))
     }
 
-    async fn ask(&self, text: String, error: Option<String>, fields: Vec<Field>) -> Result<Vec<String>, String> {
-        let Some(ask) = &self.prompts.0 else {
+    async fn ask(
+        &self,
+        text: String,
+        error: Option<String>,
+        fields: Vec<Field>,
+        keep: Option<bool>,
+    ) -> Result<Answer, String> {
+        let Some(ask) = &self.prompts.ask else {
             return Err(error.unwrap_or_else(|| format!("로그인에 필요한 값이 없습니다: {}", fields[0].label)));
         };
         let _pause = Pause::new(self.asking);
@@ -552,11 +630,11 @@ impl<H: Handler> Session<'_, H> {
         let Login { host, port, user, .. } = self.login;
         let account = if *port == 22 { format!("{user}@{host}") } else { format!("{user}@{host}:{port}") };
         let cancelled = || "로그인을 취소했습니다.".to_owned();
-        ask.send(Prompt { account, text, error, fields, answer }).map_err(|_| cancelled())?;
+        ask.send(Prompt { account, text, error, fields, keep, answer }).map_err(|_| cancelled())?;
         loop {
             tokio::select! {
-                answers = &mut answered => {
-                    return answers.ok().filter(|a| a.len() == count).ok_or_else(cancelled);
+                answer = &mut answered => {
+                    return answer.ok().filter(|a| a.values.len() == count).ok_or_else(cancelled);
                 }
                 _ = tokio::time::sleep(Duration::from_millis(500)) => {
                     if self.handle.is_closed() {

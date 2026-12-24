@@ -21,7 +21,7 @@ use crate::live::{Link, Live};
 use crate::paint::{self, Metrics};
 use crate::remote::Fit;
 use crate::store::{Store, store};
-use crate::{files_tab, keyhook, theme, workspace};
+use crate::{dialogs, files_tab, keyhook, theme, workspace};
 
 actions!(terminal, [Copy, Paste, Tab, BackTab, Interrupt]);
 
@@ -591,6 +591,7 @@ impl SessionPanel {
             Link::Ended(Some(reason)) => ("연결하지 못했거나 연결이 끊겼습니다.".to_owned(), Some(reason.clone())),
         };
         let ended = !live.is_open();
+        let relogin = live.can_log_in_again();
         let id = self.id;
         let is_terminal = live.is_terminal();
         Some(
@@ -622,6 +623,16 @@ impl SessionPanel {
                                             window.focus(&this.focus, cx);
                                         })),
                                 )
+                            })
+                            .when(relogin, |row| {
+                                row.child(Button::new("relogin").small().label("로그인 정보 다시 입력").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        let live = this.live.clone();
+                                        dialogs::login(live.read(cx).target.clone(), window, cx, move |entered, cx| {
+                                            live.update(cx, |live, cx| live.log_in_again(entered, cx));
+                                        });
+                                    }),
+                                ))
                             })
                             .child(
                                 Button::new("dismiss")

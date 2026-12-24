@@ -119,7 +119,9 @@ pub fn profile_row(p: &Profile, cx: &App) -> impl IntoElement + use<> {
         }))
         .when(favorite, |row| row.child(Icon::new(IconName::Star).xsmall().text_color(cx.theme().warning)))
         .when(connected, |row| row.child(div().flex_none().size_2().rounded_full().bg(cx.theme().success)))
-        .context_menu(move |menu, _, _| {
+        .context_menu(move |menu, _, cx| {
+            let entry = store(cx).profiles.get(id).and_then(|p| p.target.password_entry());
+            let kept = entry.is_some_and(|entry| store(cx).vault.get(&entry).is_some());
             menu.item(
                 PopupMenuItem::new("접속")
                     .icon(IconName::Play)
@@ -153,6 +155,13 @@ pub fn profile_row(p: &Profile, cx: &App) -> impl IntoElement + use<> {
                 ),
             )
             .separator()
+            .when(kept, |menu| {
+                menu.item(
+                    PopupMenuItem::new("저장한 비밀번호 지우기")
+                        .icon(IconName::KeyRound)
+                        .on_click(move |_, window, cx| dialogs::forget_password(id, window, cx)),
+                )
+            })
             .item(
                 PopupMenuItem::new("삭제")
                     .icon(IconName::Trash)
@@ -184,7 +193,14 @@ impl Render for Sidebar {
             .size_full()
             .bg(cx.theme().sidebar)
             .child(
-                h_flex().flex_none().px_3().pt_2().child(div().flex_1().text_sm().child("세션")).child(
+                h_flex().flex_none().px_3().pt_2().child(div().flex_1().text_sm().child("세션")).when(!empty, |row| {
+                    row.child(
+                        Button::new("export").xsmall().ghost().icon(IconName::FileOutput).tooltip("세션 내보내기").on_click(
+                            |_, window, cx| dialogs::export_sessions(window, cx),
+                        ),
+                    )
+                })
+                .child(
                     Button::new("add").xsmall().ghost().icon(IconName::Plus).tooltip("새 세션").on_click(
                         |_, window, cx| editor::open(None, window, cx),
                     ),

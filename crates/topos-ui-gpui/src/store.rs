@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use topos_core::files;
 use topos_core::profile::ProfileStore;
 use topos_core::settings::{self, SettingsData};
+use topos_core::vault::Vault;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use topos_protocols::ssh_auth::{Prompt, Prompts};
 use topos_protocols::trust::{Question, Trust};
@@ -83,6 +84,10 @@ pub struct Store {
     pub trust: Trust,
     /// 서버를 믿을지 묻는 요청입니다. 주 창이 가져가 처리합니다.
     pub questions: Option<UnboundedReceiver<Question>>,
+    /// 비밀번호를 보관하는 곳입니다.
+    pub vault: Vault,
+    /// 비밀번호를 보관하지 못한 이유입니다. 주 창이 가져가 보여 줍니다.
+    pub vault_failures: Option<UnboundedReceiver<String>>,
     pub prompts: Prompts,
     /// SSH 로그인 값을 묻는 요청입니다. 주 창이 가져가 처리합니다.
     pub asked: Option<UnboundedReceiver<Prompt>>,
@@ -122,6 +127,8 @@ impl Store {
         notices.extend(unread);
         let (ask, questions) = unbounded_channel();
         let (prompt, asked) = unbounded_channel();
+        let (failed, vault_failures) = unbounded_channel();
+        let vault = Vault::new("ToposWeaver", Some(failed));
         Self {
             rt,
             settings,
@@ -131,7 +138,9 @@ impl Store {
             transfers: cx.new(|_| Transfers::default()),
             trust: Trust::new(Some(ask)),
             questions: Some(questions),
-            prompts: Prompts::new(prompt),
+            prompts: Prompts::new(prompt, Some(vault.clone())),
+            vault,
+            vault_failures: Some(vault_failures),
             asked: Some(asked),
             lives: Vec::new(),
             next_id: 1,

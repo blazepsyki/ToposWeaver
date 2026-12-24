@@ -6,11 +6,13 @@ use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::notification::Notification;
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use topos_core::profile::Protocol;
 use topos_core::settings::save_settings;
+use topos_core::vault::Entry;
 use topos_terminal::Terminal;
 
 use crate::options::{Changed, FIELDS, OptionsForm, setting_row};
@@ -30,15 +32,17 @@ enum Category {
     Look,
     Terminal,
     Behavior,
+    Passwords,
     Protocol(Protocol),
     VncTuning,
 }
 
 impl Category {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Look,
         Self::Terminal,
         Self::Behavior,
+        Self::Passwords,
         Self::Protocol(Protocol::Ssh),
         Self::Protocol(Protocol::Rdp),
         Self::Protocol(Protocol::Vnc),
@@ -51,6 +55,7 @@ impl Category {
             Self::Look => "테마와 배경",
             Self::Terminal => "터미널",
             Self::Behavior => "동작",
+            Self::Passwords => "저장한 비밀번호",
             Self::Protocol(p) => p.label(),
             Self::VncTuning => "VNC 성능",
         }
@@ -61,6 +66,7 @@ impl Category {
             Self::Look => IconName::Palette,
             Self::Terminal => IconName::SquareTerminal,
             Self::Behavior => IconName::SlidersHorizontal,
+            Self::Passwords => IconName::KeyRound,
             Self::Protocol(p) => theme::protocol_icon(p),
             Self::VncTuning => IconName::Gauge,
         }
@@ -69,7 +75,7 @@ impl Category {
 
 struct Row {
     category: Category,
-    label: &'static str,
+    label: SharedString,
     help: String,
     control: AnyElement,
 }
@@ -80,7 +86,16 @@ pub struct SettingsView {
     search: Entity<InputState>,
     options: Entity<OptionsForm>,
     sample: Terminal,
+    /// 자격 증명 관리자에 보관한 항목입니다. 분류를 고를 때 다시 읽습니다.
+    kept: Vec<Entry>,
     _subs: Vec<Subscription>,
+}
+
+fn kept(cx: &App) -> Vec<Entry> {
+    store(cx).vault.list().unwrap_or_else(|e| {
+        log::warn!("보관한 비밀번호의 목록을 읽지 못했습니다: {e}");
+        Vec::new()
+    })
 }
 
 impl SettingsView {
@@ -105,13 +120,23 @@ impl SettingsView {
         ];
         let mut sample = Terminal::new(4, 60);
         let _ = sample.advance(SAMPLE.as_bytes());
-        Self { focus: cx.focus_handle(), category: Category::Look, search, options, sample, _subs: subs }
+        Self { focus: cx.focus_handle(), category: Category::Look, search, options, sample, kept: kept(cx), _subs: subs }
     }
 
     fn change(window: &mut Window, cx: &mut App, change: impl FnOnce(&mut Prefs)) {
         let result = change_prefs(cx, change);
         dialogs::report(result, window, cx);
         crate::apply_look(cx);
+    }
+
+    /// 고른 항목을 지우고 목록을 다시 읽습니다.
+    fn forget(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let result = store(cx).vault.remove(entry);
+        self.kept = kept(cx);
+        if let Err(e) = result {
+            window.push_notification(Notification::error(e).title("비밀번호를 지우지 못했습니다"), cx);
+        }
+        cx.notify();
     }
 
     fn choose_background(window: &mut Window, cx: &mut App) {
@@ -146,7 +171,7 @@ impl SettingsView {
                 .child(button(IconName::Plus, 1))
                 .into_any_element()
         };
-        let row = |category, label, help: &str, control: AnyElement| Row { category, label, help: help.into(), control };
+        let row = |category, label: &'static str, help: &str, control: AnyElement| Row { category, label: SharedString::from(label), help: help.into(), control };
         let themes = h_flex().flex_wrap().justify_end().gap_1().children(theme::names(cx).into_iter().map(|name| {
             let chosen = name.clone();
             Button::new(name.clone()).small().selected(prefs.theme == name.as_ref()).label(name).on_click(
@@ -209,6 +234,15 @@ impl SettingsView {
                 })
                 .into_any_element(),
         ));
+        for (i, entry) in self.kept.iter().enumerate() {
+            let (kind, account) = entry.label();
+            let entry = entry.clone();
+            let remove = Button::new(("forget", i)).small().label("지우기").on_click(
+                cx.listener(move |this, _, window, cx| this.forget(&entry, window, cx)),
+            );
+            let control = remove.into_any_element();
+            rows.push(Row { category: Category::Passwords, label: account.to_owned().into(), help: kind, control });
+        }
         for (i, f) in FIELDS.iter().enumerate() {
             let control = self.options.update(cx, |form, cx| form.control(i, cx));
             let category = if f.tuning { Category::VncTuning } else { Category::Protocol(f.protocol) };
@@ -298,6 +332,12 @@ impl Render for SettingsView {
         let with_preview = !searching && matches!(current, Category::Look | Category::Terminal);
         let preview = with_preview.then(|| self.preview(cx).into_any_element());
         let note = match current {
+            Category::Passwords if !searching && self.kept.is_empty() => {
+                Some("저장한 비밀번호가 없습니다. 접속할 때 저장을 고르면 여기에 표시합니다.")
+            }
+            Category::Passwords if !searching => {
+                Some("Windows 자격 증명 관리자에 보관한 값입니다. 지우면 다음에 접속할 때 다시 묻습니다.")
+            }
             Category::Protocol(_) if !searching => Some("새로 만드는 세션의 기본값입니다. 저장한 세션은 편집 창에서 따로 바꿉니다."),
             _ => None,
         };
@@ -338,6 +378,7 @@ impl Render for SettingsView {
                             .child(c.label())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.category = c;
+                                this.kept = kept(cx);
                                 this.search.update(cx, |input, cx| input.set_value("", window, cx));
                                 cx.notify();
                             }))
@@ -353,7 +394,7 @@ impl Render for SettingsView {
                         .children(note.map(|n| div().text_sm().text_color(cx.theme().muted_foreground).child(n)))
                         .children(preview)
                         .child(v_flex().children(shown.into_iter().map(|r| {
-                            let label = if searching { format!("{} · {}", r.category.label(), r.label) } else { r.label.into() };
+                            let label = if searching { format!("{} · {}", r.category.label(), r.label).into() } else { r.label };
                             setting_row(label, r.help, r.control, cx)
                         }))),
                 ),

@@ -7,12 +7,13 @@ use std::rc::Rc;
 
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use topos_core::moba_import::{self, Import};
-use topos_core::profile::Target;
-use topos_protocols::ssh_auth::{Field, Prompt};
+use topos_core::profile::{ProfileStore, Target};
+use topos_protocols::ssh_auth::{Answer, Field, Prompt};
 use topos_protocols::trust::{Kind, Question};
 
 use crate::store::{Store, store};
@@ -175,12 +176,23 @@ pub fn trust(question: Question, window: &mut Window, cx: &mut App) {
 
 // ── 로그인 ──────────────────────────────────────────────────────────────
 
-type Then = Box<dyn FnOnce(Target, String, &mut App)>;
+const KEEP: &str = "이 컴퓨터에 저장 (Windows 자격 증명 관리자)";
+
+/// 로그인 창에 입력한 값입니다.
+pub struct Entered {
+    pub target: Target,
+    pub password: String,
+    /// 연결에 성공하면 비밀번호를 보관할지입니다. 비밀번호를 묻지 않았으면 없습니다.
+    pub keep: Option<bool>,
+}
+
+type Then = Box<dyn FnOnce(Entered, &mut App)>;
 
 struct Login {
     then: Option<(Target, Then)>,
     user: Option<Entity<InputState>>,
     password: Option<Entity<InputState>>,
+    keep: bool,
     error: Option<&'static str>,
     _subs: Vec<Subscription>,
 }
@@ -190,8 +202,10 @@ pub fn login(
     target: Target,
     window: &mut Window,
     cx: &mut App,
-    then: impl FnOnce(Target, String, &mut App) + 'static,
+    then: impl FnOnce(Entered, &mut App) + 'static,
 ) {
+    // 전에 보관한 비밀번호가 있으면 새로 입력한 값으로 바꿔 보관합니다.
+    let keep = target.password_entry().is_some_and(|entry| store(cx).vault.get(&entry).is_some());
     let title = format!("{} 로그인", target.address());
     let form = cx.new(|cx: &mut Context<Login>| {
         let user = target.user().map(str::to_owned);
@@ -204,7 +218,7 @@ pub fn login(
             }
         };
         let subs = user.iter().chain(&password).map(|input| cx.subscribe_in(input, window, enter)).collect();
-        Login { then: Some((target, Box::new(then))), user, password, error: None, _subs: subs }
+        Login { then: Some((target, Box::new(then))), user, password, keep, error: None, _subs: subs }
     });
     let focus = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -231,8 +245,9 @@ impl Login {
             target.set_user(user);
         }
         let password = self.password.as_ref().map(|p| p.read(cx).value().to_string()).unwrap_or_default();
+        let keep = self.password.is_some().then_some(self.keep);
         window.close_dialog(cx);
-        cx.defer(move |cx| then(target, password, cx));
+        cx.defer(move |cx| then(Entered { target, password, keep }, cx));
     }
 }
 
@@ -246,12 +261,19 @@ impl Render for Login {
                 self.user.as_ref().map(|user| v_flex().gap_1().child(label("사용자 이름")).child(Input::new(user))),
             )
             .children(self.password.as_ref().map(|password| {
-                v_flex().gap_1().child(label("비밀번호")).child(Input::new(password).mask_toggle())
+                v_flex()
+                    .gap_3()
+                    .child(v_flex().gap_1().child(label("비밀번호")).child(Input::new(password).mask_toggle()))
+                    .child(Checkbox::new("keep").label(KEEP).checked(self.keep).on_click(cx.listener(
+                        |this, on: &bool, _, cx| {
+                            this.keep = *on;
+                            cx.notify();
+                        },
+                    )))
             }))
-            .child(div().text_xs().text_color(muted).child(match self.password {
-                Some(_) => "비밀번호는 저장하지 않습니다.",
-                None => "비밀번호나 개인키 암호는 서버에 연결한 뒤 필요하면 묻습니다.",
-            }))
+            .when(self.password.is_none(), |form| {
+                form.child(label("비밀번호나 개인키 암호는 서버에 연결한 뒤 필요하면 묻습니다."))
+            })
             .children(self.error.map(|e| div().text_sm().text_color(cx.theme().danger).child(e)))
             .child(
                 h_flex()
@@ -272,6 +294,8 @@ struct Answers {
     text: String,
     error: Option<String>,
     fields: Vec<(Field, Entity<InputState>)>,
+    /// 보관할 수 없는 값이면 없습니다.
+    keep: Option<bool>,
     _subs: Vec<Subscription>,
 }
 
@@ -302,7 +326,7 @@ pub fn prompt(mut prompt: Prompt, window: &mut Window, cx: &mut App) {
         });
         let subs = subs.collect();
         let (text, error) = (std::mem::take(&mut prompt.text), prompt.error.take());
-        Answers { prompt: Some(prompt), text, error, fields, _subs: subs }
+        Answers { keep: prompt.keep, prompt: Some(prompt), text, error, fields, _subs: subs }
     });
     let waiting = form.downgrade();
     let focus = Cell::new(true);
@@ -334,8 +358,8 @@ pub fn prompt(mut prompt: Prompt, window: &mut Window, cx: &mut App) {
 impl Answers {
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(prompt) = self.prompt.take() {
-            let answers = self.fields.iter().map(|(_, input)| input.read(cx).value().to_string()).collect();
-            let _ = prompt.answer.send(answers);
+            let values = self.fields.iter().map(|(_, input)| input.read(cx).value().to_string()).collect();
+            let _ = prompt.answer.send(Answer { values, keep: self.keep.unwrap_or(false) });
             window.close_dialog(cx);
         }
     }
@@ -364,7 +388,17 @@ impl Render for Answers {
                     .child(div().text_xs().text_color(muted).child(field.label.clone()))
                     .child(if field.secret { input.mask_toggle() } else { input })
             }))
-            .child(div().text_xs().text_color(muted).child("입력한 값은 저장하지 않습니다."))
+            .child(match self.keep {
+                Some(keep) => Checkbox::new("keep")
+                    .label(KEEP)
+                    .checked(keep)
+                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                        this.keep = Some(*on);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                None => div().text_xs().text_color(muted).child("입력한 값은 저장하지 않습니다.").into_any_element(),
+            })
             .child(
                 h_flex()
                     .justify_end()
@@ -380,29 +414,82 @@ impl Render for Answers {
 // ── 삭제 ────────────────────────────────────────────────────────────────
 
 pub fn delete_profile(id: u64, window: &mut Window, cx: &mut App) {
-    let Some(name) = store(cx).profiles.get(id).map(|p| p.name.clone()) else { return };
+    let Some((name, entry)) = store(cx).profiles.get(id).map(|p| (p.name.clone(), p.target.password_entry())) else {
+        return;
+    };
     let title = format!("'{name}' 세션을 삭제하겠습니까?");
-    confirm(title, "저장한 주소와 설정이 지워집니다. 열린 연결은 그대로 둡니다.", "삭제", true, window, cx, move |window, cx| {
-        let result = cx.global_mut::<Store>().profiles.remove(id);
+    let detail = "저장한 주소와 설정, 비밀번호가 지워집니다. 열린 연결은 그대로 둡니다.";
+    confirm(title, detail, "삭제", true, window, cx, move |window, cx| {
+        let mut result = cx.global_mut::<Store>().profiles.remove(id);
+        // 같은 계정을 쓰는 다른 세션이 있으면 비밀번호를 남깁니다.
+        let used = store(cx).profiles.list().iter().any(|p| p.target.password_entry() == entry);
+        if let Some(entry) = entry.as_ref().filter(|_| result.is_ok() && !used) {
+            result = store(cx).vault.remove(entry);
+        }
         report(result, window, cx);
     });
 }
 
-// ── MobaXterm 가져오기 ──────────────────────────────────────────────────
+/// 저장한 세션의 비밀번호를 지웁니다. 다음에 접속할 때 다시 묻습니다.
+pub fn forget_password(id: u64, window: &mut Window, cx: &mut App) {
+    let Some(entry) = store(cx).profiles.get(id).and_then(|p| p.target.password_entry()) else { return };
+    match store(cx).vault.remove(&entry) {
+        Ok(()) => window.push_notification(Notification::success("저장한 비밀번호를 지웠습니다."), cx),
+        Err(e) => window.push_notification(Notification::error(e).title("비밀번호를 지우지 못했습니다"), cx),
+    }
+}
+
+// ── 세션 내보내기와 가져오기 ────────────────────────────────────────────
+
+/// 모든 세션을 고른 파일에 씁니다. 비밀번호는 넣지 않습니다.
+pub fn export_sessions(window: &mut Window, cx: &mut App) {
+    let folder = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default();
+    let chosen = cx.prompt_for_new_path(&folder.join("Documents"), Some("ToposWeaver 세션.json"));
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(Ok(Some(mut path))) = chosen.await else { return };
+            if path.extension().is_none() {
+                path.set_extension("json");
+            }
+            let _ = cx.update(|window, cx| {
+                let count = store(cx).profiles.list().len();
+                match store(cx).profiles.export(&path) {
+                    Ok(()) => {
+                        let text = format!("{}\n비밀번호와 개인키 파일은 들어 있지 않습니다.", path.display());
+                        let title = format!("세션 {count}개를 내보냈습니다");
+                        window.push_notification(Notification::success(text).title(title), cx);
+                    }
+                    Err(e) => window.push_notification(Notification::error(e).title("내보내지 못했습니다"), cx),
+                }
+            });
+        })
+        .detach();
+}
+
+/// 이 앱에서 내보낸 파일과 MobaXterm 파일을 구분해 읽습니다.
+fn read_sessions(path: &std::path::Path) -> Result<Import, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let text = moba_import::decode(&bytes);
+    if text.trim_start().starts_with('{') {
+        let profiles = ProfileStore::read_exported(path)?;
+        return Ok(Import { profiles, ..Default::default() });
+    }
+    moba_import::parse(&text)
+}
+
 
 pub fn import_sessions(window: &mut Window, cx: &mut App) {
     let chosen = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
         multiple: false,
-        prompt: Some("MobaXterm 세션 파일(.mxtsessions, .ini) 선택".into()),
+        prompt: Some("내보낸 세션(.json)이나 MobaXterm 파일(.mxtsessions, .ini) 선택".into()),
     });
     window
         .spawn(cx, async move |cx| {
             let Ok(Ok(Some(paths))) = chosen.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let read = std::fs::read(&path).map_err(|e| e.to_string());
-            let result = read.and_then(|bytes| moba_import::parse(&moba_import::decode(&bytes)));
+            let result = read_sessions(&path);
             let _ = cx.update(|window, cx| match result {
                 Ok(import) => confirm_import(import, window, cx),
                 Err(e) => window.push_notification(Notification::error(e).title("파일을 읽지 못했습니다"), cx),
@@ -434,7 +521,7 @@ pub fn confirm_import(import: Import, window: &mut Window, cx: &mut App) {
             format!("{} · {folder}{} · {}", p.target.protocol().label(), p.name, p.target.address())
         });
         let profiles = profiles.clone();
-        dialog.w(px(560.)).title("MobaXterm 세션 가져오기").child(
+        dialog.w(px(560.)).title("세션 가져오기").child(
             v_flex()
                 .gap_3()
                 .child(list("found", format!("가져올 세션 {count}개"), names.collect(), cx))
@@ -445,7 +532,7 @@ pub fn confirm_import(import: Import, window: &mut Window, cx: &mut App) {
                     d.child(list("skipped", format!("가져오지 못하는 세션 {}개", skipped.len()), skipped.clone(), cx))
                 })
                 .child(div().text_xs().text_color(muted).child(
-                    "비밀번호는 읽지 않습니다. 이미 있는 같은 세션은 건너뜁니다.",
+                    "비밀번호는 가져오지 않습니다. 이미 있는 같은 세션은 건너뜁니다.",
                 ))
                 .child(
                     h_flex()

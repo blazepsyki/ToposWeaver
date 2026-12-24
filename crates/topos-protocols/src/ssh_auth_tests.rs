@@ -20,10 +20,11 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use topos_core::connection::{ConnectionEvent, Secrets};
 use topos_core::settings::SettingsData;
+use topos_core::vault::{Entry, Vault};
 
 use crate::Hooks;
 use crate::ssh::{Client, Login, connect_and_subscribe};
-use crate::ssh_auth::{Agent, Prompts};
+use crate::ssh_auth::{Agent, Answer, Prompts};
 use crate::trust::Trust;
 
 const PASSWORD: &str = "맞는 비밀번호";
@@ -248,6 +249,11 @@ fn trust() -> Trust {
 
 /// 물을 때마다 `answers`를 차례로 답하고, 다 쓰면 취소합니다. 받은 질문을 `질문 | 오류`로 적어 반환합니다.
 pub(crate) fn answering(answers: &'static [&'static str]) -> (Prompts, JoinHandle<Vec<String>>) {
+    answering_with(answers, None)
+}
+
+/// 물어본 값을 `vault`에 보관할 수 있으면 보관합니다.
+fn answering_with(answers: &'static [&'static str], vault: Option<Vault>) -> (Prompts, JoinHandle<Vec<String>>) {
     let (ask, mut asked) = mpsc::unbounded_channel::<crate::ssh_auth::Prompt>();
     let answering = tokio::spawn(async move {
         let (mut seen, mut answers) = (Vec::new(), answers.iter());
@@ -256,17 +262,25 @@ pub(crate) fn answering(answers: &'static [&'static str]) -> (Prompts, JoinHandl
             assert!(prompt.fields.iter().all(|f| f.secret) && !prompt.text.contains('\x1b'));
             seen.push(format!("{} | {}", prompt.fields[0].label, prompt.error.unwrap_or_default()));
             if let Some(answer) = answers.next() {
-                let _ = prompt.answer.send(vec![answer.to_string()]);
+                let _ = prompt.answer.send(Answer { values: vec![answer.to_string()], keep: prompt.keep.is_some() });
             }
         }
         seen
     });
-    (Prompts::new(ask), answering)
+    (Prompts::new(ask, vault), answering)
 }
 
 /// 접속 결과와 사용자가 받은 질문입니다.
 async fn connect(login: Login, answers: &'static [&'static str]) -> (Result<Client, String>, Vec<String>) {
-    let (prompts, asked) = answering(answers);
+    connect_with(login, answers, None).await
+}
+
+async fn connect_with(
+    login: Login,
+    answers: &'static [&'static str],
+    vault: Option<Vault>,
+) -> (Result<Client, String>, Vec<String>) {
+    let (prompts, asked) = answering_with(answers, vault);
     let result = tokio::time::timeout(LIMIT, Client::connect(login, trust(), prompts)).await.expect("끝나지 않음");
     (result, asked.await.unwrap())
 }
@@ -358,6 +372,44 @@ async fn key_then_password_and_one_time_code() {
     assert_eq!(asked, ["Verification code: | "]);
 }
 
+#[tokio::test]
+async fn kept_values_are_used_until_they_stop_working() {
+    let key = new_key();
+    let file = File::locked(&key, "열쇠");
+    let server = Server {
+        key: Some(key.public_key().clone()),
+        all: vec![Key, KeyboardInteractive],
+        questions: vec![("Password: ", PASSWORD), ("Verification code: ", CODE)],
+        ..Default::default()
+    };
+    let port = server.start().await;
+    let login = Login { key_file: file.path(), ..login(port) };
+    let vault = Vault::new(&format!("ToposWeaverTestSsh{}", std::process::id()), None);
+    let entries = [Entry::password("ssh", "me", "127.0.0.1", port), Entry::passphrase(&login.key_file)];
+    let kept = || entries.clone().map(|entry| vault.get(&entry));
+    let connect = |answers| connect_with(login.clone(), answers, Some(vault.clone()));
+
+    // 로그인하지 못했으면 보관하지 않습니다.
+    let (failed, _) = connect(&["열쇠", PASSWORD]).await;
+    let after_failure = kept();
+    let (first, _) = connect(&["열쇠", PASSWORD, CODE]).await;
+    let after_success = kept();
+    // 일회용 번호는 보관하지 않으므로 다시 묻습니다.
+    let (second, asked) = connect(&[CODE]).await;
+    vault.set(&entries[0], "옛 비밀번호").unwrap();
+    let (third, asked_again) = connect(&[PASSWORD, CODE]).await;
+    let after_change = kept();
+    let count = vault.list().unwrap().len();
+    entries.iter().for_each(|entry| vault.remove(entry).unwrap());
+
+    assert!(failed.is_err() && first.is_ok() && second.is_ok() && third.is_ok());
+    assert_eq!(after_failure, [None, None]);
+    let right = [Some(PASSWORD.to_owned()), Some("열쇠".to_owned())];
+    assert_eq!((&after_success, &after_change, count), (&right, &right, 2));
+    assert_eq!(asked, ["Verification code: | "]);
+    assert_eq!(asked_again, ["Password: | 사용자 이름이나 비밀번호가 맞지 않습니다.", "Verification code: | "]);
+}
+
 /// 질문에 답하지 않은 채 탭을 닫으면 질문도 연결도 남지 않아야 합니다.
 #[tokio::test]
 async fn closing_while_asking_ends_the_connection() {
@@ -369,7 +421,7 @@ async fn closing_while_asking_ends_the_connection() {
         let seen = server.seen.clone();
         let login = Login { key_file: file.path(), ..login(server.start().await) };
         let (ask, mut asked) = mpsc::unbounded_channel();
-        let connecting = tokio::spawn(Client::connect(login, trust(), Prompts::new(ask)));
+        let connecting = tokio::spawn(Client::connect(login, trust(), Prompts::new(ask, None)));
         let mut prompt = tokio::time::timeout(LIMIT, asked.recv()).await.unwrap().unwrap();
         connecting.abort();
         let ended = async {
