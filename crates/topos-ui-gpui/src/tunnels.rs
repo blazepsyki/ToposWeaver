@@ -13,6 +13,7 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use tokio::task::AbortHandle;
+use topos_core::connection::Secrets;
 use topos_core::profile::{Protocol, Target};
 use topos_core::tunnel::{Tunnel, TunnelKind, TunnelStore};
 use topos_protocols::ssh::{Client, Login};
@@ -51,9 +52,10 @@ impl Tunnels {
         self.running.values().filter(|r| !matches!(r.state, State::Ended(_))).count()
     }
 
-    /// 켜져 있는 터널이 쓰는 비밀번호입니다.
-    pub fn password_for(&self, target: &Target) -> Option<String> {
-        self.running.values().find(|r| matches!(r.state, State::Open) && r.target == *target).map(|r| r.login.password.clone())
+    /// 켜져 있는 터널의 주소, 개인키 파일, 로그인에 쓴 값입니다.
+    pub fn logins(&self) -> impl Iterator<Item = (&Target, &str, &Secrets)> {
+        let open = self.running.values().filter(|r| matches!(r.state, State::Open));
+        open.map(|r| (&r.target, r.login.key_file.as_str(), &r.login.secrets))
     }
 
     fn stop(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -68,10 +70,14 @@ impl Tunnels {
         let Some(tunnel) = self.saved.get(id).cloned() else { return };
         let traffic = Arc::new(Traffic::default());
         let (ready, is_ready) = tokio::sync::oneshot::channel();
-        let (trust, count, account) = (store(cx).trust.clone(), traffic.clone(), login.clone());
+        let (trust, prompts) = (store(cx).trust.clone(), store(cx).prompts.clone());
+        let (count, account) = (traffic.clone(), login.clone());
         let worker = store(cx).rt.spawn(async move {
-            match Client::connect(account, trust).await {
-                Ok(client) => run(client, tunnel, count, move || _ = ready.send(())).await,
+            match Client::connect(account, trust, prompts).await {
+                Ok(client) => {
+                    let secrets = client.secrets().clone();
+                    run(client, tunnel, count, move || _ = ready.send(secrets)).await
+                }
                 Err(e) => e,
             }
         });
@@ -85,7 +91,12 @@ impl Tunnels {
                     cx.notify();
                 });
             };
-            if is_ready.await.is_ok() {
+            if let Ok(secrets) = is_ready.await {
+                let _ = this.update(cx, |this, _| {
+                    if let Some(running) = this.running.get_mut(&id) {
+                        running.login.secrets = secrets;
+                    }
+                });
                 set(State::Open, cx);
             }
             let reason = worker.await.unwrap_or_else(|e| e.to_string());
@@ -107,9 +118,9 @@ fn toggle(id: u64, window: &mut Window, cx: &mut App) {
     let Some(target) = store(cx).profiles.get(session).map(|p| p.target.clone()) else {
         return edit(Some(id), window, cx);
     };
-    let known = target.clone();
     live::with_ssh_login(target, window, cx, move |_, login, cx| {
-        tunnels.update(cx, |t, cx| t.start(id, known, login, cx));
+        let target = Target::Ssh { host: login.host.clone(), port: login.port, user: login.user.clone() };
+        tunnels.update(cx, |t, cx| t.start(id, target, login, cx));
     });
 }
 

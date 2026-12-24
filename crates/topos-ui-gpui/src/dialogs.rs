@@ -12,6 +12,7 @@ use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use topos_core::moba_import::{self, Import};
 use topos_core::profile::Target;
+use topos_protocols::ssh_auth::{Field, Prompt};
 use topos_protocols::trust::{Kind, Question};
 
 use crate::store::{Store, store};
@@ -179,12 +180,12 @@ type Then = Box<dyn FnOnce(Target, String, &mut App)>;
 struct Login {
     then: Option<(Target, Then)>,
     user: Option<Entity<InputState>>,
-    password: Entity<InputState>,
+    password: Option<Entity<InputState>>,
     error: Option<&'static str>,
     _subs: Vec<Subscription>,
 }
 
-/// 사용자 이름과 비밀번호를 묻고, 입력한 값을 `then`에 넘깁니다.
+/// 사용자 이름과 비밀번호를 묻고, 입력한 값을 `then`에 넘깁니다. SSH는 사용자 이름만 묻습니다.
 pub fn login(
     target: Target,
     window: &mut Window,
@@ -195,13 +196,14 @@ pub fn login(
     let form = cx.new(|cx: &mut Context<Login>| {
         let user = target.user().map(str::to_owned);
         let user = user.map(|user| cx.new(|cx| InputState::new(window, cx).default_value(user)));
-        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let ssh = matches!(target, Target::Ssh { .. });
+        let password = (!ssh).then(|| cx.new(|cx| InputState::new(window, cx).masked(true)));
         let enter = |this: &mut Login, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Login>| {
             if let InputEvent::PressEnter { .. } = event {
                 this.connect(window, cx);
             }
         };
-        let subs = user.iter().chain([&password]).map(|input| cx.subscribe_in(input, window, enter)).collect();
+        let subs = user.iter().chain(&password).map(|input| cx.subscribe_in(input, window, enter)).collect();
         Login { then: Some((target, Box::new(then))), user, password, error: None, _subs: subs }
     });
     let focus = Cell::new(true);
@@ -209,7 +211,9 @@ pub fn login(
         if focus.replace(false) {
             let form = form.read(cx);
             let empty_user = form.user.as_ref().filter(|u| u.read(cx).value().is_empty());
-            empty_user.unwrap_or(&form.password).focus_handle(cx).focus(window, cx);
+            if let Some(first) = empty_user.or(form.password.as_ref()) {
+                first.focus_handle(cx).focus(window, cx);
+            }
         }
         dialog.w(px(420.)).overlay_closable(false).title(title.clone()).child(form.clone())
     });
@@ -226,7 +230,7 @@ impl Login {
         if let Some(user) = user {
             target.set_user(user);
         }
-        let password = self.password.read(cx).value().to_string();
+        let password = self.password.as_ref().map(|p| p.read(cx).value().to_string()).unwrap_or_default();
         window.close_dialog(cx);
         cx.defer(move |cx| then(target, password, cx));
     }
@@ -241,8 +245,13 @@ impl Render for Login {
             .children(
                 self.user.as_ref().map(|user| v_flex().gap_1().child(label("사용자 이름")).child(Input::new(user))),
             )
-            .child(v_flex().gap_1().child(label("비밀번호")).child(Input::new(&self.password).mask_toggle()))
-            .child(div().text_xs().text_color(muted).child("비밀번호는 저장하지 않습니다."))
+            .children(self.password.as_ref().map(|password| {
+                v_flex().gap_1().child(label("비밀번호")).child(Input::new(password).mask_toggle())
+            }))
+            .child(div().text_xs().text_color(muted).child(match self.password {
+                Some(_) => "비밀번호는 저장하지 않습니다.",
+                None => "비밀번호나 개인키 암호는 서버에 연결한 뒤 필요하면 묻습니다.",
+            }))
             .children(self.error.map(|e| div().text_sm().text_color(cx.theme().danger).child(e)))
             .child(
                 h_flex()
@@ -251,6 +260,118 @@ impl Render for Login {
                     .child(Button::new("cancel").ghost().label("취소").on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(Button::new("connect").primary().label("연결").on_click(
                         cx.listener(|this, _, window, cx| this.connect(window, cx)),
+                    )),
+            )
+    }
+}
+
+// ── SSH 로그인 질문 ─────────────────────────────────────────────────────
+
+struct Answers {
+    prompt: Option<Prompt>,
+    text: String,
+    error: Option<String>,
+    fields: Vec<(Field, Entity<InputState>)>,
+    _subs: Vec<Subscription>,
+}
+
+/// SSH로 로그인하는 중에 필요한 값을 묻습니다. 창을 그냥 닫으면 로그인을 취소합니다.
+pub fn prompt(mut prompt: Prompt, window: &mut Window, cx: &mut App) {
+    if prompt.answer.is_closed() {
+        return;
+    }
+    let title = format!("{} 로그인", prompt.account);
+    let form = cx.new(|cx: &mut Context<Answers>| {
+        let fields: Vec<_> = std::mem::take(&mut prompt.fields)
+            .into_iter()
+            .map(|field| {
+                let input = cx.new(|cx| InputState::new(window, cx).masked(field.secret));
+                (field, input)
+            })
+            .collect();
+        let subs = fields.iter().enumerate().map(|(i, (_, input))| {
+            cx.subscribe_in(input, window, move |this: &mut Answers, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    // 마지막 칸이 아니면 다음 칸으로 갑니다.
+                    match this.fields.get(i + 1) {
+                        Some((_, next)) => next.focus_handle(cx).focus(window, cx),
+                        None => this.send(window, cx),
+                    }
+                }
+            })
+        });
+        let subs = subs.collect();
+        let (text, error) = (std::mem::take(&mut prompt.text), prompt.error.take());
+        Answers { prompt: Some(prompt), text, error, fields, _subs: subs }
+    });
+    let waiting = form.downgrade();
+    let focus = Cell::new(true);
+    let dialog = window.open_dialog(cx, move |dialog, window, cx| {
+        if focus.replace(false) && let Some((_, first)) = form.read(cx).fields.first() {
+            first.focus_handle(cx).focus(window, cx);
+        }
+        dialog.w(px(460.)).overlay_closable(false).title(title.clone()).child(form.clone())
+    });
+    // 탭을 닫거나 서버가 끊으면 답이 필요 없으므로 창도 닫습니다.
+    window
+        .spawn(cx, async move |cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                let gone = waiting.read_with(cx, |form, _| form.prompt.as_ref().map(|p| p.answer.is_closed()));
+                match gone {
+                    Ok(Some(false)) => {}
+                    Ok(Some(true)) => {
+                        let _ = cx.update(|window, cx| window.close_dialog_by_id(dialog, cx));
+                        return;
+                    }
+                    Ok(None) | Err(_) => return,
+                }
+            }
+        })
+        .detach();
+}
+
+impl Answers {
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prompt) = self.prompt.take() {
+            let answers = self.fields.iter().map(|(_, input)| input.read(cx).value().to_string()).collect();
+            let _ = prompt.answer.send(answers);
+            window.close_dialog(cx);
+        }
+    }
+}
+
+impl Render for Answers {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .gap_3()
+            .when(!self.text.is_empty(), |form| {
+                form.child(
+                    v_flex()
+                        .id("about")
+                        .max_h(px(200.))
+                        .overflow_y_scroll()
+                        .text_sm()
+                        .children(self.text.lines().map(|line| div().child(line.to_owned()))),
+                )
+            })
+            .children(self.error.clone().map(|e| div().text_sm().text_color(cx.theme().danger).child(e)))
+            .children(self.fields.iter().map(|(field, input)| {
+                let input = Input::new(input);
+                v_flex()
+                    .gap_1()
+                    .child(div().text_xs().text_color(muted).child(field.label.clone()))
+                    .child(if field.secret { input.mask_toggle() } else { input })
+            }))
+            .child(div().text_xs().text_color(muted).child("입력한 값은 저장하지 않습니다."))
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(Button::new("cancel").ghost().label("취소").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("send").primary().label("확인").on_click(
+                        cx.listener(|this, _, window, cx| this.send(window, cx)),
                     )),
             )
     }

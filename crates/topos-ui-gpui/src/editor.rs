@@ -10,7 +10,7 @@ use topos_core::local_shell::{LocalShellOption, detect_local_shells};
 use topos_core::profile::{Profile, Protocol, Target, valid_host};
 use topos_core::settings::SettingsData;
 
-use crate::options::{FIELDS, OptionsForm, setting_row};
+use crate::options::{FIELDS, KEY_FILE, OptionsForm, setting_row};
 use crate::store::{Store, store};
 use crate::{theme, workspace};
 
@@ -309,6 +309,19 @@ impl Editor {
                 .when(matches!(protocol, Protocol::Ssh | Protocol::Rdp), |form| {
                     form.child(line("사용자 이름", &self.user, cx))
                 })
+                .when(protocol == Protocol::Ssh, |form| {
+                    let control = self.options.update(cx, |options, cx| options.file(KEY_FILE, false, cx));
+                    let muted = cx.theme().muted_foreground;
+                    form.child(
+                        v_flex()
+                            .gap_1()
+                            .child(div().text_xs().text_color(muted).child("개인키 파일"))
+                            .child(control)
+                            .child(div().text_xs().text_color(muted).child(
+                                "비우면 SSH agent의 키를 쓰고, 없으면 비밀번호를 묻습니다.",
+                            )),
+                    )
+                })
                 .when(protocol == Protocol::Rdp, |form| {
                     form.child(
                         v_flex()
@@ -335,7 +348,7 @@ impl Editor {
         let rows: Vec<_> = FIELDS
             .iter()
             .enumerate()
-            .filter(|(_, f)| f.protocol == self.protocol && !f.tuning)
+            .filter(|(i, f)| f.protocol == self.protocol && !f.tuning && *i != KEY_FILE)
             .map(|(i, f)| {
                 let control = self.options.update(cx, |form, cx| form.control(i, cx));
                 setting_row(f.label, f.help, control, cx)

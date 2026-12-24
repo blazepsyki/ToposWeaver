@@ -86,9 +86,9 @@ impl FilesTab {
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.link = Link::Connecting;
         self.remote.update(cx, |pane, cx| pane.detach(cx));
-        let (login, trust) = (self.login.clone(), store(cx).trust.clone());
+        let (login, trust, prompts) = (self.login.clone(), store(cx).trust.clone(), store(cx).prompts.clone());
         let opened = spawn(cx, async move {
-            let client = Client::connect(login, trust).await?;
+            let client = Client::connect(login, trust, prompts).await?;
             let sftp = Sftp::open(&client).await?;
             Ok((client, sftp))
         });
@@ -97,6 +97,7 @@ impl FilesTab {
                 Ok((client, sftp)) => {
                     let _ = this.update_in(cx, |this, window, cx| {
                         this.link = Link::Connected;
+                        this.login.secrets = client.secrets().clone();
                         this.remote.update(cx, |pane, cx| pane.attach(Fs::Remote(sftp), window, cx));
                         cx.notify();
                     });

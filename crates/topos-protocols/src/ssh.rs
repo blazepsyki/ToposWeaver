@@ -16,8 +16,11 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
-use topos_core::connection::{ConnectionEvent, ConnectionInput};
+use topos_core::connection::{ConnectionEvent, ConnectionInput, Secrets};
+use topos_core::settings::SettingsData;
 
+use crate::Hooks;
+use crate::ssh_auth::{Agent, Prompts, Session};
 use crate::task::{CONNECT_LIMIT, within, within_unless};
 use crate::trust::{Kind, Recorded, Trust};
 
@@ -26,9 +29,30 @@ pub struct Login {
     pub host: String,
     pub port: u16,
     pub user: String,
-    pub password: String,
+    /// 이미 아는 값입니다. 비어 있으면 필요할 때 묻습니다.
+    pub secrets: Secrets,
+    /// 개인키 파일입니다. 지정하면 이 키만 씁니다. 공개키 파일이면 agent에서 짝이 되는 개인키를 찾습니다.
+    pub key_file: String,
+    pub agent: Agent,
+    /// 서버에서 이 컴퓨터의 agent를 쓸 수 있게 합니다. 터미널에만 적용합니다.
+    pub forward_agent: bool,
     /// 초 단위이며 0이면 보내지 않습니다.
     pub keepalive: u64,
+}
+
+impl Login {
+    pub fn new(host: String, port: u16, user: String, secrets: Secrets, settings: &SettingsData) -> Self {
+        Self {
+            host,
+            port,
+            user,
+            secrets,
+            key_file: settings.ssh_key_file.clone(),
+            agent: if settings.ssh_use_agent { Agent::Default } else { Agent::Off },
+            forward_agent: settings.ssh_use_agent_forwarding,
+            keepalive: settings.ssh_keepalive.parse().unwrap_or(0),
+        }
+    }
 }
 
 /// 화면에 그대로 보여 줄 수 있는 오류입니다.
@@ -53,6 +77,8 @@ struct Handler {
     /// 로그인하기 전에 접속을 그만두면 취소됩니다.
     given_up: CancellationToken,
     forwards: RemoteForwards,
+    /// 서버에 전달하기로 한 agent입니다.
+    agent: Option<Agent>,
 }
 
 impl client::Handler for Handler {
@@ -110,6 +136,24 @@ impl client::Handler for Handler {
         });
         Ok(())
     }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+        _: &mut client::Session,
+    ) -> Result<(), Error> {
+        let agent = self.agent.clone();
+        tokio::spawn(async move {
+            // 전달을 켜지 않았는데 서버가 요청하면 거절합니다.
+            let Some(agent) = agent else {
+                return reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
+            };
+            reply.accept().await;
+            agent.relay(channel.into_stream()).await;
+        });
+        Ok(())
+    }
 }
 
 /// `given_up`이 취소되면 서버가 끊은 것처럼 읽기를 끝내는 TCP 연결입니다. russh는 키를 교환하는 작업을 따로
@@ -147,44 +191,49 @@ impl AsyncWrite for Wire {
 pub struct Client {
     handle: Arc<client::Handle<Handler>>,
     forwards: RemoteForwards,
+    secrets: Arc<Secrets>,
 }
 
 impl Client {
-    /// 접속해 로그인합니다. 서버가 응답하지 않으면 그만두며, 서버를 믿을지 묻는 동안은 기다립니다.
-    pub async fn connect(login: Login, trust: Trust) -> Result<Self, String> {
+    /// 접속해 로그인합니다. 서버가 응답하지 않으면 그만두며, 사용자나 agent의 답을 기다리는 동안은 시간을 세지
+    /// 않습니다.
+    pub async fn connect(login: Login, trust: Trust, prompts: Prompts) -> Result<Self, String> {
         let (asking, paused) = watch::channel(false);
-        within_unless(CONNECT_LIMIT, paused, Self::log_in(login, trust, asking)).await
+        within_unless(CONNECT_LIMIT, paused, Self::log_in(login, trust, prompts, asking)).await
     }
 
-    async fn log_in(login: Login, trust: Trust, asking: watch::Sender<bool>) -> Result<Self, String> {
-        let Login { host, port, user, password, keepalive } = login;
+    async fn log_in(login: Login, trust: Trust, prompts: Prompts, asking: watch::Sender<bool>) -> Result<Self, String> {
+        let (host, port) = (login.host.clone(), login.port);
         let config = client::Config {
-            keepalive_interval: (keepalive > 0).then(|| Duration::from_secs(keepalive)),
+            keepalive_interval: (login.keepalive > 0).then(|| Duration::from_secs(login.keepalive)),
             ..Default::default()
         };
         let forwards = RemoteForwards::default();
         let given_up = CancellationToken::new();
-        let handler = Handler { host: host.clone(), port, trust, asking, given_up: given_up.clone(), forwards: forwards.clone() };
+        let handler = Handler {
+            host: host.clone(),
+            port,
+            trust,
+            asking: asking.clone(),
+            given_up: given_up.clone(),
+            forwards: forwards.clone(),
+            agent: login.forward_agent.then(|| login.agent.clone()),
+        };
         // 이 함수가 끝나기 전에 그만두면 취소합니다.
         let guard = given_up.clone().drop_guard();
         let tcp = TcpStream::connect((host.as_str(), port)).await.map_err(|e| format!("접속하지 못했습니다: {e}"))?;
         let _ = tcp.set_nodelay(true);
         let wire = Wire { tcp, given_up: Box::pin(given_up.cancelled_owned()) };
         let mut handle = client::connect_stream(Arc::new(config), wire, handler).await.map_err(|Error(e)| e)?;
-        match handle.authenticate_password(user, password).await {
-            Ok(client::AuthResult::Success) => {
-                guard.disarm();
-                Ok(Self { handle: Arc::new(handle), forwards })
-            }
-            Ok(client::AuthResult::Failure { remaining_methods, .. }) => {
-                Err(if remaining_methods.contains(&russh::MethodKind::Password) {
-                    "사용자 이름이나 비밀번호가 맞지 않습니다.".into()
-                } else {
-                    "이 서버는 비밀번호 로그인을 허용하지 않습니다.".into()
-                })
-            }
-            Err(e) => Err(e.to_string()),
-        }
+        let session = Session { handle: &mut handle, login: &login, prompts: &prompts, asking: &asking };
+        let secrets = session.log_in().await?;
+        guard.disarm();
+        Ok(Self { handle: Arc::new(handle), forwards, secrets: Arc::new(secrets) })
+    }
+
+    /// 로그인에 쓴 값입니다. 같은 서버에 다시 로그인할 때 씁니다.
+    pub fn secrets(&self) -> &Secrets {
+        &self.secrets
     }
 
     pub fn is_closed(&self) -> bool {
@@ -262,20 +311,18 @@ enum State {
     Finished,
 }
 
-/// 터미널을 엽니다. 로그인하면 `shared`로 연결을 넘겨 다른 기능이 함께 쓰게 합니다.
+/// 터미널을 엽니다. 로그인하면 `hooks.ssh`로 연결을 넘겨 다른 기능이 함께 쓰게 합니다.
 pub fn connect_and_subscribe(
     login: Login,
     terminal_type: String,
-    trust: Trust,
-    shared: Option<mpsc::UnboundedSender<Client>>,
+    hooks: Hooks,
 ) -> futures::stream::BoxStream<'static, ConnectionEvent> {
     futures::stream::unfold(State::Init, move |state| {
-        let (login, trust) = (login.clone(), trust.clone());
-        let (terminal_type, shared) = (terminal_type.clone(), shared.clone());
+        let (login, terminal_type, hooks) = (login.clone(), terminal_type.clone(), hooks.clone());
         async move {
             let failed = |e: String| Some((ConnectionEvent::Error(e), State::Finished));
             match state {
-                State::Init => match Client::connect(login, trust).await {
+                State::Init => match Client::connect(login, hooks.trust, hooks.prompts).await {
                     Ok(client) => {
                         let text = b"Authenticated...\r\n".to_vec();
                         Some((ConnectionEvent::Data(text), State::Authenticated(CloseOnDrop(client))))
@@ -287,6 +334,9 @@ pub fn connect_and_subscribe(
                         let channel = client.0.channel().await?;
                         let text = |e: russh::Error| e.to_string();
                         channel.request_pty(true, &terminal_type, 80, 24, 0, 0, &[]).await.map_err(text)?;
+                        if login.forward_agent {
+                            channel.agent_forward(true).await.map_err(text)?;
+                        }
                         channel.request_shell(true).await.map_err(text)?;
                         Ok(channel)
                     };
@@ -294,7 +344,7 @@ pub fn connect_and_subscribe(
                         Ok(channel) => channel.split(),
                         Err(e) => return failed(e),
                     };
-                    if let Some(shared) = shared {
+                    if let Some(shared) = hooks.ssh {
                         let _ = shared.send(client.0.clone());
                     }
                     let (tx, rx) = mpsc::unbounded_channel::<ConnectionInput>();

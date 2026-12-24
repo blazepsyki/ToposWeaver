@@ -12,6 +12,7 @@ use gpui_component::{
     ActiveTheme as _, Icon, Placement, Root, Selectable as _, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit_assets::IconName;
+use topos_core::connection::Secrets;
 use topos_core::profile::{Profile, Target};
 use topos_core::settings::SettingsData;
 
@@ -70,7 +71,7 @@ pub struct Workspace {
     files: Entity<Files>,
     tunnels: Entity<TunnelsPanel>,
     status: Entity<Status>,
-    _questions: Task<()>,
+    _questions: [Task<()>; 2],
     focus: FocusHandle,
     overview: bool,
     _tick: Task<()>,
@@ -88,7 +89,7 @@ pub fn with_workspace(cx: &mut App, f: impl FnOnce(&mut Workspace, &mut Window, 
 pub fn open_profile(id: u64, window: &mut Window, cx: &mut App) {
     let Some(p) = store(cx).profiles.get(id).cloned() else { return };
     let Profile { name, target, options, .. } = p;
-    start(Open { name, target, profile: Some(id), options, password: String::new() }, window, cx);
+    start(Open { name, target, profile: Some(id), options, secrets: Secrets::default() }, window, cx);
 }
 
 /// 저장하지 않은 주소를 엽니다.
@@ -98,13 +99,13 @@ pub fn open_target(target: Target, window: &mut Window, cx: &mut App) {
 
 pub fn open_named(name: String, target: Target, window: &mut Window, cx: &mut App) {
     let options: SettingsData = store(cx).settings.clone();
-    start(Open { name, target, profile: None, options, password: String::new() }, window, cx);
+    start(Open { name, target, profile: None, options, secrets: Secrets::default() }, window, cx);
 }
 
 fn start(open: Open, window: &mut Window, cx: &mut App) {
     if open.target.needs_login() {
         dialogs::login(open.target.clone(), window, cx, move |target, password, cx| {
-            launch(Open { target, password, ..open }, cx);
+            launch(Open { target, secrets: Secrets::password(password), ..open }, cx);
         });
     } else {
         cx.defer(move |cx| launch(open, cx));
@@ -292,6 +293,12 @@ impl Workspace {
                 let _ = cx.update(|window, cx| dialogs::trust(question, window, cx));
             }
         });
+        let mut asked = cx.global_mut::<Store>().asked.take();
+        let prompts = cx.spawn_in(window, async move |_, cx| {
+            while let Some(prompt) = async { asked.as_mut()?.recv().await }.await {
+                let _ = cx.update(|window, cx| dialogs::prompt(prompt, window, cx));
+            }
+        });
         let this = Self {
             dock,
             _skin: skin,
@@ -300,7 +307,7 @@ impl Workspace {
             files: cx.new(|cx| Files::new(window, cx)),
             tunnels: cx.new(TunnelsPanel::new),
             status: cx.new(Status::new),
-            _questions: questions,
+            _questions: [questions, prompts],
             focus: cx.focus_handle(),
             overview: false,
             _tick: tick,

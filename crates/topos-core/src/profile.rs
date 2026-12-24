@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::connection::ConnectRequest;
+use crate::connection::{ConnectRequest, Secrets};
 use crate::files;
 use crate::local_shell::LocalShellOption;
 use crate::settings::SettingsData;
@@ -128,9 +128,14 @@ impl Target {
         }
     }
 
-    /// 연결 전에 받아야 할 값입니다. SSH와 RDP는 사용자 이름도 필요합니다.
+    /// 연결 전에 로그인 정보를 받아야 하는지입니다. SSH는 사용자 이름만 있으면 됩니다. 나머지는 연결한 뒤에
+    /// 서버가 요구할 때 묻습니다.
     pub fn needs_login(&self) -> bool {
-        matches!(self, Self::Ssh { .. } | Self::Rdp { .. } | Self::Vnc { .. })
+        match self {
+            Self::Ssh { user, .. } => user.is_empty(),
+            Self::Rdp { .. } | Self::Vnc { .. } => true,
+            _ => false,
+        }
     }
 
     pub fn user(&self) -> Option<&str> {
@@ -147,9 +152,10 @@ impl Target {
     }
 
     /// `viewport`는 RDP 화면 크기를 정하지 않았을 때 쓸 패널 크기입니다.
-    pub fn request(&self, password: String, viewport: (u16, u16)) -> ConnectRequest {
+    pub fn request(&self, secrets: Secrets, viewport: (u16, u16)) -> ConnectRequest {
+        let password = secrets.password.clone();
         match self.clone() {
-            Self::Ssh { host, port, user } => ConnectRequest::Ssh { host, port, user, password },
+            Self::Ssh { host, port, user } => ConnectRequest::Ssh { host, port, user, secrets },
             Self::Rdp { host, port, user, width, height } => {
                 let (width, height) = if width == 0 || height == 0 { viewport } else { (width, height) };
                 // RDP의 화면 폭은 짝수여야 합니다.
@@ -409,7 +415,7 @@ mod tests {
     fn rdp_request_uses_the_panel_size_unless_fixed() {
         let size = |width, height| {
             let target = Target::Rdp { host: "h".into(), port: 3389, user: "u".into(), width, height };
-            match target.request(String::new(), (1279, 100)) {
+            match target.request(Secrets::default(), (1279, 100)) {
                 ConnectRequest::Rdp { width, height, .. } => (width, height),
                 _ => unreachable!(),
             }

@@ -39,10 +39,24 @@ pub enum RemoteMouseButton {
     Middle,
 }
 
+/// 메모리에만 두는 로그인 값입니다. 비어 있으면 모르는 값입니다. `Debug`와 `Serialize`를 구현하지 않습니다.
+#[derive(Clone, Default, PartialEq)]
+pub struct Secrets {
+    pub password: String,
+    /// SSH 개인키 파일의 암호입니다.
+    pub passphrase: String,
+}
+
+impl Secrets {
+    pub fn password(password: String) -> Self {
+        Self { password, ..Self::default() }
+    }
+}
+
 /// 화면에서 연결을 시작할 때 넘기는 값입니다. 비밀번호가 있으므로 `Debug`를 구현하지 않습니다.
 #[derive(Clone)]
 pub enum ConnectRequest {
-    Ssh { host: String, port: u16, user: String, password: String },
+    Ssh { host: String, port: u16, user: String, secrets: Secrets },
     Telnet { host: String, port: u16 },
     Serial { port_name: String, baud: u32 },
     Local(LocalShellOption),

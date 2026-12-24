@@ -3,7 +3,7 @@
 use iced::widget::operation::focus;
 use iced::{window, Task};
 
-use topos_core::connection::{self, ConnectRequest};
+use topos_core::connection::{self, ConnectRequest, Secrets};
 use topos_core::display::RemoteDisplayState;
 use topos_core::local_shell::LocalShellOption;
 use topos_core::session::{Screen, Session};
@@ -213,7 +213,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 host: state.ssh_host.clone(),
                 port: state.ssh_port.parse().unwrap_or(22),
                 user: state.ssh_user.clone(),
-                password: state.ssh_pass.clone(),
+                secrets: Secrets::password(state.ssh_pass.clone()),
             };
             start_connection(state, request)
         }

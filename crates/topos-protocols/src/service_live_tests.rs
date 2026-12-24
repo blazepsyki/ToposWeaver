@@ -15,6 +15,8 @@ use topos_core::connection::{ConnectionEvent, ConnectionInput};
 use topos_core::tunnel::{Tunnel, TunnelKind};
 
 use crate::live_tests::{env, login, port, trust};
+use crate::Hooks;
+use crate::ssh_auth::Prompts;
 use crate::sftp::{CANCELLED, Progress, RemotePath, Sftp, join};
 use crate::ssh::{Client, Login, connect_and_subscribe};
 use crate::trust::{Question, Trust};
@@ -26,7 +28,7 @@ fn account() -> Login {
 }
 
 async fn client() -> Client {
-    Client::connect(account(), trust()).await.unwrap()
+    Client::connect(account(), trust(), Prompts::default()).await.unwrap()
 }
 
 /// 시험이 끝나면 지우는 로컬 폴더입니다.
@@ -51,7 +53,7 @@ impl Drop for Temp {
 #[ignore = "실제 SSH 서버가 필요합니다"]
 async fn terminal_shares_its_connection() {
     let (tx, mut shared) = tokio::sync::mpsc::unbounded_channel();
-    let mut events = connect_and_subscribe(account(), "xterm".into(), trust(), Some(tx));
+    let mut events = connect_and_subscribe(account(), "xterm".into(), Hooks { trust: trust(), ssh: Some(tx), ..Default::default() });
     let input = loop {
         match events.next().await.unwrap() {
             ConnectionEvent::Connected(input) => break input,
@@ -260,11 +262,77 @@ async fn unknown_server_is_asked_before_the_password_is_sent() {
         }
         seen
     });
-    let refused = Client::connect(account(), trust.clone()).await.err().unwrap();
+    let refused = Client::connect(account(), trust.clone(), Prompts::default()).await.err().unwrap();
     assert!(refused.contains("신뢰하지 않아"), "{refused}");
-    Client::connect(account(), trust.clone()).await.unwrap();
-    Client::connect(account(), trust.clone()).await.unwrap();
+    Client::connect(account(), trust.clone(), Prompts::default()).await.unwrap();
+    Client::connect(account(), trust.clone(), Prompts::default()).await.unwrap();
     drop(trust);
     let seen = asked.await.unwrap();
     assert!(seen.len() == 2 && seen[0] == seen[1] && seen[0].starts_with("SHA256:"), "{seen:?}");
+}
+
+/// 서버의 `ssh-keygen`과 `puttygen`이 만든 키로 로그인합니다. 키와 사용자는 setup.sh가 만듭니다.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn real_key_files_and_mfa() {
+    use crate::ssh_auth_tests::{File, answering};
+    let client = client().await;
+    for name in ["ed25519", "rsa.pem", "ecdsa", "ed25519.ppk", "rsa.ppk"] {
+        let file = File::new(&client.exec(&format!("cat keys/{name}")).await.unwrap());
+        let login = Login { key_file: file.path(), user: "keyonly".into(), ..account() };
+        let (prompts, asked) = answering(&["wrong", "test-key"]);
+        let key = Client::connect(login.clone(), trust(), prompts).await.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(key.exec("whoami").await.unwrap(), "keyonly\n", "{name}");
+        assert_eq!(asked.await.unwrap().len(), if name == "ecdsa" { 0 } else { 2 }, "{name}");
+        // 같은 값으로 다시 연결하면 묻지 않으며, 파일 전송도 됩니다.
+        let again = Login { secrets: key.secrets().clone(), ..login };
+        let again = Client::connect(again, trust(), Prompts::default()).await.unwrap();
+        Sftp::open(&again).await.unwrap();
+    }
+    // 개인키와 서버의 질문을 모두 통과해야 하는 사용자입니다. 틀린 비밀번호 뒤에 다시 묻습니다.
+    let file = File::new(&client.exec("cat keys/ecdsa").await.unwrap());
+    let password: &'static str = std::env::var("TOPOS_TEST_PASSWORD").unwrap().leak();
+    let answers: &'static [&'static str] = Box::leak(Box::new(["wrong", password]));
+    let login = Login { key_file: file.path(), user: "mfa".into(), secrets: Default::default(), ..account() };
+    let (prompts, asked) = answering(answers);
+    let mfa = Client::connect(login, trust(), prompts).await.unwrap();
+    assert_eq!(mfa.exec("whoami").await.unwrap(), "mfa\n");
+    assert_eq!(asked.await.unwrap().len(), 2);
+    // 키가 없으면 이유를 알립니다.
+    let login = Login { user: "keyonly".into(), ..account() };
+    let refused = Client::connect(login, trust(), Prompts::default()).await.err().unwrap();
+    assert!(refused.contains("개인키 로그인만 허용합니다"), "{refused}");
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn agent_is_forwarded_to_a_real_shell() {
+    use crate::ssh_auth_tests::{agent, new_key};
+    let agent = agent(true, &[&new_key()]).await;
+    for (forward_agent, expected) in [(true, "(ED25519)"), (false, "Could not open a connection")] {
+        let login = Login { agent: agent.clone(), forward_agent, ..account() };
+        let mut events = connect_and_subscribe(login, "xterm".into(), Hooks { trust: trust(), ..Default::default() });
+        let (mut text, mut input) = (String::new(), None);
+        let found = async {
+            while let Some(event) = events.next().await {
+                match event {
+                    ConnectionEvent::Connected(tx) => {
+                        tx.send(ConnectionInput::Data(b"ssh-add -l\n".to_vec())).unwrap();
+                        input = Some(tx);
+                    }
+                    ConnectionEvent::Data(data) => text.push_str(&String::from_utf8_lossy(&data)),
+                    other => panic!("{other:?}"),
+                }
+                if text.contains(expected) {
+                    return true;
+                }
+            }
+            false
+        };
+        let found = tokio::time::timeout(Duration::from_secs(10), found).await;
+        assert_eq!(found, Ok(true), "{text}");
+        drop(input);
+    }
 }

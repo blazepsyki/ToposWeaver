@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsToggleKey {
     AutoReconnect,
+    SshUseAgent,
     UseAgentForwarding,
     EchoLocally,
     HardwareFlowControl,
@@ -27,6 +28,7 @@ pub enum SettingsTextKey {
     CommonTimeout,
     SshKeepAliveInterval,
     SshTerminalType,
+    SshKeyFile,
     TelnetLineEnding,
     SerialDataBits,
     SerialStopBits,
@@ -54,6 +56,9 @@ pub struct SettingsData {
     // ── Bool toggles ────────────────────────────────────────────────────
     #[serde(skip_serializing_if = "is_false")]
     pub auto_reconnect: bool,
+
+    #[serde(skip_serializing_if = "is_true")]
+    pub ssh_use_agent: bool,
 
     #[serde(skip_serializing_if = "is_false")]
     pub ssh_use_agent_forwarding: bool,
@@ -103,6 +108,10 @@ pub struct SettingsData {
 
     #[serde(skip_serializing_if = "is_default_xterm256color")]
     pub ssh_terminal_type: String,
+
+    /// 개인키 파일의 경로입니다. 비어 있으면 agent의 키를 씁니다.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ssh_key_file: String,
 
     #[serde(skip_serializing_if = "is_default_crlf")]
     pub telnet_line_ending: String,
@@ -182,6 +191,7 @@ impl Default for SettingsData {
     fn default() -> Self {
         Self {
             auto_reconnect: false,
+            ssh_use_agent: true,
             ssh_use_agent_forwarding: false,
             telnet_echo_locally: true,
             serial_hardware_flow_control: false,
@@ -198,6 +208,7 @@ impl Default for SettingsData {
             common_timeout: "30".to_string(),
             ssh_keepalive: "0".to_string(),
             ssh_terminal_type: "xterm-256color".to_string(),
+            ssh_key_file: String::new(),
             telnet_line_ending: "CRLF".to_string(),
             serial_data_bits: "8".to_string(),
             serial_stop_bits: "1".to_string(),
@@ -225,6 +236,7 @@ impl SettingsData {
     pub fn toggle_value(&self, key: SettingsToggleKey) -> bool {
         match key {
             SettingsToggleKey::AutoReconnect => self.auto_reconnect,
+            SettingsToggleKey::SshUseAgent => self.ssh_use_agent,
             SettingsToggleKey::UseAgentForwarding => self.ssh_use_agent_forwarding,
             SettingsToggleKey::EchoLocally => self.telnet_echo_locally,
             SettingsToggleKey::HardwareFlowControl => self.serial_hardware_flow_control,
@@ -244,6 +256,7 @@ impl SettingsData {
     pub fn toggle(&mut self, key: SettingsToggleKey) {
         match key {
             SettingsToggleKey::AutoReconnect => self.auto_reconnect = !self.auto_reconnect,
+            SettingsToggleKey::SshUseAgent => self.ssh_use_agent = !self.ssh_use_agent,
             SettingsToggleKey::UseAgentForwarding => self.ssh_use_agent_forwarding = !self.ssh_use_agent_forwarding,
             SettingsToggleKey::EchoLocally => self.telnet_echo_locally = !self.telnet_echo_locally,
             SettingsToggleKey::HardwareFlowControl => self.serial_hardware_flow_control = !self.serial_hardware_flow_control,
@@ -265,6 +278,7 @@ impl SettingsData {
             SettingsTextKey::CommonTimeout => &self.common_timeout,
             SettingsTextKey::SshKeepAliveInterval => &self.ssh_keepalive,
             SettingsTextKey::SshTerminalType => &self.ssh_terminal_type,
+            SettingsTextKey::SshKeyFile => &self.ssh_key_file,
             SettingsTextKey::TelnetLineEnding => &self.telnet_line_ending,
             SettingsTextKey::SerialDataBits => &self.serial_data_bits,
             SettingsTextKey::SerialStopBits => &self.serial_stop_bits,
@@ -302,6 +316,7 @@ impl SettingsData {
             SettingsTextKey::CommonTimeout => self.common_timeout = value,
             SettingsTextKey::SshKeepAliveInterval => self.ssh_keepalive = value,
             SettingsTextKey::SshTerminalType => self.ssh_terminal_type = value,
+            SettingsTextKey::SshKeyFile => self.ssh_key_file = value,
             SettingsTextKey::TelnetLineEnding => self.telnet_line_ending = value,
             SettingsTextKey::SerialDataBits => self.serial_data_bits = value,
             SettingsTextKey::SerialStopBits => self.serial_stop_bits = value,

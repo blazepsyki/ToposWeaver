@@ -50,8 +50,8 @@ pub struct Trust {
     ask: Option<mpsc::UnboundedSender<Question>>,
 }
 
-/// 한 번에 하나만 묻습니다. 같은 서버에 동시에 연결해도 한 번만 묻게 됩니다.
-static ASKING: Mutex<()> = Mutex::const_new(());
+/// 한 번에 하나만 묻습니다. 같은 서버에 동시에 연결해도 한 번만 묻게 됩니다. 로그인 값을 물을 때도 함께 씁니다.
+pub(crate) static ASKING: Mutex<()> = Mutex::const_new(());
 
 impl Default for Trust {
     fn default() -> Self {

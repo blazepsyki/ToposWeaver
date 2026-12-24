@@ -144,7 +144,11 @@ fn bookmark(value: &str) -> Result<(Target, SettingsData, Vec<&'static str>), St
             if !field(8).is_empty() {
                 lost.push("SSH 게이트웨이");
             }
-            if !field(14).is_empty() {
+            // `_ProfileDir_`처럼 MobaXterm만 아는 이름으로 시작하는 경로는 쓸 수 없습니다.
+            let key = unescape(field(14));
+            if std::path::Path::new(&key).is_absolute() {
+                options.ssh_key_file = key;
+            } else if !key.is_empty() {
                 lost.push("개인 키");
             }
             if set(19) {
@@ -228,7 +232,8 @@ ssh22:deploy@web01.example.test=SECRET
         assert_eq!(import.profiles[2].options.rdp_color_depth, "16");
         assert!(import.profiles[3].options.vnc_view_only);
         assert_eq!(import.skipped.len(), 3);
-        assert_eq!(import.notes, ["web 01: 시작 명령, SSH 게이트웨이, 개인 키 설정은 가져오지 않았습니다."]);
+        assert_eq!(import.notes, ["web 01: 시작 명령, SSH 게이트웨이 설정은 가져오지 않았습니다."]);
+        assert_eq!(import.profiles[1].options.ssh_key_file, r"C:\k.ppk");
         let all = format!("{:?}{:?}{:?}", import.profiles, import.skipped, import.notes);
         assert!(!all.contains("SECRET"));
     }

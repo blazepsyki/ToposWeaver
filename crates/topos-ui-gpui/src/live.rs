@@ -10,7 +10,7 @@ use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Entity, Task, W
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
-use topos_core::connection::{ConnectionEvent, RemoteInput, RemoteMouseButton};
+use topos_core::connection::{ConnectionEvent, RemoteInput, RemoteMouseButton, Secrets};
 use topos_core::profile::{Protocol, Target};
 use topos_core::session::{Screen, Session};
 use topos_core::settings::SettingsData;
@@ -52,9 +52,9 @@ pub struct Live {
     pub ssh: Option<Client>,
     shared: Option<mpsc::UnboundedReceiver<Client>>,
     options: SettingsData,
-    /// 다시 연결할 때만 쓰며 저장하지 않습니다.
-    password: String,
-    /// 이 비밀번호로 연결된 적이 있습니다.
+    /// 다시 연결하거나 같은 서버에 또 연결할 때만 쓰며 저장하지 않습니다.
+    secrets: Secrets,
+    /// 이 값으로 연결된 적이 있습니다.
     verified: bool,
     viewport: (u16, u16),
     pressed: Vec<(u8, bool)>,
@@ -69,11 +69,14 @@ pub struct Open {
     pub target: Target,
     pub profile: Option<u64>,
     pub options: SettingsData,
-    pub password: String,
+    pub secrets: Secrets,
 }
 
 /// 연결을 시작하고 열린 세션 목록에 넣습니다. RDP 클립보드 때문에 화면 스레드에서 불러야 합니다.
-pub fn open(open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> {
+pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> {
+    if open.target.protocol() == Protocol::Ssh {
+        open.secrets = known_secrets(&open.target, &open.options.ssh_key_file, cx);
+    }
     let rt = store(cx).rt.handle().clone();
     let id = cx.update_global::<Store, _>(|store, _| {
         store.next_id += 1;
@@ -81,7 +84,7 @@ pub fn open(open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> {
     });
     let live = cx.new(|cx: &mut Context<Live>| {
         let (keys, received) = unbounded();
-        let request = open.target.request(String::new(), viewport);
+        let request = open.target.request(Secrets::default(), viewport);
         let mut live = Live {
             id,
             name: open.name,
@@ -95,7 +98,7 @@ pub fn open(open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> {
             ssh: None,
             shared: None,
             options: open.options,
-            password: open.password,
+            secrets: open.secrets,
             verified: false,
             viewport,
             pressed: Vec::new(),
@@ -132,33 +135,47 @@ pub fn close(id: u64, cx: &mut App) {
     });
 }
 
-/// 같은 주소와 사용자로 이미 연결한 비밀번호입니다. 메모리에만 있으며 세션을 닫으면 사라집니다.
-fn known_password(target: &Target, cx: &App) -> Option<String> {
-    let lives = store(cx).lives.iter().map(|(_, live)| live.read(cx));
-    let open = lives.into_iter().find(|l| l.verified && l.target == *target).map(|l| l.password.clone());
-    open.or_else(|| store(cx).tunnels.read(cx).password_for(target))
+/// 이미 연결한 세션과 터널이 쓴 로그인 값입니다. 비밀번호는 주소와 사용자가 같을 때, 개인키 암호는 키 파일이 같을
+/// 때 다시 씁니다. 메모리에만 있으며 세션을 닫으면 사라집니다.
+fn known_secrets(target: &Target, key_file: &str, cx: &App) -> Secrets {
+    let store = store(cx);
+    let lives = store.lives.iter().map(|(_, live)| live.read(cx)).filter(|l| l.verified && l.protocol() == Protocol::Ssh);
+    let lives = lives.map(|l| (&l.target, l.options.ssh_key_file.as_str(), &l.secrets));
+    let used: Vec<_> = lives.chain(store.tunnels.read(cx).logins()).collect();
+    let password = used.iter().find(|(t, _, s)| *t == target && !s.password.is_empty());
+    let passphrase = used.iter().find(|(_, k, s)| !key_file.is_empty() && *k == key_file && !s.passphrase.is_empty());
+    Secrets {
+        password: password.map(|(_, _, s)| s.password.clone()).unwrap_or_default(),
+        passphrase: passphrase.map(|(_, _, s)| s.passphrase.clone()).unwrap_or_default(),
+    }
 }
 
-/// 터미널 없이 SSH에 로그인할 정보를 준비합니다. 비밀번호를 모르면 묻습니다. `then`은 서버의 이름과
-/// 로그인 정보를 받습니다.
+/// 터미널 없이 SSH에 로그인할 정보를 준비합니다. 사용자 이름이 없으면 먼저 묻고, 다른 값은 연결하면서 필요할 때
+/// 묻습니다. `then`은 서버의 이름과 로그인 정보를 받습니다.
 pub fn with_ssh_login(
     target: Target,
     window: &mut Window,
     cx: &mut App,
     then: impl FnOnce(String, Login, &mut App) + 'static,
 ) {
-    let finish = move |target: Target, password: String, cx: &mut App| {
-        let Target::Ssh { host, port, user } = &target else { return };
-        let (host, port, user) = (host.clone(), *port, user.clone());
-        let saved = store(cx).profiles.list().iter().find(|p| p.target == target);
-        let options = saved.map_or(&store(cx).settings, |p| &p.options);
-        let keepalive = options.ssh_keepalive.parse().unwrap_or(0);
-        let name = saved.map_or_else(|| target.address(), |p| p.name.clone());
-        then(name, Login { host, port, user, password, keepalive }, cx);
+    // 열린 세션의 설정을 먼저 씁니다. 저장한 세션에는 사용자 이름이 비어 있을 수 있습니다.
+    let open = store(cx).lives.iter().map(|(_, live)| live.read(cx)).find(|l| l.target == target);
+    let saved = store(cx).profiles.list().iter().find(|p| p.target == target);
+    let (name, options) = match (open, saved) {
+        (Some(live), _) => (Some(live.name.clone()), live.options.clone()),
+        (None, Some(profile)) => (Some(profile.name.clone()), profile.options.clone()),
+        (None, None) => (None, store(cx).settings.clone()),
     };
-    match known_password(&target, cx) {
-        Some(password) => cx.defer(move |cx| finish(target, password, cx)),
-        None => dialogs::login(target, window, cx, finish),
+    let finish = move |target: Target, _: String, cx: &mut App| {
+        let secrets = known_secrets(&target, &options.ssh_key_file, cx);
+        let name = name.unwrap_or_else(|| target.address());
+        let Target::Ssh { host, port, user } = target else { return };
+        then(name, Login::new(host, port, user, secrets, &options), cx);
+    };
+    if target.needs_login() {
+        dialogs::login(target, window, cx, finish);
+    } else {
+        cx.defer(move |cx| finish(target, String::new(), cx));
     }
 }
 
@@ -183,7 +200,7 @@ impl Live {
     /// 새로 연결합니다. 이전 연결이 남아 있으면 먼저 끝냅니다.
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         self.stop();
-        let request = self.target.request(self.password.clone(), self.viewport);
+        let request = self.target.request(self.secrets.clone(), self.viewport);
         self.session = Session::new(self.id, &request, self.viewport);
         self.set_palette(cx);
         self.link = Link::Connecting;
@@ -192,7 +209,7 @@ impl Live {
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let (share, shared) = mpsc::unbounded_channel();
         self.shared = Some(shared);
-        let hooks = Hooks { trust: store(cx).trust.clone(), ssh: Some(share) };
+        let hooks = Hooks { trust: store(cx).trust.clone(), prompts: store(cx).prompts.clone(), ssh: Some(share) };
         let mut stream = {
             let _runtime = self.rt.enter();
             topos_protocols::connect(self.id, request, &self.options, hooks)
@@ -263,6 +280,9 @@ impl Live {
                 self.since = Instant::now();
                 self.verified = true;
                 self.ssh = self.shared.as_mut().and_then(|s| s.try_recv().ok());
+                if let Some(ssh) = &self.ssh {
+                    self.secrets = ssh.secrets().clone();
+                }
             }
             ConnectionEvent::Reconnecting(text) => {
                 self.link = Link::Reconnecting(text.clone());

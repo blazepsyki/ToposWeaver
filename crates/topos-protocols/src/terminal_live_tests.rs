@@ -86,7 +86,7 @@ async fn ssh(rows: usize, cols: usize) -> Shell {
         host: env("TOPOS_TEST_HOST", "127.0.0.1"),
         port: env("TOPOS_TEST_SSH_PORT", "33822").parse().unwrap(),
         user: env("TOPOS_TEST_USER", "tester"),
-        password: env("TOPOS_TEST_PASSWORD", ""),
+        secrets: topos_core::connection::Secrets::password(env("TOPOS_TEST_PASSWORD", "")),
     });
     shell.wait("SSH 접속", |s| s.session.is_connected() && s.text().contains('$')).await;
     shell.session.resize_terminal(rows, cols);
@@ -291,5 +291,5 @@ async fn local_cmd_edits_korean() {
 /// 묻지 않고 허용하며 사용자의 자료 폴더에 아무것도 남기지 않습니다.
 fn hooks() -> crate::Hooks {
     let file = std::env::temp_dir().join("topos-live-tests-no-such-file.json");
-    crate::Hooks { trust: crate::trust::Trust::with_file(file, None), ssh: None }
+    crate::Hooks { trust: crate::trust::Trust::with_file(file, None), ..Default::default() }
 }

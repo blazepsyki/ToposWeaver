@@ -73,16 +73,17 @@ flowchart LR
 | [input.rs](../crates/topos-core/src/input.rs) | lock key 상태, secure attention, 글자를 Unicode 입력으로 바꾸는 함수입니다. |
 | [settings.rs](../crates/topos-core/src/settings.rs) | `SettingsData`와 항목별 읽기·변경, JSON 저장·기본값 처리입니다. |
 | [profile.rs](../crates/topos-core/src/profile.rs), [files.rs](../crates/topos-core/src/files.rs) | 저장 세션과 주소 해석, JSON 파일 읽기·쓰기입니다. 임시 파일에 쓴 뒤 교체하며, 세션 파일을 읽지 못하면 덮어쓰지 않습니다. |
-| [moba_import.rs](../crates/topos-core/src/moba_import.rs) | MobaXterm 세션 파일을 저장 세션으로 바꿉니다. 비밀번호는 읽지 않습니다. |
+| [moba_import.rs](../crates/topos-core/src/moba_import.rs) | MobaXterm 세션 파일을 저장 세션으로 바꿉니다. 개인키는 파일 경로만 가져오고 비밀번호는 읽지 않습니다. |
 | [tunnel.rs](../crates/topos-core/src/tunnel.rs) | 저장한 터널과 입력 검사입니다. |
 | [local_shell.rs](../crates/topos-core/src/local_shell.rs) | COMSPEC·PATH에서 셸을 탐지하고 선택 목록을 구성합니다. |
 | [logging.rs](../crates/topos-core/src/logging.rs) | 로그 파일·콘솔 출력과 RDP 추적 설정입니다. |
 
 | `topos-protocols` | 역할 |
 |---|---|
-| [lib.rs](../crates/topos-protocols/src/lib.rs) | `connect`가 요청과 설정, 서버 신뢰 확인(`Hooks`)을 받아 프로토콜별 연결을 시작합니다. tokio runtime 안에서 호출해야 하며, RDP는 화면 스레드에서 호출해야 합니다. |
+| [lib.rs](../crates/topos-protocols/src/lib.rs) | `connect`가 요청과 설정, 서버 신뢰 확인과 로그인 질문(`Hooks`)을 받아 프로토콜별 연결을 시작합니다. tokio runtime 안에서 호출해야 하며, RDP는 화면 스레드에서 호출해야 합니다. |
 | [task.rs](../crates/topos-protocols/src/task.rs) | 연결 작업의 공통 규칙입니다. 끝을 한 번만 알리고, 받는 쪽이 없으면 작업을 끝내며, 접속 시간을 제한합니다. |
 | [trust.rs](../crates/topos-protocols/src/trust.rs) | SSH 서버 키와 RDP 인증서의 지문을 저장한 값과 비교하고, 필요하면 화면에 묻습니다. |
+| [ssh_auth.rs](../crates/topos-protocols/src/ssh_auth.rs) | SSH 로그인입니다. 개인키 파일과 agent, 서버의 질문, 비밀번호를 차례로 쓰고 필요한 값을 화면에 묻습니다. |
 | [sftp.rs](../crates/topos-protocols/src/sftp.rs), [tunnel.rs](../crates/topos-protocols/src/tunnel.rs), [monitor.rs](../crates/topos-protocols/src/monitor.rs) | `ssh::Client` 위에서 동작하는 파일 전송, 터널, Linux 상태 읽기입니다. |
 | [ssh.rs](../crates/topos-protocols/src/ssh.rs), [telnet.rs](../crates/topos-protocols/src/telnet.rs), [serial.rs](../crates/topos-protocols/src/serial.rs), [rdp.rs](../crates/topos-protocols/src/rdp.rs), [vnc.rs](../crates/topos-protocols/src/vnc.rs) | 프로토콜별 연결입니다. |
 | [local.rs](../crates/topos-protocols/src/local.rs), [clipboard.rs](../crates/topos-protocols/src/clipboard.rs) | 로컬 PTY와 Windows RDP clipboard backend입니다. |
@@ -138,12 +139,25 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 
 | 프로토콜 | 현재 구현 | 누락·검증 상태 |
 |---|---|---|
-| [SSH](../crates/topos-protocols/src/ssh.rs) | `russh` password 인증, 서버 키 확인, PTY/shell, keepalive, window change입니다. `Client` 하나를 여러 channel이 함께 쓰며 SFTP·터널·상태 읽기가 이를 사용합니다. | 개인키·agent·MFA·gateway가 없습니다. |
+| [SSH](../crates/topos-protocols/src/ssh.rs) | `russh` 기반의 개인키·agent·keyboard-interactive·password 인증, 서버 키 확인, PTY/shell, keepalive, window change, agent 전달입니다. `Client` 하나를 여러 channel이 함께 쓰며 SFTP·터널·상태 읽기가 이를 사용합니다. | gateway와 OpenSSH 인증서 지원이 없습니다. 실제 agent와 일회용 번호 서버에서 확인하지 않았습니다. |
 | [Telnet](../crates/topos-protocols/src/telnet.rs) | TCP 송수신, 직접 만든 명령 해석, IAC escape, NAWS 전송입니다. | 옵션 협상에 답하지 않고 echo·line ending 설정이 없습니다. 평문 통신입니다. |
 | [Serial](../crates/topos-protocols/src/serial.rs) | 비동기 read/write split, data bits·stop bits·parity·hardware flow control, 포트 목록입니다. | 실물 검증, break·신호 제어가 남아 있습니다. |
 | 로컬 PTY | 탐지한 CMD·PowerShell·Bash 실행, 읽기·쓰기 스레드, 입력·resize, 종료 감지입니다. | WSL 배포판 선택과 자체 Unix runtime이 없습니다. |
 | [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 인증서 지문 확인·공개키 추출 → connect_finalize → ActiveStage입니다. | domain 입력과 접속 중 크기 변경이 없습니다. |
 | [VNC](../crates/topos-protocols/src/vnc.rs) | 접속 제한 시간, 인증, ZRLE·Tight·Raw·DesktopSizePseudo, 선택적 CopyRect·CursorPseudo, view-only·shared·재시도입니다. | JPEG·OS clipboard·SetDesktopSize와 서버별 검증이 남아 있습니다. |
+
+### SSH 로그인
+
+`ssh::Client::connect`가 서버 키를 확인한 뒤 `ssh_auth`가 로그인합니다. terminal, 파일 전송 탭, 터널이 모두 이 경로를 씁니다.
+
+1. 인증 없이 요청해 서버가 허용하는 방식을 받습니다.
+2. 개인키를 씁니다. 파일을 지정했으면 그 키만 쓰며, 같은 키가 agent에 있으면 agent로 서명합니다. 지정하지 않았으면 agent의 키를 4개까지 시도합니다.
+3. 서버가 질문(keyboard-interactive)을 보내면 답합니다. 비밀번호만 묻는 질문에는 이미 아는 비밀번호를 먼저 씁니다.
+4. 비밀번호를 씁니다. 틀리면 다시 묻습니다.
+
+한 방식이 성공해도 서버가 다른 방식을 더 요구하면 계속합니다. 질문은 `Prompts` 채널로 화면에 보내며 한 번에 하나만 표시합니다. 답을 기다리는 동안은 접속 제한 시간을 세지 않습니다. 화면이 없으면(이전 앱) 이미 아는 값만 쓰고 실패를 알립니다.
+
+agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\pipe\openssh-ssh-agent`를 열고 Pageant도 찾습니다. agent 전달을 켜지 않은 세션에서 서버가 agent를 요청하면 거절합니다.
 
 ### RDP 상세
 
@@ -166,7 +180,7 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 
 ## 설정과 저장
 
-파일은 실행 파일 옆 또는 `--data-dir`로 정한 폴더에 둡니다. 비밀번호는 어느 파일에도 저장하지 않습니다.
+파일은 실행 파일 옆 또는 `--data-dir`로 정한 폴더에 둡니다. 비밀번호와 개인키 암호는 어느 파일에도 저장하지 않습니다. 개인키는 파일의 경로만 저장합니다.
 
 | 파일 | 내용 | 읽지 못했을 때 |
 |---|---|---|
@@ -181,9 +195,9 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 
 | 상태 | 설정 |
 |---|---|
-| 연결에 반영됩니다. | SSH keepalive·terminal type, Serial data/stop bits·parity·flow control, RDP NLA·audio·color depth·font smoothing·composition, VNC cursor·CopyRect·shared·view-only·접속 제한 시간·튜닝값입니다. |
+| 연결에 반영됩니다. | SSH 개인키 파일·agent 사용·agent 전달·keepalive·terminal type, Serial data/stop bits·parity·flow control, RDP NLA·audio·color depth·font smoothing·composition, VNC cursor·CopyRect·shared·view-only·접속 제한 시간·튜닝값입니다. |
 | VNC에만 반영됩니다. | 전역 AutoReconnect입니다. |
-| 이전 앱에만 있고 실행에 반영되지 않습니다. | CommonTimeout, SSH UseAgentForwarding, Telnet LineEnding·EchoLocally, Local DefaultShell·StartupArgs·LoginMode, CompactTabStyle입니다. |
+| 이전 앱에만 있고 실행에 반영되지 않습니다. | CommonTimeout, Telnet LineEnding·EchoLocally, Local DefaultShell·StartupArgs·LoginMode, CompactTabStyle입니다. |
 | 이전 앱의 동작하지 않는 화면입니다. | Theme 폰트·색상, View/Help 더미 항목입니다. |
 
 ## 확인된 문제

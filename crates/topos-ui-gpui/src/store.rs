@@ -11,6 +11,7 @@ use topos_core::files;
 use topos_core::profile::ProfileStore;
 use topos_core::settings::{self, SettingsData};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use topos_protocols::ssh_auth::{Prompt, Prompts};
 use topos_protocols::trust::{Question, Trust};
 
 use crate::live::Live;
@@ -82,6 +83,9 @@ pub struct Store {
     pub trust: Trust,
     /// 서버를 믿을지 묻는 요청입니다. 주 창이 가져가 처리합니다.
     pub questions: Option<UnboundedReceiver<Question>>,
+    pub prompts: Prompts,
+    /// SSH 로그인 값을 묻는 요청입니다. 주 창이 가져가 처리합니다.
+    pub asked: Option<UnboundedReceiver<Prompt>>,
     /// 열린 세션을 연 순서대로 둡니다.
     pub lives: Vec<(u64, Entity<Live>)>,
     pub next_id: u64,
@@ -100,6 +104,7 @@ impl Global for Store {}
 impl Store {
     pub fn load(rt: tokio::runtime::Runtime, background: bool, cx: &mut App) -> Self {
         let (ask, questions) = unbounded_channel();
+        let (prompt, asked) = unbounded_channel();
         Self {
             rt,
             settings: settings::load_settings(),
@@ -112,6 +117,8 @@ impl Store {
             transfers: cx.new(|_| Transfers::default()),
             trust: Trust::new(Some(ask)),
             questions: Some(questions),
+            prompts: Prompts::new(prompt),
+            asked: Some(asked),
             lives: Vec::new(),
             next_id: 1,
             active: None,

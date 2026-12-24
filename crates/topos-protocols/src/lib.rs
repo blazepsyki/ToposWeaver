@@ -9,6 +9,7 @@ pub mod rdp;
 pub mod serial;
 pub mod sftp;
 pub mod ssh;
+pub mod ssh_auth;
 mod task;
 pub mod telnet;
 pub mod trust;
@@ -20,6 +21,8 @@ mod lifecycle_tests;
 mod live_tests;
 #[cfg(test)]
 mod service_live_tests;
+#[cfg(all(test, windows))]
+mod ssh_auth_tests;
 #[cfg(test)]
 mod terminal_live_tests;
 
@@ -33,6 +36,8 @@ use topos_core::settings::SettingsData;
 #[derive(Clone, Default)]
 pub struct Hooks {
     pub trust: trust::Trust,
+    /// SSH에 로그인할 때 모르는 값을 물어볼 곳입니다.
+    pub prompts: ssh_auth::Prompts,
     /// SSH에 로그인하면 파일과 상태 감시가 함께 쓸 연결을 보냅니다.
     pub ssh: Option<tokio::sync::mpsc::UnboundedSender<ssh::Client>>,
 }
@@ -50,11 +55,10 @@ pub fn connect(
     hooks: Hooks,
 ) -> BoxStream<'static, ConnectionEvent> {
     match request {
-        ConnectRequest::Ssh { host, port, user, password } => ssh::connect_and_subscribe(
-            ssh::Login { host, port, user, password, keepalive: settings.ssh_keepalive.parse().unwrap_or(0) },
+        ConnectRequest::Ssh { host, port, user, secrets } => ssh::connect_and_subscribe(
+            ssh::Login::new(host, port, user, secrets, settings),
             settings.ssh_terminal_type.clone(),
-            hooks.trust,
-            hooks.ssh,
+            hooks,
         ),
         ConnectRequest::Telnet { host, port } => telnet::connect_and_subscribe(host, port),
         ConnectRequest::Serial { port_name, baud } => serial::connect_and_subscribe(

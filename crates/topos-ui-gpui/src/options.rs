@@ -16,6 +16,8 @@ pub enum Kind {
     Choice(Text, &'static [&'static str]),
     Number(Text, u32, u32),
     Free(Text),
+    /// 파일의 경로이며 비워 둘 수 있습니다.
+    File(Text),
 }
 
 pub struct Field {
@@ -35,7 +37,13 @@ const fn tuning(key: Text, max: u32, label: &'static str, help: &'static str) ->
     Field { protocol: Protocol::Vnc, kind: Kind::Number(key, 1, max), label, help, tuning: true }
 }
 
+/// [`FIELDS`]에서 개인키 파일의 위치입니다. 세션 편집 창에서는 기본 설정에 보여 줍니다.
+pub const KEY_FILE: usize = 0;
+
 pub const FIELDS: &[Field] = &[
+    field(Protocol::Ssh, Kind::File(Text::SshKeyFile), "개인키 파일", "OpenSSH, PEM, PuTTY(.ppk) 형식을 씁니다. 지정하면 이 키만 씁니다."),
+    field(Protocol::Ssh, Kind::Toggle(Toggle::SshUseAgent), "SSH agent 사용", "Windows OpenSSH, Bitwarden, 1Password, Pageant의 키로 로그인합니다."),
+    field(Protocol::Ssh, Kind::Toggle(Toggle::UseAgentForwarding), "SSH agent 전달", "접속한 서버에서 이 컴퓨터의 키를 쓸 수 있게 합니다. 믿을 수 있는 서버에서만 켜십시오."),
     field(Protocol::Ssh, Kind::Number(Text::SshKeepAliveInterval, 0, 3600), "연결 유지 신호 간격(초)", "0이면 보내지 않습니다."),
     field(Protocol::Ssh, Kind::Free(Text::SshTerminalType), "터미널 종류", "서버의 TERM 값입니다."),
     field(Protocol::Rdp, Kind::Toggle(Toggle::RdpNla), "네트워크 수준 인증(NLA)", "로그인을 확인한 뒤 화면을 엽니다."),
@@ -80,7 +88,7 @@ fn valid(kind: &Kind, value: &str) -> bool {
     match kind {
         Kind::Number(_, min, max) => value.parse().is_ok_and(|n: u32| (*min..=*max).contains(&n)),
         Kind::Free(_) => !value.is_empty() && value.chars().all(|c| c.is_ascii_graphic()),
-        Kind::Toggle(_) | Kind::Choice(..) => true,
+        Kind::Toggle(_) | Kind::Choice(..) | Kind::File(_) => true,
     }
 }
 
@@ -90,11 +98,15 @@ impl OptionsForm {
         let inputs = FIELDS
             .iter()
             .map(|field| {
-                let (Kind::Number(key, ..) | Kind::Free(key)) = field.kind else { return None };
-                let input = cx.new(|cx| InputState::new(window, cx).default_value(data.text(key).to_owned()));
+                let (Kind::Number(key, ..) | Kind::Free(key) | Kind::File(key)) = field.kind else { return None };
+                let hint = if matches!(field.kind, Kind::File(_)) { "지정하지 않음" } else { "" };
+                let input =
+                    cx.new(|cx| InputState::new(window, cx).default_value(data.text(key).to_owned()).placeholder(hint));
                 subs.push(cx.subscribe(&input, move |this: &mut Self, input, event: &InputEvent, cx| {
                     if let InputEvent::Change = event {
-                        let value = input.read(cx).value().trim().to_owned();
+                        // 탐색기에서 경로를 복사하면 따옴표가 붙습니다.
+                        let value = input.read(cx).value();
+                        let value = value.trim().trim_matches('"').to_owned();
                         if valid(&field.kind, &value) && this.data.text(key) != value {
                             this.data.set_text(key, value);
                             cx.emit(Changed);
@@ -115,6 +127,39 @@ impl OptionsForm {
             field.protocol == protocol && input.is_some_and(|v| !valid(&field.kind, v.trim()))
         };
         FIELDS.iter().zip(&self.inputs).find(wrong).map(|(field, _)| field.label)
+    }
+
+    /// 파일 경로 입력란과 찾기 단추입니다.
+    pub fn file(&self, index: usize, small: bool, cx: &mut Context<Self>) -> Div {
+        let button = Button::new(("browse", index)).label("찾기");
+        let input = self.inputs[index].as_ref().map(Input::new);
+        h_flex()
+            .w_full()
+            .gap_1()
+            .child(div().flex_1().min_w(px(200.)).children(input.map(|i| if small { i.small() } else { i })))
+            .child(
+                if small { button.small() } else { button }
+                    .on_click(cx.listener(move |this, _, window, cx| this.choose_file(index, window, cx))),
+            )
+    }
+
+    fn choose_file(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Kind::File(key) = FIELDS[index].kind else { return };
+        let options = PathPromptOptions { files: true, directories: false, multiple: false, prompt: None };
+        let chosen = cx.prompt_for_paths(options);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else { return };
+            let Some(path) = paths.first().map(|p| p.display().to_string()) else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.data.set_text(key, path.clone());
+                if let Some(input) = &this.inputs[index] {
+                    input.update(cx, |input, cx| input.set_value(path, window, cx));
+                }
+                cx.emit(Changed);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// 항목 하나를 바꾸는 부분입니다.
@@ -148,6 +193,7 @@ impl OptionsForm {
                     }))
                     .into_any_element()
             }
+            Kind::File(_) => self.file(index, true, cx).into_any_element(),
             kind @ (Kind::Number(..) | Kind::Free(_)) => {
                 let Some(input) = &self.inputs[index] else { return div().into_any_element() };
                 let ok = valid(kind, input.read(cx).value().trim());
@@ -201,9 +247,14 @@ mod tests {
             match &field.kind {
                 Kind::Number(key, ..) | Kind::Free(key) => assert!(valid(&field.kind, data.text(*key)), "{}", field.label),
                 Kind::Choice(key, values) => assert!(values.contains(&data.text(*key)), "{}", field.label),
-                Kind::Toggle(_) => {}
+                Kind::Toggle(_) | Kind::File(_) => {}
             }
         }
+    }
+
+    #[test]
+    fn key_file_is_where_the_editor_looks() {
+        assert!(matches!(FIELDS[super::KEY_FILE].kind, Kind::File(Text::SshKeyFile)));
     }
 
     #[test]

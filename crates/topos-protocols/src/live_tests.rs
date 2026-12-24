@@ -8,8 +8,9 @@ use std::time::Duration;
 use futures::{stream::BoxStream, StreamExt};
 use tokio::sync::mpsc::UnboundedSender;
 
-use topos_core::connection::{ConnectionEvent, ConnectionInput, RemoteInput, RemoteMouseButton};
+use topos_core::connection::{ConnectionEvent, ConnectionInput, RemoteInput, RemoteMouseButton, Secrets};
 use topos_core::display::FrameUpdate;
+use topos_core::settings::SettingsData;
 
 use crate::ssh::Login;
 use crate::trust::Trust;
@@ -111,13 +112,9 @@ impl Client {
 }
 
 pub(crate) fn login(user: &str, password: &str) -> Login {
-    Login {
-        host: env("TOPOS_TEST_HOST", "127.0.0.1"),
-        port: port("TOPOS_TEST_SSH_PORT", "33822"),
-        user: user.to_owned(),
-        password: password.to_owned(),
-        keepalive: 30,
-    }
+    let settings = SettingsData { ssh_keepalive: "30".into(), ssh_use_agent: false, ..Default::default() };
+    let (host, port) = (env("TOPOS_TEST_HOST", "127.0.0.1"), port("TOPOS_TEST_SSH_PORT", "33822"));
+    Login::new(host, port, user.to_owned(), Secrets::password(password.to_owned()), &settings)
 }
 
 /// 묻지 않고 허용하며 사용자의 자료 폴더에 아무것도 남기지 않습니다.
@@ -126,8 +123,9 @@ pub(crate) fn trust() -> Trust {
 }
 
 fn ssh(user: &str, password: &str) -> Client {
+    let hooks = super::Hooks { trust: trust(), ..Default::default() };
     let events =
-        super::ssh::connect_and_subscribe(login(user, password), "xterm-256color".to_owned(), trust(), None);
+        super::ssh::connect_and_subscribe(login(user, password), "xterm-256color".to_owned(), hooks);
     Client::new(events, 0, 0)
 }
 
