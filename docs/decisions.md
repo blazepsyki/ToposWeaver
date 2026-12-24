@@ -81,7 +81,7 @@ RDP의 파일 붙여넣기는 서버가 지원해야 합니다. Ubuntu의 xrdp�
 | L2 | 끊기면 알리기만 하고 다시 연결하지 않습니다. VNC만 설정을 켜면 최대 5번 다시 연결합니다. | 뜻하지 않은 재접속을 막습니다. | 다른 프로토콜에도 자동 재연결 추가, VNC의 기본값을 켬으로 변경 | 추가는 중간, 기본값은 작음, [settings.rs](../crates/topos-core/src/settings.rs) |
 | L3 | VNC의 첫 접속이 실패하면 자동 재연결을 켰어도 바로 알립니다. | 주소나 비밀번호가 틀린 경우가 많습니다. | 첫 접속도 다시 시도 | 작음, [vnc.rs](../crates/topos-protocols/src/vnc.rs) |
 | L4 | 로컬 셸 탭을 닫으면 콘솔을 닫고, 2초 뒤에도 남은 셸은 강제로 끝냅니다. | 보이지 않는 셸이 남지 않습니다. | 기다리는 시간 변경 | 작음, [local.rs](../crates/topos-protocols/src/local.rs)의 `GRACE` |
-| L5 | RDP는 그래픽 파이프라인(GFX)을 기본으로 쓰고, H.264는 쓰지 않는다고 알립니다. GFX는 설정에서 끌 수 있습니다. | 압축 효율이 높은 방식을 쓰면서 풀 수 없는 화면을 받지 않습니다. | 기본값을 끔으로 변경, H.264 해독기 추가 | 기본값은 작음, 해독기는 중간(OpenH264의 배포 조건 확인 필요), [rdp.rs](../crates/topos-protocols/src/rdp.rs)의 `GfxCapabilities` |
+| L5 | RDP는 그래픽 파이프라인(GFX)을 기본으로 쓰고, H.264는 쓰지 않는다고 알립니다. GFX는 설정에서 끌 수 있습니다. | 압축 효율이 높은 방식을 쓰면서 풀 수 없는 화면을 받지 않습니다. H.264는 K15에서 Windows 내장 해독기로 추가합니다. | 기본값을 끔으로 변경, H.264에 OpenH264 사용(Cisco DLL을 따로 받아야 합니다) | 기본값은 작음, 해독기는 중간, [rdp.rs](../crates/topos-protocols/src/rdp.rs)의 `GfxCapabilities` |
 
 ## 화면과 조작
 
