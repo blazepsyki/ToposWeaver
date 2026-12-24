@@ -30,7 +30,7 @@
 | S2 | 비밀번호와 개인키 암호는 접속 창에서 저장을 골랐고 로그인에 성공했을 때만 Windows 자격 증명 관리자에 보관합니다. 기본은 저장하지 않음입니다. 저장하지 않아도 연결된 세션이나 터널이 있으면 메모리에 있는 값을 다시 씁니다. | 같은 Windows 사용자만 읽을 수 있고, 틀린 비밀번호를 보관하지 않습니다. | 기본값을 저장으로 변경, 마스터 비밀번호로 잠근 파일에 저장 | 기본값은 작음, 파일 저장은 큼, [vault.rs](../crates/topos-core/src/vault.rs) |
 | S3 | 지문은 자료 폴더의 `topos_weaver_trusted.json`에 저장합니다. `~/.ssh/known_hosts`에 있는 서버는 묻지 않으며, 그 파일을 고치지는 않습니다. | 다른 프로그램의 파일을 바꾸지 않습니다. | `known_hosts`에도 기록 | 작음, [ssh.rs](../crates/topos-protocols/src/ssh.rs) |
 | S4 | RDP 인증서는 발급 기관을 검사하지 않고 지문만 비교합니다. | 사내 Windows PC는 대부분 자체 서명 인증서를 씁니다. | 공인 인증서면 묻지 않기 | 중간, [rdp.rs](../crates/topos-protocols/src/rdp.rs) |
-| S5 | 묻는 화면을 연결하지 않은 코드에서는 처음 보는 서버는 허용하고 바뀐 서버만 거절합니다. 앱은 항상 묻습니다. | 이전 `iced` 앱을 위한 동작이었고, 지금은 자동 시험만 씁니다. | 처음 보는 서버도 거절 | 작음, [trust.rs](../crates/topos-protocols/src/trust.rs) |
+| S5 | 묻는 화면을 연결하지 않은 코드에서는 처음 보는 서버는 허용하고 바뀐 서버만 거절합니다. 앱은 묻거나, 물을 수 없을 때(터널 재연결, 배치 열기)는 처음 보는 서버도 거절합니다. | 이전 `iced` 앱을 위한 동작이었고, 지금은 자동 시험만 씁니다. | 처음 보는 서버도 거절 | 작음, [trust.rs](../crates/topos-protocols/src/trust.rs) |
 | S6 | SSH는 접속한 뒤 서버가 요구하는 값만 묻습니다. 개인키, 서버의 질문(MFA), 비밀번호 순서로 시도합니다. | 개인키로 로그인하는 서버에서 비밀번호를 묻지 않습니다. 비밀번호와 일회용 번호를 함께 묻는 서버도 처리합니다. | 세션마다 로그인 방식 지정 | 중간, [ssh_auth.rs](../crates/topos-protocols/src/ssh_auth.rs) |
 | S7 | 개인키 파일을 지정하면 그 키만 씁니다. 지정하지 않으면 agent의 키를 4개까지 시도합니다. `~/.ssh`의 키 파일은 자동으로 쓰지 않습니다. | 서버는 보통 6번 실패하면 연결을 끊으므로 비밀번호를 입력할 기회를 남깁니다. | 개수 변경, `~/.ssh/id_ed25519` 등 자동 시도 | 개수는 작음, 자동 시도는 중간, [ssh_auth.rs](../crates/topos-protocols/src/ssh_auth.rs)의 `AGENT_KEYS` |
 | S8 | agent 전달은 기본으로 끄고, 켠 세션의 terminal에만 적용합니다. | 전달을 켜면 그 서버의 관리자가 접속 중에 사용자의 키로 로그인할 수 있습니다. | 기본값을 켬으로 변경 | 작음, [settings.rs](../crates/topos-core/src/settings.rs) |

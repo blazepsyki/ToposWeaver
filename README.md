@@ -2,7 +2,7 @@
 
 ToposWeaver는 Windows에서 MobaXterm을 대체하는 것을 목표로 하는 Rust 데스크톱 클라이언트입니다. SSH·Telnet·Serial·로컬 셸의 terminal과 RDP·VNC의 원격 화면을 하나의 앱에서 다룹니다. 이전 프로젝트 이름은 kterm입니다. 화면은 GPUI로 만들며 실행 파일은 `topos-weaver-gpui`입니다. 이전 `iced` 앱은 2026-12-24에 지웠고, 소스는 git 이력과 `v0.1.1` 태그에 있습니다.
 
-현재 버전은 **0.1.2**입니다. 연결, 저장 세션, 파일 전송, SSH 터널, 서버 상태 화면이 있습니다. SSH는 비밀번호, 개인키, agent, 추가 질문(MFA)으로 로그인합니다. gateway·X11 등은 없으며, 실제 키보드와 Windows RDP 서버에서는 아직 [확인하지 않았습니다](docs/development-plan.md#직접-확인할-항목).
+현재 버전은 **0.1.2**입니다. 연결, 저장 세션, 파일 전송, SSH 터널, 서버 상태 화면이 있습니다. SSH는 비밀번호, 개인키, agent, 추가 질문(MFA)으로 로그인하고, 모든 원격 접속은 SSH 서버나 프록시를 거칠 수 있습니다. 0.1.2 이후에 추가한 기능은 아직 릴리즈하지 않았으므로 소스에서 빌드해야 합니다. X11과 Unix 도구 등은 없으며, 실제 키보드와 Windows RDP 서버에서는 아직 [확인하지 않았습니다](docs/development-plan.md#직접-확인할-항목).
 
 ## 문서 안내
 
@@ -46,25 +46,27 @@ cargo build --release --locked
 
 | 영역 | 구현된 기본 경로 | 남은 제약 |
 |---|---|---|
-| terminal | `alacritty_terminal` 기반의 화면·색상·마우스·전체 화면 프로그램 지원, 최대 10,000줄 history, 선택·복사·붙여넣기, IME입니다. | 탭 제목·bell·OSC 52를 처리하지 않습니다. 실제 키보드로 IME를 확인하는 일이 남아 있습니다. |
-| SSH | 비밀번호·개인키(OpenSSH, PEM, PuTTY)·agent·MFA 로그인, agent 전달, 서버 키 확인, PTY, keepalive, 창 크기 전달, SFTP 파일 전송, 로컬·원격·SOCKS5 터널, Linux 서버 상태 읽기입니다. | gateway와 OpenSSH 인증서 지원이 없습니다. 실제 agent와 일회용 번호 서버에서 확인하지 않았습니다. |
+| terminal | `alacritty_terminal` 기반의 화면·색상·마우스·전체 화면 프로그램 지원, 최대 10,000줄 history, 선택·복사·붙여넣기, IME, 출력 찾기, 주소 열기, 출력 기록, 글꼴 선택, 세션별 문자 인코딩, 여러 줄 붙여넣기 확인입니다. | 실제 키보드로 IME를 확인하는 일이 남아 있습니다. 프로그램이 clipboard를 바꾸는 것(OSC 52)은 기본으로 막습니다. |
+| SSH | 비밀번호·개인키(OpenSSH, PEM, PuTTY)·agent·MFA 로그인, agent 전달, 서버 키 확인, PTY, keepalive, 창 크기 전달, SFTP 파일 전송·이어받기·권한 변경, 자동으로 켜고 다시 연결하는 로컬·원격·SOCKS5 터널, Linux 서버 상태 읽기입니다. | OpenSSH 인증서와 SCP를 지원하지 않습니다. 실제 agent와 일회용 번호 서버에서 확인하지 않았습니다. |
 | Telnet | 바이트 송수신, 명령 해석, NAWS 전송입니다. | 협상 처리가 제한적이며 line ending·local echo 설정이 없습니다. 평문 통신입니다. |
 | Serial | 비동기 송수신과 data bits·stop bits·parity·hardware flow control, 포트 목록입니다. | 실물 검증과 break·신호 제어가 필요합니다. |
 | 로컬 셸 | 실행 파일 탐지, 셸·인자 저장, PTY 입출력·resize입니다. | WSL 배포판을 고를 수 없습니다. |
 | RDP | TLS/CredSSP, 인증서 지문 확인, bitmap·RemoteFX·GFX, 화면·입력, Windows clipboard(글·파일)·오디오 채널입니다. | GFX의 H.264를 쓰지 않으며 접속 중에 해상도를 바꿀 수 없습니다. 오디오와 파일 붙여넣기는 Windows 서버에서 확인하지 않았습니다. |
 | VNC | ZRLE·Tight(JPEG 포함)·Raw 협상, CopyRect·커서·view-only, 접속 제한 시간·자동 재시도입니다. | OS clipboard·SetDesktopSize가 없습니다. 서버별 검증이 필요합니다. |
-| 화면 | 저장 세션(폴더·태그·즐겨찾기·검색), 탭·분할·별도 창, 열린 세션 전체 보기, 동시 입력, 빠른 실행, 원격 파일 패널과 두 칸 전송 탭, 터널 관리, 서버 상태, MobaXterm 세션 가져오기, 테마·배경 이미지, 설정 검색, 닫기 확인입니다. | 배치는 저장하지 않습니다. 정한 내용과 다른 선택지는 [결정 사항](docs/decisions.md)에 있습니다. |
+| 연결 경로 | 저장한 SSH 세션이나 SOCKS5·HTTP 프록시를 거쳐 SSH, SFTP, Telnet, RDP, VNC에 접속합니다. 거치는 서버마다 확인하고 로그인합니다. | 실제 프록시 프로그램으로는 확인하지 않았습니다. |
+| 비밀번호 | 접속 창에서 저장을 고른 값만 Windows 자격 증명 관리자에 보관합니다. | 다른 PC로 옮길 수 없습니다. |
+| 화면 | 저장 세션(폴더·태그·즐겨찾기·검색), 탭·분할·별도 창, 배치 저장과 복원, 열린 세션 전체 보기, 동시 입력, 빠른 실행, 원격 파일 패널과 두 칸 전송 탭, 터널 관리, 서버 상태, MobaXterm 세션 가져오기와 세션 내보내기, 테마·배경 이미지, 설정 검색, 닫기 확인입니다. | 탭을 끌어 옮기는 것과 배율이 다른 모니터는 직접 확인하지 않았습니다. 정한 내용과 다른 선택지는 [결정 사항](docs/decisions.md)에 있습니다. |
 
 확인 근거와 재현 결과는 [구조와 구현 현황](docs/architecture.md#확인된-문제)에 정리했습니다. 남은 기능은 [작업 목록](docs/development-plan.md#작업-목록)에서 확인하시면 됩니다.
 
 ## 마일스톤
 
-MobaXterm의 공개 공통 기능과 Professional의 프로그램 기능을 대체하는 것이 최종 목표입니다. 마일스톤이 끝날 때마다 릴리즈하며, 우선 목표는 M3까지입니다. M1은 개발을 마쳤고 실제 환경에서의 확인과 릴리즈를 뒤로 미뤘습니다. 다음은 M2입니다.
+MobaXterm의 공개 공통 기능과 Professional의 프로그램 기능을 대체하는 것이 최종 목표입니다. 마일스톤이 끝날 때마다 릴리즈하며, 우선 목표는 M3까지입니다. M1과 M2는 개발을 마쳤고 실제 환경에서의 확인과 릴리즈를 뒤로 미뤘습니다. 다음은 M3입니다.
 
 | 마일스톤 | 버전 | 주요 내용 |
 |---|---|---|
 | M1 새 앱으로 교체 | 0.2 | SSH 개인키 로그인(완료), 설정 파일 보호(완료), 원격 화면 누락 수정(완료), 새 앱 릴리즈 |
-| M2 서버 관리 | 0.3 | 비밀번호 보관, 경유 서버, 출력 검색·저장, 배치 복원 |
+| M2 서버 관리 | 0.3 | 비밀번호 보관, 경유 서버, 이어받기, 터널 재연결, 출력 검색·저장, 배치 복원(모두 개발 완료, 릴리즈 전) |
 | M3 일상 업무 대체 | 0.4 | RDP·VNC·Telnet·Serial 보완, 원격 파일 편집 |
 | M4 자동화 | 0.5 | 매크로, 단축키 설정, 명령줄로 세션 열기 |
 | M5 X11·Unix | 0.6 | X11 서버, Unix 도구 |
@@ -75,9 +77,10 @@ MobaXterm의 공개 공통 기능과 Professional의 프로그램 기능을 대�
 ## 설정과 로그
 
 - 전역 설정은 실행 파일 옆 `topos_weaver_settings.json`에 저장합니다. 새 파일이 없으면 같은 폴더의 이전 `kterm_settings.json`을 읽으며, 이후 설정 저장은 새 파일에만 기록합니다. 두 파일이 모두 있으면 새 파일을 우선하고 이전 파일은 보존합니다. 기본값과 다른 값만 기록합니다.
-- 같은 폴더의 `topos_weaver_sessions.json`에 저장 세션을, `topos_weaver_tunnels.json`에 터널을, `topos_weaver_trusted.json`에 승인한 서버의 지문을, `topos_weaver_ui.json`에 화면 설정을 둡니다. 비밀번호와 개인키 암호는 저장하지 않으며, 개인키는 파일의 경로만 저장합니다. `themes` 폴더에 GPUI Kit 형식의 테마 JSON을 넣으면 설정에서 고를 수 있습니다.
+- 같은 폴더의 `topos_weaver_sessions.json`에 저장 세션을, `topos_weaver_tunnels.json`에 터널을, `topos_weaver_trusted.json`에 승인한 서버의 지문을, `topos_weaver_ui.json`에 화면 설정을, `topos_weaver_layouts.json`에 배치를 둡니다. 비밀번호와 개인키 암호는 이 파일들에 저장하지 않으며, 개인키는 파일의 경로만 저장합니다. 접속 창에서 저장을 고른 비밀번호는 Windows 자격 증명 관리자에 보관하고, 설정의 "저장한 비밀번호"에서 지울 수 있습니다. `themes` 폴더에 GPUI Kit 형식의 테마 JSON을 넣으면 설정에서 고를 수 있습니다.
 - 설정 파일이 없으면 기본값을 사용합니다. 내용이 손상된 설정 파일은 `이름.damaged-날짜_시각.json`으로 남기고 기본값으로 시작합니다. 손상된 세션 파일은 그대로 두며, 고치거나 옮길 때까지 세션을 저장하지 않습니다. 저장하지 못하면 화면에 알립니다. 자료 폴더에 쓰기 권한이 필요합니다.
-- 앱 진단 로그는 실행 파일 옆(`--data-dir`을 정했으면 그 폴더)의 `logs/topos_weaver_YYYYMMDD_HHMMSS.log`에 기록됩니다. 그 폴더에 쓸 수 없으면 `%TEMP%\ToposWeaver\logs`에 기록합니다. 세션별 terminal 출력 저장과는 다른 기능입니다.
+- 앱 진단 로그는 실행 파일 옆(`--data-dir`을 정했으면 그 폴더)의 `logs/topos_weaver_YYYYMMDD_HHMMSS.log`에 기록됩니다. 그 폴더에 쓸 수 없으면 `%TEMP%\ToposWeaver\logs`에 기록합니다. 세션별 출력 기록과는 다른 기능입니다.
+- 출력 기록을 켠 세션은 같은 폴더의 `recordings`에 글 파일을 남깁니다. 화면에 나온 비밀번호나 개인 정보도 들어갈 수 있으며 자동으로 지우지 않습니다.
 - 상세 RDP 추적은 다음과 같이 켤 수 있습니다.
 
 ```powershell
@@ -95,7 +98,7 @@ cargo test --locked
 
 코드는 네 부분입니다. `crates/topos-ui-gpui`는 화면, `crates/topos-protocols`는 연결, `crates/topos-terminal`은 terminal 상태, `crates/topos-core`는 세션·저장·공통 타입·설정·로그입니다. 위 명령은 모두 시험합니다.
 
-2026-12-24 기준 결과는 **89 passed·0 failed·20 ignored**입니다. ignored는 [실서버·로컬 셸 시험](prototypes/README.md#제품-연결-코드-시험)이며 따로 실행합니다. 다른 검사 명령과 최근 결과, 직접 확인할 항목은 [검증](docs/development-plan.md#검증)에 있습니다.
+2026-12-25 기준 결과는 **118 passed·0 failed·24 ignored**입니다. ignored는 [실서버·로컬 셸 시험](prototypes/README.md#제품-연결-코드-시험)이며 따로 실행합니다. 다른 검사 명령과 최근 결과, 직접 확인할 항목은 [검증](docs/development-plan.md#검증)에 있습니다.
 
 ## 라이선스
 

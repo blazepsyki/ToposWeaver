@@ -2,7 +2,7 @@
 
 현재 구현은 이 문서에서, 남은 작업과 검증은 [개발·검증 계획](development-plan.md), 날짜별 기록은 [개발 기록](development-log.md), 실행 방법은 [README](../README.md)에서 관리합니다.
 
-- 기준: 2026-12-24, 버전 0.1.2, commit `00f0c7d`입니다. 이전 프로젝트 이름은 kterm입니다.
+- 기준: 2026-12-25, 버전 0.1.2, M2의 개발을 마친 상태입니다. 이전 프로젝트 이름은 kterm입니다.
 - **확인**은 소스·의존성·실행 결과, **기존 기록**은 과거 문서의 검증 기록, **추론**은 예상 영향입니다.
 
 ## 새 화면(GPUI)
@@ -16,7 +16,9 @@
 | [live.rs](../crates/topos-ui-gpui/src/live.rs) | 열린 세션 하나입니다. `Session`과 연결 작업을 소유하며, 탭·미리보기·별도 창이 함께 참조합니다. |
 | [session_panel.rs](../crates/topos-ui-gpui/src/session_panel.rs), [paint.rs](../crates/topos-ui-gpui/src/paint.rs) | 세션 탭의 입력·IME·선택과 terminal 그리기, 미리보기입니다. |
 | [remote.rs](../crates/topos-ui-gpui/src/remote.rs), [keyhook.rs](../crates/topos-ui-gpui/src/keyhook.rs) | 원격 화면을 조각 이미지로 그리는 부분과 scancode를 읽는 Windows 메시지 훅입니다. |
+| [find.rs](../crates/topos-ui-gpui/src/find.rs) | terminal의 이전 출력에서 글을 찾는 띠입니다. |
 | [workspace.rs](../crates/topos-ui-gpui/src/workspace.rs) | 양쪽 아이콘 줄, 탭·분할, 별도 창, 전체 보기, 동시 입력, 닫기·종료 확인입니다. |
+| [layouts.rs](../crates/topos-ui-gpui/src/layouts.rs) | 탭과 분할 배치, 창 위치를 기억하고 다시 엽니다. |
 | [home.rs](../crates/topos-ui-gpui/src/home.rs), [sidebar.rs](../crates/topos-ui-gpui/src/sidebar.rs), [info.rs](../crates/topos-ui-gpui/src/info.rs), [quick_open.rs](../crates/topos-ui-gpui/src/quick_open.rs) | 시작 화면, 세션 목록, 세션 정보, 빠른 실행입니다. |
 | [pane.rs](../crates/topos-ui-gpui/src/pane.rs), [local_files.rs](../crates/topos-ui-gpui/src/local_files.rs) | 파일 목록 부품입니다. 이 컴퓨터와 서버의 폴더를 같은 화면과 단축키로 다룹니다. |
 | [files.rs](../crates/topos-ui-gpui/src/files.rs), [files_tab.rs](../crates/topos-ui-gpui/src/files_tab.rs), [transfer.rs](../crates/topos-ui-gpui/src/transfer.rs) | 원격 파일 패널, 두 칸 전송 탭, 전송 목록과 겹치는 이름 확인입니다. |
@@ -24,6 +26,8 @@
 | [editor.rs](../crates/topos-ui-gpui/src/editor.rs), [options.rs](../crates/topos-ui-gpui/src/options.rs), [settings_view.rs](../crates/topos-ui-gpui/src/settings_view.rs), [dialogs.rs](../crates/topos-ui-gpui/src/dialogs.rs) | 세션 편집, 연결 설정 항목, 설정 탭, 로그인·서버 신뢰·가져오기·삭제 확인입니다. |
 
 연결 stream은 tokio 작업에서 읽고, 크기를 제한한 채널로 화면 스레드에 넘깁니다. 화면 스레드는 6ms 단위로 처리하고 쉬므로 출력이 많아도 조작할 수 있습니다. 세션을 닫으면 연결에 Shutdown을 보내고 2초 뒤 읽기 작업을 중단합니다. 연결되기 전이면 바로 중단합니다.
+
+배치를 다시 열면 패널과 연결을 새로 만듭니다. 이때는 비밀번호나 지문을 묻지 않으며, 로그인할 값이 없는 세션은 탭에서 기다립니다.
 
 파일 패널과 상태 패널은 terminal이 연 SSH 연결에 channel을 추가해 사용합니다. 전송 탭과 터널은 각각 SSH 연결을 새로 엽니다.
 
@@ -56,7 +60,10 @@ flowchart LR
 | [display.rs](../crates/topos-core/src/display.rs) | Full/Rect, RGBA 상태와 dirty rectangle·full-upload 판단입니다. |
 | [input.rs](../crates/topos-core/src/input.rs) | lock key 상태, secure attention, 글자를 Unicode 입력으로 바꾸는 함수입니다. |
 | [settings.rs](../crates/topos-core/src/settings.rs) | `SettingsData`와 항목별 읽기·변경, JSON 저장·기본값 처리입니다. |
-| [profile.rs](../crates/topos-core/src/profile.rs), [files.rs](../crates/topos-core/src/files.rs) | 저장 세션과 주소 해석, JSON 파일 읽기·쓰기입니다. 임시 파일에 쓴 뒤 교체하며, 세션 파일을 읽지 못하면 덮어쓰지 않습니다. |
+| [profile.rs](../crates/topos-core/src/profile.rs), [files.rs](../crates/topos-core/src/files.rs) | 저장 세션과 주소 해석, JSON 파일 읽기·쓰기입니다. 임시 파일에 쓴 뒤 교체하며, 세션 파일을 읽지 못하면 덮어쓰지 않습니다. 세션이 거칠 경유 서버의 순서와 세션 내보내기도 여기서 정합니다. |
+| [vault.rs](../crates/topos-core/src/vault.rs) | 비밀번호와 개인키 암호를 Windows 자격 증명 관리자에 보관합니다. 계정(방식·사용자·주소·포트·거치는 길)마다 하나입니다. |
+| [record.rs](../crates/topos-core/src/record.rs) | 세션의 출력을 별도 스레드에서 글 파일로 씁니다. |
+| [layout.rs](../crates/topos-core/src/layout.rs) | 저장하는 배치의 형식입니다. 세션은 번호로 가리킵니다. |
 | [moba_import.rs](../crates/topos-core/src/moba_import.rs) | MobaXterm 세션 파일을 저장 세션으로 바꿉니다. 개인키는 파일 경로만 가져오고 비밀번호는 읽지 않습니다. |
 | [tunnel.rs](../crates/topos-core/src/tunnel.rs) | 저장한 터널과 입력 검사입니다. |
 | [local_shell.rs](../crates/topos-core/src/local_shell.rs) | COMSPEC·PATH에서 셸을 탐지하고 선택 목록을 구성합니다. |
@@ -67,8 +74,9 @@ flowchart LR
 | [lib.rs](../crates/topos-protocols/src/lib.rs) | `connect`가 요청과 설정, 서버 신뢰 확인과 로그인 질문(`Hooks`)을 받아 프로토콜별 연결을 시작합니다. tokio runtime 안에서 호출해야 하며, RDP는 화면 스레드에서 호출해야 합니다. |
 | [task.rs](../crates/topos-protocols/src/task.rs) | 연결 작업의 공통 규칙입니다. 끝을 한 번만 알리고, 받는 쪽이 없으면 작업을 끝내며, 접속 시간을 제한합니다. |
 | [trust.rs](../crates/topos-protocols/src/trust.rs) | SSH 서버 키와 RDP 인증서의 지문을 저장한 값과 비교하고, 필요하면 화면에 묻습니다. |
+| [route.rs](../crates/topos-protocols/src/route.rs) | 서버까지 가는 길입니다. 바로 접속하거나 SSH 서버와 SOCKS5·HTTP 프록시를 차례로 거칩니다. SSH, Telnet, RDP, VNC가 함께 씁니다. |
 | [ssh_auth.rs](../crates/topos-protocols/src/ssh_auth.rs) | SSH 로그인입니다. 개인키 파일과 agent, 서버의 질문, 비밀번호를 차례로 쓰고 필요한 값을 화면에 묻습니다. |
-| [sftp.rs](../crates/topos-protocols/src/sftp.rs), [tunnel.rs](../crates/topos-protocols/src/tunnel.rs), [monitor.rs](../crates/topos-protocols/src/monitor.rs) | `ssh::Client` 위에서 동작하는 파일 전송, 터널, Linux 상태 읽기입니다. |
+| [sftp.rs](../crates/topos-protocols/src/sftp.rs), [tunnel.rs](../crates/topos-protocols/src/tunnel.rs), [monitor.rs](../crates/topos-protocols/src/monitor.rs) | `ssh::Client` 위에서 동작하는 파일 전송과 이어받기, 터널과 재연결, Linux 상태 읽기입니다. |
 | [ssh.rs](../crates/topos-protocols/src/ssh.rs), [telnet.rs](../crates/topos-protocols/src/telnet.rs), [serial.rs](../crates/topos-protocols/src/serial.rs), [rdp.rs](../crates/topos-protocols/src/rdp.rs), [vnc.rs](../crates/topos-protocols/src/vnc.rs) | 프로토콜별 연결입니다. |
 | [local.rs](../crates/topos-protocols/src/local.rs), [clipboard.rs](../crates/topos-protocols/src/clipboard.rs) | 로컬 PTY와 Windows RDP clipboard backend입니다. |
 
@@ -77,6 +85,8 @@ flowchart LR
 | [lib.rs](../crates/topos-terminal/src/lib.rs) | `alacritty_terminal`을 감싼 `Terminal`입니다. 출력 해석, 화면·history·선택·크기 변경을 맡습니다. |
 | [input.rs](../crates/topos-terminal/src/input.rs) | 키·마우스·붙여넣기를 terminal mode에 맞는 바이트로 바꿉니다. |
 | [color.rs](../crates/topos-terminal/src/color.rs) | 색상표와 색상 계산입니다. |
+| [search.rs](../crates/topos-terminal/src/search.rs), [link.rs](../crates/topos-terminal/src/link.rs) | 이전 출력 찾기와 열 수 있는 주소 찾기입니다. |
+| [transcript.rs](../crates/topos-terminal/src/transcript.rs) | 출력을 기록용 글로 바꿉니다. 색과 커서 이동은 처리한 결과만 남깁니다. |
 
 ### 세션과 연결 계약
 
@@ -91,22 +101,23 @@ flowchart LR
 - 끝나면 Disconnected나 Error를 한 번 보내고 stream을 끝냅니다. 스스로 처음부터 다시 접속하지 않습니다.
 - stream을 버리면 접속 중이거나 재연결을 기다리는 중이어도 연결을 끊습니다.
 - 접속과 로그인에 제한 시간이 있습니다. 서버 지문을 묻는 동안은 세지 않습니다.
+- 경유 서버를 거친 연결을 닫으면 경유 서버와의 연결도 끊습니다.
 - 자동으로 다시 연결하는 프로토콜은 Reconnecting을 보내고, 성공하면 Connected를 새 입력 채널과 함께 다시 보냅니다.
 
 ### terminal 경로
 
 1. 앱이 연결 이벤트를 세션 ID로 찾아 `Session::handle_event`에 넘깁니다.
-2. `Session`이 바이트를 `Terminal::advance`에 넣고, 프로그램에 돌려줄 응답을 연결로 보냅니다.
+2. `Session`이 세션의 문자 인코딩을 UTF-8로 바꿔 `Terminal::advance`에 넣고, 프로그램에 돌려줄 응답을 연결로 보냅니다. 기록 중이면 같은 바이트를 `Recorder`에도 보냅니다.
 3. 화면이 `Terminal::cells`와 `cursor`를 읽어 그립니다. `session_panel.rs`와 `paint.rs`가 맡습니다.
 4. 키·확정된 글자·붙여넣기·마우스·포커스는 `Session`을 거쳐 현재 terminal mode에 맞는 바이트로 나갑니다.
 
-화면 상태와 제어 시퀀스 처리는 `alacritty_terminal 0.26.0`이 맡습니다. history 상한은 10,000줄이며 글꼴은 D2Coding입니다. 글자 크기를 바꿀 수 있습니다. 래퍼에서 더하거나 정한 동작은 다음과 같습니다.
+화면 상태와 제어 시퀀스 처리는 `alacritty_terminal 0.26.0`이 맡습니다. history 상한은 10,000줄입니다. 글꼴의 기본값은 앱에 들어 있는 D2Coding이며, 설치된 고정폭 글꼴과 글자 크기를 고를 수 있습니다. 래퍼에서 더하거나 정한 동작은 다음과 같습니다.
 
 - 폭이 두 칸인 글자의 한쪽만 지워지면 나머지 반쪽도 지웁니다. core는 반쪽을 남깁니다.
 - 동기화 출력(`?2026`)이 끝나지 않으면 150ms 뒤에 앱이 `flush_expired_sync`를 호출해 화면에 표시합니다.
 - 프로그램이 마우스를 받는 중에는 클릭과 휠을 프로그램에 보냅니다. Shift를 누르면 글을 선택할 수 있습니다.
-- 프로그램이 로컬 clipboard를 바꾸는 OSC 52는 꺼 두었습니다. 허용 정책은 K14에서 정합니다.
-- 탭 제목 변경과 bell은 처리하지 않습니다.
+- 프로그램이 로컬 clipboard에 글을 넣는 OSC 52는 세션 설정에서 허용한 때만 받습니다. clipboard를 읽는 요청은 항상 거부합니다.
+- 프로그램이 정한 제목은 탭의 도움말과 세션 정보에, 벨은 탭의 종으로 표시합니다.
 - 최소 크기는 1행 2열입니다.
 
 알려진 제약은 두 가지입니다. 줄 길이가 화면 폭과 정확히 같아지도록 줄였다가 다시 넓히면 cursor 위치가 어긋날 수 있습니다. 글자는 보존됩니다. 기울임은 D2Coding에 기울임체가 없어 바로 선 글자로 표시됩니다.
@@ -121,12 +132,24 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 
 | 프로토콜 | 현재 구현 | 누락·검증 상태 |
 |---|---|---|
-| [SSH](../crates/topos-protocols/src/ssh.rs) | `russh` 기반의 개인키·agent·keyboard-interactive·password 인증, 서버 키 확인, PTY/shell, keepalive, window change, agent 전달입니다. `Client` 하나를 여러 channel이 함께 쓰며 SFTP·터널·상태 읽기가 이를 사용합니다. | gateway와 OpenSSH 인증서 지원이 없습니다. 실제 agent와 일회용 번호 서버에서 확인하지 않았습니다. |
+| [SSH](../crates/topos-protocols/src/ssh.rs) | `russh` 기반의 개인키·agent·keyboard-interactive·password 인증, 서버 키 확인, PTY/shell, keepalive, window change, agent 전달입니다. `Client` 하나를 여러 channel이 함께 쓰며 SFTP·터널·상태 읽기가 이를 사용합니다. | OpenSSH 인증서 지원이 없습니다. 실제 agent와 일회용 번호 서버에서 확인하지 않았습니다. |
 | [Telnet](../crates/topos-protocols/src/telnet.rs) | TCP 송수신, 직접 만든 명령 해석, IAC escape, NAWS 전송입니다. | 옵션 협상에 답하지 않고 echo·line ending 설정이 없습니다. 평문 통신입니다. |
 | [Serial](../crates/topos-protocols/src/serial.rs) | 비동기 read/write split, data bits·stop bits·parity·hardware flow control, 포트 목록입니다. | 실물 검증, break·신호 제어가 남아 있습니다. |
 | 로컬 PTY | 탐지한 CMD·PowerShell·Bash 실행, 읽기·쓰기 스레드, 입력·resize, 종료 감지입니다. | WSL 배포판 선택과 자체 Unix runtime이 없습니다. |
 | [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 인증서 지문 확인·공개키 추출 → connect_finalize → ActiveStage입니다. | domain 입력과 접속 중 크기 변경이 없습니다. |
 | [VNC](../crates/topos-protocols/src/vnc.rs) | 접속 제한 시간, 인증, ZRLE·Tight(JPEG 포함)·Raw·DesktopSizePseudo, 선택적 CopyRect·CursorPseudo, view-only·shared·재시도입니다. | OS clipboard·SetDesktopSize와 서버별 검증이 남아 있습니다. |
+
+### 연결 경로
+
+세션마다 바로 접속, 저장한 SSH 세션 경유, 프록시 경유 중 하나를 정합니다. 경유할 세션도 다른 세션이나 프록시를 거칠 수 있으며 8곳까지 이어집니다. 거치는 SSH 서버마다 지문을 확인하고 따로 로그인합니다. 대상 서버의 이름은 마지막에 거친 곳에서 찾습니다. 지문과 비밀번호는 거친 길까지 구분해 기록합니다.
+
+탭, 전송 탭, 터널은 경유 서버에 각각 연결합니다. 이유와 다른 선택지는 [결정 사항](decisions.md#연결-경로)에 있습니다.
+
+### 재연결과 이어받기
+
+- 터널은 SSH 연결이 끊기면 간격을 늘려 가며 다시 연결합니다. 다시 연결할 때는 아무것도 묻지 않고, 로그인을 3번 거절당하면 그만둡니다.
+- SSH terminal, Telnet, RDP는 스스로 다시 연결하지 않습니다.
+- 파일을 받는 중에는 `이름.식별값.topos-part`에 쓰고 끝나면 이름을 바꿉니다. 원본의 크기와 수정 시각이 같고 이미 옮긴 끝부분이 같을 때만 이어 갑니다.
 
 ### SSH 로그인
 
@@ -137,7 +160,9 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 3. 서버가 질문(keyboard-interactive)을 보내면 답합니다. 비밀번호만 묻는 질문에는 이미 아는 비밀번호를 먼저 씁니다.
 4. 비밀번호를 씁니다. 틀리면 다시 묻습니다.
 
-한 방식이 성공해도 서버가 다른 방식을 더 요구하면 계속합니다. 질문은 `Prompts` 채널로 화면에 보내며 한 번에 하나만 표시합니다. 답을 기다리는 동안은 접속 제한 시간을 세지 않습니다. 묻는 화면을 연결하지 않으면(지금은 자동 시험에서만) 이미 아는 값만 쓰고 실패를 알립니다.
+한 방식이 성공해도 서버가 다른 방식을 더 요구하면 계속합니다. 질문은 `Prompts` 채널로 화면에 보내며 한 번에 하나만 표시합니다. 답을 기다리는 동안은 접속 제한 시간을 세지 않습니다. 터널을 다시 연결하거나 앱을 시작하면서 켤 때, 배치를 열 때는 묻지 않고 이미 아는 값만 쓰며, 안 되면 실패를 알립니다.
+
+접속 창에서 저장을 고른 비밀번호와 개인키 암호는 로그인에 성공한 뒤에 보관합니다. 보관한 값이 틀리면 다시 묻습니다.
 
 agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\pipe\openssh-ssh-agent`를 열고 Pageant도 찾습니다. agent 전달을 켜지 않은 세션에서 서버가 agent를 요청하면 거절합니다.
 
@@ -163,7 +188,7 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 
 ## 설정과 저장
 
-파일은 실행 파일 옆 또는 `--data-dir`로 정한 폴더에 둡니다. 비밀번호와 개인키 암호는 어느 파일에도 저장하지 않습니다. 개인키는 파일의 경로만 저장합니다.
+파일은 실행 파일 옆 또는 `--data-dir`로 정한 폴더에 둡니다. 비밀번호와 개인키 암호는 어느 파일에도 저장하지 않습니다. 사용자가 저장을 고른 값만 Windows 자격 증명 관리자에 보관합니다. 개인키는 파일의 경로만 저장합니다.
 
 | 파일 | 내용 | 읽지 못했을 때 |
 |---|---|---|
@@ -171,6 +196,9 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 | `topos_weaver_ui.json` | 화면 설정입니다. | 위와 같습니다. |
 | `topos_weaver_sessions.json` | 저장 세션입니다. 형식 버전이 있습니다. | 저장을 막아 원래 파일을 보존합니다. |
 | `topos_weaver_tunnels.json`, `topos_weaver_trusted.json` | 터널과 승인한 서버의 지문입니다. | 오류를 표시하고 파일을 보존합니다. |
+| `topos_weaver_layouts.json` | 창의 위치, 지난번 배치, 이름을 붙인 배치입니다. | 설정 파일과 같습니다. |
+
+터미널의 출력 기록은 자료 폴더의 `recordings`에 연결할 때마다 새 파일로 남깁니다. 기본은 기록하지 않음입니다.
 
 파일은 임시 파일에 쓴 뒤 이름을 바꾸고, 저장에 실패하면 화면에 알립니다. 진단 로그는 자료 폴더의 `logs`에 두고, 쓸 수 없으면 `%TEMP%\ToposWeaver\logs`에 둡니다.
 
@@ -241,7 +269,7 @@ Windows PowerShell 5.1에서는 한글 명령을 history로 바꿀 때 글자가
 
 ### 직접 의존성
 
-다음 명령의 resolve graph로 2026-12-24 Windows x64 직접 의존성을 확인했습니다. 요구 범위가 아니라 lockfile에서 선택한 버전입니다.
+다음 명령의 resolve graph로 2026-12-25 Windows x64 직접 의존성을 확인했습니다. 요구 범위가 아니라 lockfile에서 선택한 버전입니다.
 
 ```powershell
 cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc-windows-msvc
@@ -251,6 +279,7 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 |---|---|---|
 | alacritty_terminal | 0.26.0 | Apache-2.0 |
 | anyhow | 1.0.104 | MIT OR Apache-2.0 |
+| base64 | 0.23.1 | MIT OR Apache-2.0 |
 | chrono | 0.4.45 | MIT OR Apache-2.0 |
 | encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | env_logger | 0.11.11 | MIT OR Apache-2.0 |
@@ -287,7 +316,7 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | x509-cert | 0.3.2 | Apache-2.0 OR MIT |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib |
 
-역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 GFX 화면 처리에, zune-jpeg는 VNC의 JPEG 해독에 씁니다. ironrdp-egfx의 OpenH264 feature는 켜지 않았습니다. picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 변경 내용은 [업그레이드 기록](development-log.md#의존성-업그레이드-기록)에 있습니다.
+역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. base64는 HTTP 프록시의 로그인에, encoding_rs는 terminal의 문자 인코딩과 MobaXterm 파일 읽기에 씁니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 GFX 화면 처리에, zune-jpeg는 VNC의 JPEG 해독에 씁니다. ironrdp-egfx의 OpenH264 feature는 켜지 않았습니다. picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 변경 내용은 [업그레이드 기록](development-log.md#의존성-업그레이드-기록)에 있습니다.
 
 ### MPL-2.0과 간접 의존성
 
@@ -301,7 +330,7 @@ MPL 코드를 변경하지 않고 직접 컴파일하여 외부 배포하는 경
 - MPL 원문: [LICENSE-MPL-2.0](license/LICENSE-MPL-2.0)입니다.
 - D2Coding: 2026-10-08에 공식 [1.4.0 릴리즈](https://github.com/naver/d2-coding-font/releases/tag/VER1.4.0)의 일반 Regular 파일로 갱신했습니다. `assets/fonts/D2Coding.ttf`로 포함하며 family는 기존과 같은 `D2Coding`입니다. [OFL 원문](../assets/fonts/OFL-1.1.txt)과 [출처·SHA-256·폰트 고지](../assets/fonts/D2Coding-LICENSE-NOTICE.txt)를 함께 배포합니다.
 - [deny.toml](../deny.toml)은 allowlist·exception을 선언합니다. 고지·source 제공 완료를 의미하지는 않습니다.
-- 2026-12-23에 `cargo deny check licenses bans sources`가 통과했습니다. 과거 기록은 [원본](archived/THIRD_PARTY_LICENSES.md)에 보관합니다.
+- 2026-12-25에 `cargo deny check licenses bans sources`가 통과했습니다. 과거 기록은 [원본](archived/THIRD_PARTY_LICENSES.md)에 보관합니다.
 
 ## 갱신 원칙
 
