@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use gpui::{AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Entity, Global, WeakEntity};
 use serde::{Deserialize, Serialize};
 use topos_core::files;
+use topos_core::layout::{Layout, LayoutStore};
 use topos_core::profile::ProfileStore;
 use topos_core::settings::{self, SettingsData};
 use topos_core::vault::Vault;
@@ -48,6 +49,8 @@ pub struct Prefs {
     /// 배경 이미지의 진하기(%)입니다.
     pub background_strength: u8,
     pub confirm_close: bool,
+    /// 앱을 시작할 때 지난번 배치를 엽니다.
+    pub restore_layout: bool,
     pub confirm_paste: bool,
     pub left_panel: Option<LeftPanel>,
     pub right_side: Option<RightPanel>,
@@ -64,6 +67,7 @@ impl Default for Prefs {
             background_image: None,
             background_strength: 20,
             confirm_close: true,
+            restore_layout: false,
             confirm_paste: true,
             left_panel: Some(LeftPanel::Sessions),
             right_side: None,
@@ -84,6 +88,9 @@ pub struct Store {
     pub settings: SettingsData,
     pub prefs: Prefs,
     pub profiles: ProfileStore,
+    pub layouts: LayoutStore,
+    /// 앱을 끝낼 때의 배치입니다. 다시 열면 없앱니다.
+    pub previous: Option<Layout>,
     pub tunnels: Entity<Tunnels>,
     pub transfers: Entity<Transfers>,
     pub trust: Trust,
@@ -130,6 +137,8 @@ impl Store {
         notices.extend(unread);
         let (prefs, unread) = files::load_config(&Prefs::path());
         notices.extend(unread);
+        let (layouts, unread) = LayoutStore::load(LayoutStore::default_path());
+        notices.extend(unread);
         let (ask, questions) = unbounded_channel();
         let (prompt, asked) = unbounded_channel();
         let (failed, vault_failures) = unbounded_channel();
@@ -139,6 +148,8 @@ impl Store {
             settings,
             prefs,
             profiles: ProfileStore::load(ProfileStore::default_path()),
+            previous: Some(layouts.data().last.clone()).filter(|last| !last.is_empty()),
+            layouts,
             tunnels: cx.new(|_| Tunnels::new()),
             transfers: cx.new(|_| Transfers::default()),
             trust: Trust::new(Some(ask)),

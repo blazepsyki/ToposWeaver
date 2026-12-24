@@ -19,6 +19,7 @@
 | [T2, T5](#터널) | 켠 터널은 끊기면 스스로 다시 연결합니다. 앱을 시작할 때 켜는 터널은 비밀번호를 묻지 않습니다. |
 | [E3](#터미널) | 출력 기록에는 화면에 나온 비밀번호나 개인 정보도 그대로 남습니다. 기본은 기록하지 않음입니다. |
 | [E6](#터미널) | 서버의 프로그램이 이 PC의 클립보드에 글을 넣는 것은 기본으로 막습니다. tmux·vim의 복사를 쓰려면 켜야 합니다. |
+| [U2, U6](#화면과-조작) | 지난번 배치는 기억하지만 앱을 시작할 때 바로 열지는 않습니다. 배치를 열 때 비밀번호를 묻지 않습니다. |
 | [L2](#연결과-종료) | SSH terminal은 끊겨도 자동으로 다시 연결하지 않습니다. |
 
 ## 서버 신뢰와 비밀번호
@@ -127,10 +128,14 @@ RDP의 파일 붙여넣기는 서버가 지원해야 합니다. Ubuntu의 xrdp�
 | 번호 | 정한 내용 | 이유 | 다른 선택지 | 수정 규모·위치 |
 |---|---|---|---|---|
 | U1 | 오른쪽에는 정보, 파일, 터널, 상태 중 하나만 보여 줍니다. 마지막에 연 패널과 너비는 저장합니다. | 화면을 넓게 씁니다. | 여러 패널을 위아래로 함께 표시 | 중간, [workspace.rs](../crates/topos-ui-gpui/src/workspace.rs) |
-| U2 | 탭과 분할 배치는 저장하지 않습니다. 앱을 다시 열면 시작 화면이 나옵니다. | 다시 열 때 모든 서버의 비밀번호를 물어야 합니다. | 배치와 세션 복원 | 큼, [workspace.rs](../crates/topos-ui-gpui/src/workspace.rs) |
+| U2 | 열어 둔 세션과 분할 배치를 기억하지만, 앱을 다시 열면 시작 화면이 나오고 "지난번 배치"를 눌러야 엽니다. 바로 열기는 설정에서 켭니다. | 앱을 켤 때마다 여러 서버에 한꺼번에 접속하지 않습니다. | 기본값을 바로 열기로 변경 | 작음, [store.rs](../crates/topos-ui-gpui/src/store.rs)의 `restore_layout` |
 | U3 | 연결된 탭을 닫거나 연결·터널·전송이 남은 채 종료하면 확인합니다. 설정에서 끌 수 있습니다. | 실행 중인 작업이 끊기는 것을 막습니다. | 기본값을 끔으로 변경 | 작음, [store.rs](../crates/topos-ui-gpui/src/store.rs)의 `confirm_close` |
 | U4 | terminal에서는 Tab, Shift+Tab, Ctrl+C를 항상 서버로 보냅니다. 복사와 붙여넣기는 Ctrl+Shift+C와 Ctrl+Shift+V입니다. | 셸의 자동 완성과 중단이 우선입니다. | 글을 선택했을 때만 Ctrl+C로 복사 | 작음, [session_panel.rs](../crates/topos-ui-gpui/src/session_panel.rs), [workspace.rs](../crates/topos-ui-gpui/src/workspace.rs) |
 | U5 | terminal의 이전 출력은 최대 10,000줄입니다. | 메모리 사용을 제한합니다. | 줄 수 변경 | 작음, [topos-terminal](../crates/topos-terminal/src/lib.rs)의 `HISTORY_LINES` |
+| U6 | 배치를 열 때는 비밀번호나 지문을 묻지 않습니다. 묻지 않고 로그인할 수 없는 탭은 자리만 잡고 "로그인" 단추를 보여 줍니다. | 접속 창이 여러 개 겹쳐 뜨는 것을 막습니다. | 탭마다 차례로 묻기 | 중간, [live.rs](../crates/topos-ui-gpui/src/live.rs)의 `quiet` |
+| U7 | 배치에는 세션 탭과 별도 창만 넣습니다. 시작 화면, 설정, 전송 탭은 넣지 않습니다. 지워진 세션은 빼고 열며 알림을 띄웁니다. | 다시 열 때 필요한 것은 세션입니다. | 전송 탭도 저장 | 중간, [layouts.rs](../crates/topos-ui-gpui/src/layouts.rs) |
+| U8 | 배치를 열어도 지금 열린 세션은 끊지 않고 첫 탭 묶음으로 옮깁니다. | 배치를 잘못 골라도 작업이 끊기지 않습니다. | 지금 세션을 닫고 배치만 열기 | 중간, [layouts.rs](../crates/topos-ui-gpui/src/layouts.rs)의 `open` |
+| U9 | 창의 위치와 크기도 기억합니다. 화면 밖이면 가운데에 엽니다. | 모니터를 떼어도 창을 찾을 수 있습니다. | 항상 같은 크기로 열기 | 작음, [layouts.rs](../crates/topos-ui-gpui/src/layouts.rs)의 `bounds` |
 
 ## 앱 전체
 

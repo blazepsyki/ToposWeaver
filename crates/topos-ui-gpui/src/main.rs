@@ -14,6 +14,7 @@ mod find;
 mod home;
 mod info;
 mod keyhook;
+mod layouts;
 mod live;
 mod local_files;
 mod options;
@@ -81,8 +82,12 @@ fn main() -> anyhow::Result<()> {
         })
         .detach();
 
+        let area = crate::store::store(cx).layouts.data().window;
+        let bounds = area.and_then(|area| layouts::bounds(area, cx));
+        let bounds = bounds
+            .unwrap_or_else(|| WindowBounds::Windowed(Bounds::centered(None, size(px(1320.), px(840.)), cx)));
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1320.), px(840.)), cx))),
+            window_bounds: Some(bounds),
             window_min_size: Some(size(px(760.), px(480.))),
             focus: !background,
             // 기본값은 비활성 창을 약 30fps로 제한해 옆에 띄워 둔 원격 화면이 끊깁니다.
@@ -93,6 +98,7 @@ fn main() -> anyhow::Result<()> {
             window.set_window_title("ToposWeaver");
             let view = cx.new(|cx| Workspace::new(window, cx));
             cx.defer(tunnels::start_saved);
+            cx.defer(layouts::restore);
             cx.new(|cx| Root::new(view, window, cx))
         });
         cx.spawn(async move |_| {

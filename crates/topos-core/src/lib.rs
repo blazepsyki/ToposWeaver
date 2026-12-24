@@ -6,6 +6,7 @@ pub mod connection;
 pub mod display;
 pub mod files;
 pub mod input;
+pub mod layout;
 pub mod local_shell;
 pub mod logging;
 pub mod moba_import;

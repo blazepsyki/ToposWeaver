@@ -12,7 +12,7 @@ use topos_core::local_shell::detect_local_shells;
 use topos_core::profile::Target;
 
 use crate::store::store;
-use crate::{dialogs, editor, paint, theme, workspace};
+use crate::{dialogs, editor, layouts, paint, theme, workspace};
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -68,9 +68,18 @@ fn entries(cx: &App) -> Vec<(&'static str, Vec<Entry>)> {
     ];
     if !store.lives.is_empty() {
         actions.push(entry("열린 세션 전체 보기", IconName::LayoutGrid, on_workspace(|w, window, cx| w.toggle_overview(window, cx))));
+        actions.push(entry("지금 배치 저장", IconName::Save, layouts::save_current));
         actions.push(entry("여러 터미널에 동시 입력", IconName::RadioTower, |_, cx| workspace::toggle_broadcast(cx)));
     }
-    let groups = [("열린 세션", open.collect()), ("저장한 세션", saved.collect()), ("이 PC의 셸", shells.collect()), ("동작", actions)];
+    let previous = store.previous.iter().map(|layout| ("지난번 배치", layout));
+    let arranged = previous.chain(store.layouts.data().saved.iter().map(|layout| (layout.name.as_str(), layout)));
+    let arranged = arranged.map(|(name, layout)| {
+        let chosen = layout.clone();
+        let open = move |_: &mut Window, cx: &mut App| layouts::open(chosen.clone(), cx);
+        Entry { detail: layouts::summary(layout, cx), keywords: vec!["배치".into()], ..entry(name, IconName::LayoutGrid, open) }
+    });
+    let arranged = arranged.collect();
+    let groups = [("열린 세션", open.collect()), ("저장한 세션", saved.collect()), ("배치", arranged), ("이 PC의 셸", shells.collect()), ("동작", actions)];
     groups.into_iter().filter(|(_, list): &(_, Vec<Entry>)| !list.is_empty()).collect()
 }
 

@@ -280,6 +280,18 @@ impl SettingsView {
                 .into_any_element(),
         ));
         rows.push(row(
+            Category::Behavior,
+            "앱을 시작할 때 지난번 배치 열기",
+            "묻지 않고 로그인할 수 있는 세션만 바로 연결하고, 나머지는 탭만 열어 둡니다. 끄면 시작 화면에서 열 수 있습니다.",
+            Switch::new("restore-layout")
+                .checked(prefs.restore_layout)
+                .on_click(|on: &bool, window, cx| {
+                    let on = *on;
+                    Self::change(window, cx, |p| p.restore_layout = on);
+                })
+                .into_any_element(),
+        ));
+        rows.push(row(
             Category::Terminal,
             "여러 줄을 붙여넣기 전에 확인",
             "붙여넣은 줄이 바로 실행되는 셸에서만 묻습니다.",

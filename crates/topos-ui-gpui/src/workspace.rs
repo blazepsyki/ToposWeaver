@@ -29,7 +29,7 @@ use crate::sidebar::Sidebar;
 use crate::status::Status;
 use crate::store::{LeftPanel, RightPanel, Store, change_prefs, store};
 use crate::tunnels::TunnelsPanel;
-use crate::{dialogs, editor, keyhook, paint, quick_open, theme};
+use crate::{dialogs, editor, keyhook, layouts, paint, quick_open, theme};
 
 actions!(
     workspace,
@@ -67,7 +67,7 @@ pub enum Arrange {
 }
 
 pub struct Workspace {
-    dock: Entity<DockArea>,
+    pub dock: Entity<DockArea>,
     _skin: Rc<DockSkin>,
     sidebar: Entity<Sidebar>,
     info: Entity<Info>,
@@ -101,7 +101,7 @@ pub fn open_profile(id: u64, window: &mut Window, cx: &mut App) {
         Ok(route) => route,
         Err(e) => return live::no_route(e, window, cx),
     };
-    start(Open { name, target, profile: Some(id), options, via, route, secrets: Secrets::default(), keep: None }, window, cx);
+    start(Open { name, target, profile: Some(id), options, via, route, secrets: Secrets::default(), keep: None, quiet: false }, window, cx);
 }
 
 /// 저장하지 않은 주소를 엽니다.
@@ -112,7 +112,7 @@ pub fn open_target(target: Target, window: &mut Window, cx: &mut App) {
 pub fn open_named(name: String, target: Target, window: &mut Window, cx: &mut App) {
     let options: SettingsData = store(cx).settings.clone();
     let (via, route, secrets) = Default::default();
-    start(Open { name, target, profile: None, options, via, route, secrets, keep: None }, window, cx);
+    start(Open { name, target, profile: None, options, via, route, secrets, keep: None, quiet: false }, window, cx);
 }
 
 fn start(mut open: Open, window: &mut Window, cx: &mut App) {
@@ -218,8 +218,15 @@ pub fn detach(id: u64, cx: &mut App) {
         workspace.remove_session(id, window, cx);
         workspace.keep_home(window, cx);
     });
+    open_detached(live, None, cx);
+}
+
+/// 세션을 별도 창에서 엽니다. `bounds`가 없으면 화면 가운데에 둡니다.
+pub fn open_detached(live: Entity<Live>, bounds: Option<WindowBounds>, cx: &mut App) {
+    let id = live.read(cx).id;
+    let centered = || WindowBounds::Windowed(Bounds::centered(None, size(px(1000.), px(680.)), cx));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1000.), px(680.)), cx))),
+        window_bounds: Some(bounds.unwrap_or_else(centered)),
         titlebar: Some(TitlebarOptions {
             title: Some(format!("{} - ToposWeaver", live.read(cx).name).into()),
             ..Default::default()
@@ -290,10 +297,11 @@ impl Workspace {
         dock.update(cx, |dock, cx| dock.set_center_emptiable(true, window, cx));
         cx.global_mut::<Store>().workspace = Some((cx.weak_entity(), Window::window_handle(window)));
         // 연결 시간과 미리보기를 갱신합니다.
-        let tick = cx.spawn(async move |this, cx| {
+        let tick = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
-                let refresh = |this: &mut Self, cx: &mut Context<Self>| {
+                let refresh = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    layouts::remember(this, window, cx);
                     // 연결 시간과 터널의 연결 수가 바뀝니다.
                     this.info.update(cx, |_, cx| cx.notify());
                     this.tunnels.update(cx, |_, cx| cx.notify());
@@ -301,7 +309,7 @@ impl Workspace {
                         cx.notify();
                     }
                 };
-                if this.update(cx, refresh).is_err() {
+                if this.update_in(cx, refresh).is_err() {
                     break;
                 }
             }
@@ -351,7 +359,7 @@ impl Workspace {
         this
     }
 
-    fn panels(&self, cx: &App) -> Vec<Arc<dyn gpui_component::dock::BasePanelView>> {
+    pub fn panels(&self, cx: &App) -> Vec<Arc<dyn gpui_component::dock::BasePanelView>> {
         let dock = self.dock.read(cx);
         let ids = dock.layout(DockPlacement::Center).into_iter().flat_map(|tree| tree.panels());
         ids.filter_map(|id| dock.panel(id).cloned()).collect()
@@ -371,7 +379,7 @@ impl Workspace {
     }
 
     /// 새 원격 화면이 들어갈 자리의 픽셀 크기입니다.
-    fn remote_viewport(&self, window: &Window, cx: &App) -> (u16, u16) {
+    pub fn remote_viewport(&self, window: &Window, cx: &App) -> (u16, u16) {
         const TAB_AND_BAR: f32 = 60.;
         let area = self.dock.read(cx).bounds().size;
         let device = |v: f32| (v * window.scale_factor()).clamp(640., 8192.) as u16;
@@ -507,7 +515,7 @@ impl Workspace {
         cx.defer(move |cx| reveal(next, cx));
     }
 
-    fn set_overview(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_overview(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.overview != on {
             self.overview = on;
             if on {
@@ -642,6 +650,9 @@ impl Workspace {
                     .child(arrange("columns", IconName::Columns2, "가로로 나란히", Arrange::Columns))
                     .child(arrange("rows", IconName::Rows2, "세로로 나란히", Arrange::Rows))
                     .child(arrange("grid", IconName::LayoutGrid, "바둑판", Arrange::Grid))
+                    .child(Button::new("save-layout").small().icon(IconName::Save).label("배치 저장").on_click(
+                        |_, window, cx| layouts::save_current(window, cx),
+                    ))
                     .child(Button::new("back").small().ghost().icon(IconName::X).tooltip("닫기 (Esc)").on_click(
                         cx.listener(|this, _, window, cx| this.set_overview(false, window, cx)),
                     )),
@@ -665,6 +676,7 @@ pub fn live_card(entity: Entity<Live>, width: Pixels, height: Pixels, cx: &App) 
         .group("card")
         .flex_none()
         .w(width)
+        .max_w_full()
         .rounded(cx.theme().radius_lg)
         .overflow_hidden()
         .border_1()
@@ -714,6 +726,9 @@ pub fn toggle_broadcast(cx: &mut App) {
 
 /// 연결 중인 세션이 있으면 확인을 받고 앱을 끝냅니다.
 fn confirm_quit(window: &mut Window, cx: &mut App) -> bool {
+    if let Some(workspace) = store(cx).workspace.as_ref().and_then(|(workspace, _)| workspace.upgrade()) {
+        workspace.update(cx, |workspace, cx| layouts::remember(workspace, window, cx));
+    }
     let counts = [
         ("연결", store(cx).lives.iter().filter(|(_, live)| live.read(cx).is_open()).count()),
         ("터널", store(cx).tunnels.read(cx).open_count()),

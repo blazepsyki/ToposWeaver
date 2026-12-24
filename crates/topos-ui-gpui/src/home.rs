@@ -13,7 +13,7 @@ use topos_core::profile::{Profile, Protocol, Target};
 
 use crate::sidebar::profile_row;
 use crate::store::{Store, store};
-use crate::{dialogs, editor, theme, workspace};
+use crate::{dialogs, editor, layouts, theme, workspace};
 
 const RECENT: usize = 6;
 const PROTOCOLS: [Protocol; 4] = [Protocol::Ssh, Protocol::Rdp, Protocol::Vnc, Protocol::Telnet];
@@ -122,6 +122,7 @@ fn profiles(list: Vec<Profile>, cx: &App) -> impl IntoElement + use<> {
         .map(|p| {
             div()
                 .w(px(300.))
+                .max_w_full()
                 .rounded(cx.theme().radius_lg)
                 .border_1()
                 .border_color(cx.theme().border)
@@ -184,6 +185,7 @@ impl Render for Home {
                     let cards: Vec<_> = cards.collect();
                     page.child(section("열린 세션", h_flex().flex_wrap().items_start().gap_3().children(cards), cx))
                 })
+                .children(layouts::list(cx).map(|list| section("배치", list, cx)))
                 .when(!favorites.is_empty(), |page| page.child(section("즐겨찾기", profiles(favorites, cx), cx)))
                 .when(!recent.is_empty(), |page| page.child(section("최근 접속", profiles(recent, cx), cx)))
                 .child(section("이 PC의 셸", self.shells(), cx))

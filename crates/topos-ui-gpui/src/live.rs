@@ -65,6 +65,8 @@ pub struct Live {
     secrets: Known,
     /// 연결에 성공하면 비밀번호를 보관하거나(참) 지웁니다(거짓).
     keep: Option<bool>,
+    /// 로그인 정보가 없어 아직 연결하지 않았습니다.
+    pub needs_login: bool,
     /// 연결할 때마다 출력을 기록할지입니다.
     recording: bool,
     /// 사용자가 이 터미널을 보고 있는지와, 보지 않는 동안 벨이 울렸는지입니다.
@@ -89,6 +91,8 @@ pub struct Open {
     pub route: Route,
     pub secrets: Secrets,
     pub keep: Option<bool>,
+    /// 사용자에게 묻지 않습니다. 물어야 하면 연결하지 않고 탭에 이유를 보여 줍니다.
+    pub quiet: bool,
 }
 
 /// 연결을 시작하고 열린 세션 목록에 넣습니다. RDP 클립보드 때문에 화면 스레드에서 불러야 합니다.
@@ -104,6 +108,12 @@ pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> 
     let live = cx.new(|cx: &mut Context<Live>| {
         let (keys, received) = unbounded();
         let request = open.target.request(Known::default(), viewport);
+        // 비밀번호 없이 RDP 로그인을 시도하면 서버에 실패로 남습니다. VNC는 비밀번호가 없는 서버가 있습니다.
+        let unknown = match &open.target {
+            Target::Rdp { .. } => open.secrets.password.is_empty(),
+            target => target.protocol() != Protocol::Vnc && target.needs_login(),
+        };
+        let needs_login = open.quiet && unknown;
         let mut live = Live {
             id,
             name: open.name,
@@ -116,6 +126,7 @@ pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> 
             keys,
             ssh: None,
             shared: None,
+            needs_login,
             recording: open.options.terminal_record,
             watched: false,
             bell: false,
@@ -132,7 +143,12 @@ pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> 
             _events: Task::ready(()),
             _keys: Live::forward_keys(received, cx),
         };
-        live.connect(cx);
+        if live.needs_login {
+            live.set_palette(cx);
+            live.link = Link::Ended(Some("저장한 로그인 정보가 없습니다.".into()));
+        } else {
+            live.start(open.quiet, cx);
+        }
         live
     });
     cx.update_global::<Store, _>(|store, _| {
@@ -290,6 +306,24 @@ pub fn no_route(reason: String, window: &mut Window, cx: &mut App) {
     window.push_notification(Notification::error(reason).title("접속하지 않았습니다"), cx);
 }
 
+/// 로그인 정보를 새로 받아 연결합니다.
+pub fn ask_login(live: &Entity<Live>, window: &mut Window, cx: &mut App) {
+    let (target, via) = (live.read(cx).target.clone(), live.read(cx).route.label());
+    let live = live.clone();
+    dialogs::login(target, &via, window, cx, move |entered, cx| {
+        live.update(cx, |live, cx| live.log_in_again(entered, cx));
+    });
+}
+
+/// 끊긴 세션을 다시 연결합니다. 로그인 정보가 없으면 먼저 받습니다.
+pub fn reconnect(live: &Entity<Live>, window: &mut Window, cx: &mut App) {
+    if live.read(cx).needs_login {
+        ask_login(live, window, cx);
+    } else {
+        live.update(cx, |live, cx| live.connect(cx));
+    }
+}
+
 impl Live {
     pub fn protocol(&self) -> Protocol {
         self.target.protocol()
@@ -320,7 +354,12 @@ impl Live {
 
     /// 새로 연결합니다. 이전 연결이 남아 있으면 먼저 끝냅니다.
     pub fn connect(&mut self, cx: &mut Context<Self>) {
+        self.start(false, cx);
+    }
+
+    fn start(&mut self, quiet: bool, cx: &mut Context<Self>) {
         self.stop();
+        self.needs_login = false;
         let request = self.target.request(self.secrets.clone(), self.viewport);
         self.session = Session::new(self.id, &request, self.viewport);
         self.set_palette(cx);
@@ -336,10 +375,11 @@ impl Live {
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let (share, shared) = mpsc::unbounded_channel();
         self.shared = Some(shared);
+        let (trust, prompts) = (&store(cx).trust, &store(cx).prompts);
         let hooks = Hooks {
             route: self.route.clone(),
-            trust: store(cx).trust.clone(),
-            prompts: store(cx).prompts.clone(),
+            trust: if quiet { trust.quiet() } else { trust.clone() },
+            prompts: if quiet { prompts.quiet() } else { prompts.clone() },
             ssh: Some(share),
         };
         let mut stream = {
@@ -407,7 +447,8 @@ impl Live {
 
     /// 비밀번호를 연결 전에 받는 세션이 연결하지 못했으면 로그인 정보를 다시 받을 수 있습니다.
     pub fn can_log_in_again(&self) -> bool {
-        matches!(self.link, Link::Ended(Some(_))) && matches!(self.target, Target::Rdp { .. } | Target::Vnc { .. })
+        matches!(self.link, Link::Ended(Some(_)))
+            && (self.needs_login || matches!(self.target, Target::Rdp { .. } | Target::Vnc { .. }))
     }
 
     /// 새로 입력한 로그인 정보로 다시 연결합니다.

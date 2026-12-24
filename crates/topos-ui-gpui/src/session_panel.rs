@@ -20,7 +20,7 @@ use topos_protocols::clipboard;
 use topos_terminal::input::{Key, Modifiers as TermModifiers, MouseAction, MouseButton as TermButton};
 
 use crate::find::{self, Find};
-use crate::live::{Link, Live};
+use crate::live::{self, Link, Live};
 use crate::paint::{self, Metrics};
 use crate::remote::Fit;
 use crate::store::{Store, store};
@@ -177,7 +177,7 @@ impl SessionPanel {
         }
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.live.read(cx).is_terminal() {
             return;
         }
@@ -188,7 +188,7 @@ impl SessionPanel {
             return;
         }
         if plain && event.keystroke.key == "enter" && matches!(self.live.read(cx).link, Link::Ended(_)) {
-            self.live.update(cx, |live, cx| live.connect(cx));
+            live::reconnect(&self.live, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -543,7 +543,7 @@ impl SessionPanel {
                     ))
                 } else {
                     bar.child(Button::new("again").small().primary().icon(IconName::RefreshCw).label("다시 연결").on_click(
-                        cx.listener(|this, _, _, cx| this.live.update(cx, |live, cx| live.connect(cx))),
+                        cx.listener(|this, _, window, cx| live::reconnect(&this.live, window, cx)),
                     ))
                     .child(
                         Button::new("close").small().ghost().icon(IconName::X).label("닫기").on_click(
@@ -686,13 +686,19 @@ impl SessionPanel {
             Link::Connected => return None,
             Link::Connecting => (format!("{}에 연결하고 있습니다.", live.target.address()), None),
             Link::Reconnecting(text) => (text.clone(), None),
+            Link::Ended(_) if live.needs_login => ("로그인 정보가 없어 아직 연결하지 않았습니다.".to_owned(), None),
             Link::Ended(None) => ("연결이 끝났습니다.".to_owned(), None),
             Link::Ended(Some(reason)) => ("연결하지 못했거나 연결이 끊겼습니다.".to_owned(), Some(reason.clone())),
         };
         let ended = !live.is_open();
-        let relogin = live.can_log_in_again();
+        let relogin = live.can_log_in_again() && !live.needs_login;
+        let again = match (live.needs_login, live.is_terminal()) {
+            (true, true) => "로그인 (Enter)",
+            (true, false) => "로그인",
+            (false, true) => "다시 연결 (Enter)",
+            (false, false) => "다시 연결",
+        };
         let id = self.id;
-        let is_terminal = live.is_terminal();
         Some(
             h_flex().absolute().bottom_3().left_0().right_0().justify_center().child(
                 v_flex()
@@ -716,22 +722,16 @@ impl SessionPanel {
                                     Button::new("reconnect")
                                         .small()
                                         .primary()
-                                        .label(if is_terminal { "다시 연결 (Enter)" } else { "다시 연결" })
+                                        .label(again)
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.live.update(cx, |live, cx| live.connect(cx));
                                             window.focus(&this.focus, cx);
+                                            live::reconnect(&this.live, window, cx);
                                         })),
                                 )
                             })
                             .when(relogin, |row| {
                                 row.child(Button::new("relogin").small().label("로그인 정보 다시 입력").on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        let live = this.live.clone();
-                                        let (target, via) = (live.read(cx).target.clone(), live.read(cx).route.label());
-                                        dialogs::login(target, &via, window, cx, move |entered, cx| {
-                                            live.update(cx, |live, cx| live.log_in_again(entered, cx));
-                                        });
-                                    }),
+                                    cx.listener(|this, _, window, cx| live::ask_login(&this.live, window, cx)),
                                 ))
                             })
                             .child(

@@ -11,7 +11,7 @@ use topos_core::session::Screen;
 use topos_protocols::route::Hop;
 use topos_protocols::trust::Kind;
 
-use crate::live::Link;
+use crate::live::{self, Link};
 use crate::session_panel::protocol_badge;
 use crate::store::{Store, store};
 use crate::{editor, paint, workspace};
@@ -106,7 +106,7 @@ impl Render for Info {
                 } else {
                     let live = entity.clone();
                     Button::new("reconnect").small().primary().icon(IconName::RefreshCw).label("다시 연결").on_click(
-                        move |_, _, cx| live.update(cx, |live, cx| live.connect(cx)),
+                        move |_, window, cx| live::reconnect(&live, window, cx),
                     )
                 })
                 .child(match saved {
