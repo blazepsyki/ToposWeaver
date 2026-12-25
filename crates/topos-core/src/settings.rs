@@ -23,6 +23,7 @@ pub enum SettingsToggleKey {
     VncViewOnly,
     VncFollowSize,
     VncClipboard,
+    RemoteSystemKeys,
     TerminalRecord,
     TerminalCopy,
 }
@@ -57,6 +58,10 @@ pub struct SettingsData {
     // ── Bool toggles ────────────────────────────────────────────────────
     #[serde(skip_serializing_if = "is_false")]
     pub auto_reconnect: bool,
+
+    /// Windows 키, Alt+Tab, Ctrl+Esc도 원격 화면에 보냅니다. RDP와 VNC에서 씁니다.
+    #[serde(skip_serializing_if = "is_false")]
+    pub remote_system_keys: bool,
 
     #[serde(skip_serializing_if = "is_true")]
     pub ssh_use_agent: bool,
@@ -197,6 +202,7 @@ impl Default for SettingsData {
     fn default() -> Self {
         Self {
             auto_reconnect: false,
+            remote_system_keys: false,
             ssh_use_agent: true,
             ssh_use_agent_forwarding: false,
             serial_hardware_flow_control: false,
@@ -257,6 +263,7 @@ impl SettingsData {
             SettingsToggleKey::VncViewOnly => self.vnc_view_only,
             SettingsToggleKey::VncFollowSize => self.vnc_follow_size,
             SettingsToggleKey::VncClipboard => self.vnc_clipboard,
+            SettingsToggleKey::RemoteSystemKeys => self.remote_system_keys,
             SettingsToggleKey::TerminalRecord => self.terminal_record,
             SettingsToggleKey::TerminalCopy => self.terminal_copy,
         }
@@ -280,6 +287,7 @@ impl SettingsData {
             SettingsToggleKey::VncViewOnly => self.vnc_view_only = !self.vnc_view_only,
             SettingsToggleKey::VncFollowSize => self.vnc_follow_size = !self.vnc_follow_size,
             SettingsToggleKey::VncClipboard => self.vnc_clipboard = !self.vnc_clipboard,
+            SettingsToggleKey::RemoteSystemKeys => self.remote_system_keys = !self.remote_system_keys,
             SettingsToggleKey::TerminalRecord => self.terminal_record = !self.terminal_record,
             SettingsToggleKey::TerminalCopy => self.terminal_copy = !self.terminal_copy,
         }

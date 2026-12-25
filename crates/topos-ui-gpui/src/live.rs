@@ -623,6 +623,12 @@ impl Live {
         }
     }
 
+    /// Windows가 먼저 가져가는 키 조합도 원격에 보낼지입니다.
+    pub fn wants_system_keys(&self) -> bool {
+        let sends = self.protocol() == Protocol::Rdp || !self.options.vnc_view_only;
+        self.options.remote_system_keys && sends && self.is_connected()
+    }
+
     fn hook_key(&mut self, key: HookKey, cx: &mut Context<Self>) {
         const VK_CAPITAL: u16 = 0x14;
         const VK_HANGUL: u16 = 0x15;

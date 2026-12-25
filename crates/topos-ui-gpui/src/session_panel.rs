@@ -133,6 +133,7 @@ impl SessionPanel {
                         }
                         live.session.set_focus(active);
                     });
+                    keyhook::capture_system_keys(hwnd(window), this.id, active && this.live.read(cx).wants_system_keys());
                 }
             }),
         ];
@@ -433,7 +434,9 @@ impl SessionPanel {
             cx.defer(move |cx| cx.global_mut::<Store>().active = Some(id));
         }
         if focused && !is_terminal && self.live.read(cx).is_connected() {
-            keyhook::set_target(self.hwnd, self.id, &self.focus, &self.live.read(cx).keys);
+            let live = self.live.read(cx);
+            keyhook::set_target(self.hwnd, self.id, &self.focus, &live.keys);
+            keyhook::capture_system_keys(self.hwnd, self.id, live.wants_system_keys() && window.is_window_active());
         } else {
             keyhook::clear_target(self.hwnd, self.id);
         }
