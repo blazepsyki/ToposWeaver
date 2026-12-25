@@ -23,6 +23,7 @@
 | [L2](#연결과-종료) | SSH terminal은 끊겨도 자동으로 다시 연결하지 않습니다. RDP와 VNC는 설정을 켜야 다시 연결합니다. |
 | [V3](#원격-화면) | VNC를 쓰는 동안 이 PC에서 복사한 글이 서버로 가고, 서버에서 복사한 글이 이 PC로 옵니다. 기본은 켬입니다. |
 | [V4](#원격-화면) | Windows 키와 Alt+Tab은 기본으로 이 PC에서 동작합니다. |
+| [C4](#telnetserial로컬-셸) | Serial에 연결하면 DTR과 RTS를 켭니다. 이때 다시 시작하는 장비(Arduino 보드 등)가 있습니다. |
 | [A7](#앱-전체) | VNC 라이브러리를 저장소에 넣어 직접 고칩니다. 원본의 새 버전은 라이선스가 바뀌어 쓰지 않습니다. |
 
 ## 서버 신뢰와 비밀번호
@@ -71,6 +72,18 @@ Windows PC의 RDP 인증서는 유효 기간이 지나면 새로 만들어지므
 | E8 | 탭에는 저장한 세션 이름을 그대로 두고, 프로그램이 정한 제목은 탭의 도움말과 세션 정보에 보여 줍니다. | 서버가 정한 제목으로 다른 서버처럼 보이게 할 수 없습니다. | 탭 이름을 프로그램의 제목으로 바꾸기 | 작음, [session_panel.rs](../crates/topos-ui-gpui/src/session_panel.rs)의 `title` |
 | E9 | 벨은 소리를 내지 않고, 보고 있지 않은 탭에 종을 표시합니다. 그 탭을 보면 사라집니다. | 셸에서 Tab을 누를 때마다 소리가 나는 것을 피합니다. | 소리 내기, 작업 표시줄 깜박임 | 소리는 작음, [live.rs](../crates/topos-ui-gpui/src/live.rs)의 `after_output` |
 | E10 | 글꼴은 이 PC에 설치된 고정폭 글꼴 중에서 고르며 모든 터미널에 적용합니다. 기본은 앱에 들어 있는 D2Coding입니다. | 폭이 다른 글꼴은 줄이 맞지 않습니다. | 세션마다 다른 글꼴, 글꼴 파일 지정 | 중간, [settings_view.rs](../crates/topos-ui-gpui/src/settings_view.rs) |
+
+## Telnet·Serial·로컬 셸
+
+| 번호 | 정한 내용 | 이유 | 다른 선택지 | 수정 규모·위치 |
+|---|---|---|---|---|
+| C1 | Telnet은 서버가 협상을 시작한 뒤에만 이쪽의 기능(터미널 종류, 화면 크기 등)을 알립니다. 지원하지 않는 요청은 거절합니다. | 메일 서버처럼 Telnet이 아닌 서비스에 접속해도 알 수 없는 바이트를 보내지 않습니다. | 접속하자마자 알리기 | 작음, [telnet.rs](../crates/topos-protocols/src/telnet.rs)의 `negotiate` |
+| C2 | Telnet 서버가 글자를 하나씩 받겠다고 하기 전에는 Enter를 누를 때까지 모았다가 한 줄씩 보냅니다. 그 전에는 Backspace와 Ctrl+U로 고칠 수 있고 화살표 키는 쓰지 않습니다. 입력한 글자는 서버가 표시하지 않을 때만 이 PC에서 표시합니다. 표시를 "끔"으로 하면 모으지 않고 바로 보냅니다. | 한 줄씩 받는 서비스에서는 잘못 입력한 글자를 고칠 방법이 이것뿐입니다. | 항상 바로 보내기 | 작음, [telnet.rs](../crates/topos-protocols/src/telnet.rs)의 `send` |
+| C3 | Enter가 보내는 줄 끝은 자동이 기본입니다. Telnet은 CR+LF, Serial은 CR을 보냅니다. 세션마다 바꿀 수 있습니다. | Telnet 표준과 장비 콘솔의 일반적인 방식입니다. | 기본값 변경 | 작음, [telnet.rs](../crates/topos-protocols/src/telnet.rs), [serial.rs](../crates/topos-protocols/src/serial.rs) |
+| C4 | Serial에 연결하면 DTR과 RTS를 켭니다. 연결한 뒤 터미널의 오른쪽 단추 메뉴에서 끌 수 있습니다. RTS/CTS 흐름 제어를 고르면 RTS는 장치가 맡습니다. | DTR이 꺼져 있으면 아무것도 보내지 않는 USB 콘솔이 많습니다. DTR이 켜질 때 다시 시작하는 장비도 있습니다. | 세션마다 처음 상태를 정하는 설정 추가 | 작음, [serial.rs](../crates/topos-protocols/src/serial.rs)의 `drive` |
+| C5 | Serial은 장치가 분리되면 알리고 끝냅니다. 자동으로 다시 연결을 켜면 취소할 때까지 1초마다 확인해 장치가 돌아오면 이어서 씁니다. | 장비를 다시 켤 때마다 USB 장치가 사라졌다 나타나는 경우가 있어 횟수를 제한하지 않습니다. | 기본값을 켬으로 변경, 횟수 제한 | 작음, [serial.rs](../crates/topos-protocols/src/serial.rs)의 `run` |
+| C6 | Break는 터미널의 오른쪽 단추 메뉴와 세션 정보 패널에서 보냅니다. Serial은 0.4초 동안 유지합니다. 단축키는 없습니다. | 장비가 복구 모드로 들어가거나 멈출 수 있어 잘못 누르지 않게 합니다. | 단축키 추가, 시간 설정 | 작음, [session_panel.rs](../crates/topos-ui-gpui/src/session_panel.rs), [serial.rs](../crates/topos-protocols/src/serial.rs)의 `BREAK` |
+| C7 | WSL은 배포판마다 하나씩 보여 주고 배포판의 홈 폴더에서 시작합니다. Docker Desktop과 Rancher Desktop의 내부용 배포판은 뺍니다. 배포판의 이름은 Windows의 등록 정보에서 읽습니다. | `wsl --list`는 느리고 WSL을 깨울 수 있습니다. | 이 앱의 폴더에서 시작, 모두 보여 주기 | 작음, [local_shell.rs](../crates/topos-core/src/local_shell.rs) |
 
 ## 파일
 
@@ -121,7 +134,7 @@ RDP의 파일 붙여넣기는 서버가 지원해야 합니다. Ubuntu의 xrdp�
 | 번호 | 정한 내용 | 이유 | 다른 선택지 | 수정 규모·위치 |
 |---|---|---|---|---|
 | L1 | 접속과 로그인을 30초로 제한합니다. 서버 지문을 묻는 동안은 세지 않습니다. VNC는 세션 설정값(기본 10초)을 씁니다. | 응답이 없는 서버를 계속 기다리지 않습니다. | 시간 변경, 세션마다 설정 | 시간은 작음, 설정은 중간, [task.rs](../crates/topos-protocols/src/task.rs)의 `CONNECT_LIMIT` |
-| L2 | SSH terminal과 Telnet은 끊기면 알리기만 하고, Enter나 단추로 다시 연결합니다. RDP와 VNC는 설정을 켜면 최대 5번 다시 연결합니다. 기본은 끔입니다. 서버가 세션을 끝냈거나(로그아웃, 다른 접속이 세션을 가져감) 로그인하지 못했으면 다시 연결하지 않습니다. 터널은 T2를 따릅니다. | SSH는 다시 연결해도 실행하던 프로그램이 이어지지 않으므로, 끊긴 것을 알고 마지막 출력을 본 뒤에 연결하는 편이 안전합니다. 두 컴퓨터가 같은 RDP 세션을 번갈아 빼앗는 일과 계정이 잠기는 것을 막습니다. | SSH에 자동 재연결 추가, RDP·VNC의 기본값을 켬으로 변경 | 추가는 중간, 기본값은 작음, [settings.rs](../crates/topos-core/src/settings.rs) |
+| L2 | SSH terminal과 Telnet은 끊기면 알리기만 하고, Enter나 단추로 다시 연결합니다. RDP와 VNC는 설정을 켜면 최대 5번 다시 연결합니다. 기본은 끔입니다. Serial은 [C5](#telnetserial로컬-셸)를 따릅니다. 서버가 세션을 끝냈거나(로그아웃, 다른 접속이 세션을 가져감) 로그인하지 못했으면 다시 연결하지 않습니다. 터널은 T2를 따릅니다. | SSH는 다시 연결해도 실행하던 프로그램이 이어지지 않으므로, 끊긴 것을 알고 마지막 출력을 본 뒤에 연결하는 편이 안전합니다. 두 컴퓨터가 같은 RDP 세션을 번갈아 빼앗는 일과 계정이 잠기는 것을 막습니다. | SSH에 자동 재연결 추가, RDP·VNC의 기본값을 켬으로 변경 | 추가는 중간, 기본값은 작음, [settings.rs](../crates/topos-core/src/settings.rs) |
 | L3 | RDP와 VNC의 첫 접속이 실패하면 자동 재연결을 켰어도 바로 알립니다. | 주소나 비밀번호가 틀린 경우가 많습니다. | 첫 접속도 다시 시도 | 작음, [vnc.rs](../crates/topos-protocols/src/vnc.rs) |
 | L4 | 로컬 셸 탭을 닫으면 콘솔을 닫고, 2초 뒤에도 남은 셸은 강제로 끝냅니다. | 보이지 않는 셸이 남지 않습니다. | 기다리는 시간 변경 | 작음, [local.rs](../crates/topos-protocols/src/local.rs)의 `GRACE` |
 | L5 | RDP는 그래픽 파이프라인(GFX)과 H.264를 기본으로 씁니다. 각각 설정에서 끌 수 있습니다. H.264는 Windows에 들어 있는 해독기로 풀고, 해독기가 없거나 화면이 4096×2304보다 크면 쓰지 않습니다. 6초쯤 계속 풀지 못하면 자동 재접속 설정과 상관없이 H.264 없이 다시 접속합니다. | 움직임이 많은 화면을 적은 데이터로 더 빠르게 받습니다([측정값](development-log.md#2026-12-25-k15-rdp와-vnc-보완)). Windows N처럼 해독기가 없는 컴퓨터에서도 앱이 켜집니다. | 기본값을 끔으로 변경, 그래픽 카드로 풀기(4K에서 더 빠를 수 있으나 재지 않았습니다) | 기본값은 작음, 그래픽 카드는 큼, [h264.rs](../crates/topos-protocols/src/h264.rs) |

@@ -2,7 +2,7 @@
 
 현재 구현은 이 문서에서, 남은 작업과 검증은 [개발·검증 계획](development-plan.md), 날짜별 기록은 [개발 기록](development-log.md), 실행 방법은 [README](../README.md)에서 관리합니다.
 
-- 기준: 2026-12-25, 버전 0.1.2, M2의 개발을 마친 상태입니다. 이전 프로젝트 이름은 kterm입니다.
+- 기준: 2026-12-25, 버전 0.1.2, M2와 K15·K16의 개발을 마친 상태입니다. 이전 프로젝트 이름은 kterm입니다.
 - **확인**은 소스·의존성·실행 결과, **기존 기록**은 과거 문서의 검증 기록, **추론**은 예상 영향입니다.
 
 ## 새 화면(GPUI)
@@ -66,7 +66,8 @@ flowchart LR
 | [layout.rs](../crates/topos-core/src/layout.rs) | 저장하는 배치의 형식입니다. 세션은 번호로 가리킵니다. |
 | [moba_import.rs](../crates/topos-core/src/moba_import.rs) | MobaXterm 세션 파일을 저장 세션으로 바꿉니다. 개인키는 파일 경로만 가져오고 비밀번호는 읽지 않습니다. |
 | [tunnel.rs](../crates/topos-core/src/tunnel.rs) | 저장한 터널과 입력 검사입니다. |
-| [local_shell.rs](../crates/topos-core/src/local_shell.rs) | COMSPEC·PATH에서 셸을 탐지하고 선택 목록을 구성합니다. |
+| [typing.rs](../crates/topos-core/src/typing.rs) | 입력한 글자를 서버의 인코딩과 줄 끝으로 바꿉니다. 서버가 글자를 되돌려 보내지 않을 때 이 컴퓨터에서 보여 주고 한 줄씩 고치는 부분도 있습니다. Telnet과 Serial이 씁니다. |
+| [local_shell.rs](../crates/topos-core/src/local_shell.rs) | COMSPEC·PATH와 Windows 등록 정보에서 셸, Git Bash, WSL 배포판을 찾아 선택 목록을 구성합니다. |
 | [logging.rs](../crates/topos-core/src/logging.rs) | 로그 파일·콘솔 출력과 RDP 추적 설정입니다. |
 
 | `topos-protocols` | 역할 |
@@ -93,7 +94,7 @@ flowchart LR
 
 `Session`은 ID, 이름, 화면(terminal 또는 원격 화면)과 입력 sender를 가지며, 없어질 때 연결에 Shutdown을 보냅니다. 앱은 저장 세션(`Profile`)과 연결 상태 `Link`(연결 중·연결됨·다시 연결 중·끝남)를 따로 둡니다.
 
-`ConnectionEvent`는 Connected·Data·Frames·Clipboard·Reconnecting·Disconnected·Error이고, `ConnectionInput`은 Data·Resize·RemoteInput·Clipboard·SyncKeyboardIndicators·ReleaseAllModifiers·Shutdown입니다. terminal은 바이트를, 원격 화면은 scancode·Unicode·mouse 입력을 주로 사용합니다. Resize의 cols/rows는 terminal에서 문자 수, 원격 화면에서 pixel 크기입니다.
+`ConnectionEvent`는 Connected·Data·Frames·Clipboard·Signals·Reconnecting·Disconnected·Error이고, `ConnectionInput`은 Data·Resize·RemoteInput·Clipboard·Break·SetLine·SyncKeyboardIndicators·ReleaseAllModifiers·Shutdown입니다. Signals와 SetLine은 Serial의 신호이고, Break는 Serial과 Telnet에서 씁니다. terminal은 바이트를, 원격 화면은 scancode·Unicode·mouse 입력을 주로 사용합니다. Resize의 cols/rows는 terminal에서 문자 수, 원격 화면에서 pixel 크기입니다.
 
 연결 이벤트는 stream으로 앱에 전달됩니다. 앱은 stream이 끝날 때까지 읽습니다. SSH는 unfold 기반 상태를, Telnet·Serial·PTY는 `task::events`를, RDP/VNC는 worker와 채널을 사용합니다. VNC worker는 앱의 Tokio runtime에서, RDP worker는 세션별 전용 스레드에서 실행합니다.
 
@@ -134,9 +135,9 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 | 프로토콜 | 현재 구현 | 누락·검증 상태 |
 |---|---|---|
 | [SSH](../crates/topos-protocols/src/ssh.rs) | `russh` 기반의 개인키·agent·keyboard-interactive·password 인증, 서버 키 확인, PTY/shell, keepalive, window change, agent 전달입니다. `Client` 하나를 여러 channel이 함께 쓰며 SFTP·터널·상태 읽기가 이를 사용합니다. | OpenSSH 인증서 지원이 없습니다. 실제 agent와 일회용 번호 서버에서 확인하지 않았습니다. |
-| [Telnet](../crates/topos-protocols/src/telnet.rs) | TCP 송수신, 직접 만든 명령 해석, IAC escape, NAWS 전송입니다. | 옵션 협상에 답하지 않고 echo·line ending 설정이 없습니다. 평문 통신입니다. |
-| [Serial](../crates/topos-protocols/src/serial.rs) | 비동기 read/write split, data bits·stop bits·parity·hardware flow control, 포트 목록입니다. | 실물 검증, break·신호 제어가 남아 있습니다. |
-| 로컬 PTY | 탐지한 CMD·PowerShell·Bash 실행, 읽기·쓰기 스레드, 입력·resize, 종료 감지입니다. | WSL 배포판 선택과 자체 Unix runtime이 없습니다. |
+| [Telnet](../crates/topos-protocols/src/telnet.rs) | TCP 송수신, 직접 만든 명령 해석과 협상(BINARY·ECHO·SGA·TTYPE·NAWS), 줄 끝과 echo 설정, SGA 전의 한 줄 편집, Break입니다. 나머지 옵션은 거절합니다. | 네트워크 장비에서 확인하지 않았습니다. 평문 통신입니다. |
+| [Serial](../crates/topos-protocols/src/serial.rs) | 비동기 송수신, data bits·stop bits·parity·흐름 제어(RTS/CTS, XON/XOFF), 줄 끝과 echo 설정, Break, DTR·RTS 제어, 0.25초마다 읽는 CTS·DSR·DCD·RI, 장치 분리 확인, 선택적 다시 연결, 설명이 붙은 포트 목록입니다. | 실제 장비에서 확인하지 않았습니다. 가짜 포트로만 시험했습니다. |
+| 로컬 PTY | 탐지한 CMD·PowerShell·Git Bash·WSL 배포판 실행, 읽기·쓰기 스레드, 입력·resize, 종료 감지입니다. | 자체 Unix runtime이 없습니다. |
 | [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 인증서 지문 확인·공개키 추출 → connect_finalize → ActiveStage입니다. 도메인, 접속 중 크기 변경, H.264, 소리, 선택적 자동 재접속이 있습니다. | Windows 서버에서 확인하지 않았습니다. |
 | [VNC](../crates/topos-protocols/src/vnc.rs) | 접속 제한 시간, 인증, ZRLE·Tight(JPEG 포함)·Raw·DesktopSizePseudo, 선택적 CopyRect·CursorPseudo, view-only·shared·재시도, 클립보드(확장 클립보드 포함), 선택적 크기 변경(ExtendedDesktopSize)입니다. | TightVNC·UltraVNC·RealVNC에서 확인하지 않았습니다. |
 
@@ -150,6 +151,7 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 
 - 터널은 SSH 연결이 끊기면 간격을 늘려 가며 다시 연결합니다. 다시 연결할 때는 아무것도 묻지 않고, 로그인을 3번 거절당하면 그만둡니다.
 - RDP와 VNC는 설정(기본값 꺼짐)이 켜지고 한 번 연결된 뒤에만 다시 연결합니다. 1초, 2초, 4초, 8초, 8초를 기다리며 최대 5번 시도하고, 60초 넘게 유지한 연결이 끊기면 횟수를 처음부터 셉니다. 로그인하지 못했거나 서버가 세션을 끝냈으면 시도하지 않습니다.
+- Serial은 설정이 켜지고 한 번 연결된 뒤에만, 분리된 장치가 돌아올 때까지 1초마다 다시 엽니다.
 - SSH terminal과 Telnet은 스스로 다시 연결하지 않습니다.
 - 파일을 받는 중에는 `이름.식별값.topos-part`에 쓰고 끝나면 이름을 바꿉니다. 원본의 크기와 수정 시각이 같고 이미 옮긴 끝부분이 같을 때만 이어 갑니다.
 
@@ -211,8 +213,8 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 
 | 상태 | 설정 |
 |---|---|
-| 연결에 반영됩니다. | SSH 개인키 파일·agent 사용·agent 전달·keepalive·terminal type, Serial data/stop bits·parity·flow control, RDP NLA·audio·color depth·font smoothing·composition·GFX·H.264, VNC cursor·CopyRect·shared·view-only·크기 맞춤·클립보드·접속 제한 시간·튜닝값입니다. |
-| RDP와 VNC에만 반영됩니다. | 자동 재접속, Windows 키와 Alt+Tab 보내기입니다. |
+| 연결에 반영됩니다. | SSH 개인키 파일·agent 사용·agent 전달·keepalive, SSH와 Telnet의 terminal type, Telnet과 Serial의 줄 끝·echo, Serial data/stop bits·parity·flow control, RDP NLA·audio·color depth·font smoothing·composition·GFX·H.264, VNC cursor·CopyRect·shared·view-only·크기 맞춤·클립보드·접속 제한 시간·튜닝값입니다. |
+| 일부 프로토콜에만 반영됩니다. | 자동 재접속(RDP, VNC, Serial), Windows 키와 Alt+Tab 보내기(RDP, VNC)입니다. |
 
 ## 확인된 문제
 
@@ -240,6 +242,8 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 | LIFE-03 | Telnet·Serial이 끝난 뒤 계속 다시 접속하고, 로컬 셸의 종료를 알리지 않던 문제입니다. 모두 한 번만 알리고 끝냅니다. |
 | LIFE-04 | VNC의 TCP 접속을 빼면 제한 시간이 없던 문제입니다. 모든 프로토콜의 접속과 로그인을 제한합니다. |
 | TELNET-01 | 출력의 줄바꿈과 255 바이트가 사라지고, 협상 메시지가 나뉘어 오면 panic하던 문제입니다. 해석기를 직접 만들었습니다. |
+| TELNET-02 | Telnet 협상에 답하지 않던 문제입니다. 서버가 화면 크기와 터미널 종류를 알지 못했고, 글자를 되돌려 보내지 않는 서버에서는 입력이 보이지 않았습니다. |
+| SERIAL-01 | Serial 포트를 열면 DTR과 RTS가 꺼져 데이터를 보내지 않는 장치가 있을 수 있던 문제입니다. 소스에서 확인했습니다. 연결할 때 두 신호를 켭니다. |
 | CFG-02 | 읽지 못한 설정 파일을 다음 저장 때 기본값으로 덮어쓰던 문제입니다. 손상된 파일은 다른 이름으로 남기고, 열지 못한 파일에는 저장하지 않습니다. |
 | CFG-03 | 진단 로그가 실행한 위치마다 흩어지던 문제입니다. 자료 폴더에 모읍니다. |
 | RDP-02 | GFX에서 비압축 영역만 그리던 문제입니다. 압축 해제와 화면 합치기를 `ironrdp-egfx`의 `GraphicsPipelineClient`에 맡깁니다. H.264는 K15에서 추가했습니다. |
@@ -320,13 +324,15 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | tokio | 1.55.0 | MIT |
 | tokio-serial | 5.5.0 | MIT |
 | tokio-util | 0.7.20 | MIT |
+| unicode-width | 0.2.2 | MIT OR Apache-2.0 |
 | vnc-rs | 0.6.1([고친 사본](../vendor/vnc-rs/TOPOS-CHANGES.md)) | MIT OR Apache-2.0 |
 | windows | 0.62.2 | MIT OR Apache-2.0 |
+| windows-registry | 0.6.1 | MIT OR Apache-2.0 |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 |
 | x509-cert | 0.3.2 | Apache-2.0 OR MIT |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib |
 
-역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. base64는 HTTP 프록시의 로그인에, encoding_rs는 terminal의 문자 인코딩과 MobaXterm 파일 읽기에, jiff는 이 컴퓨터의 시각 표시에 씁니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 GFX 화면 처리에, zune-jpeg는 VNC의 JPEG 해독에, ironrdp-displaycontrol은 접속 중 크기 변경에, windows는 H.264 해독(Media Foundation)에 씁니다. ironrdp-egfx의 OpenH264 feature는 켜지 않았습니다. vnc-rs의 원본 저장소는 2026-12-24에 라이선스를 MITNC-1.1로 바꿨으므로 0.6.1 뒤의 코드는 가져오지 않습니다([A7](decisions.md#앱-전체)). picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 변경 내용은 [업그레이드 기록](development-log.md#의존성-업그레이드-기록)에 있습니다.
+역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. base64는 HTTP 프록시의 로그인에, encoding_rs는 terminal의 문자 인코딩과 MobaXterm 파일 읽기에, jiff는 이 컴퓨터의 시각 표시에 씁니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 GFX 화면 처리에, zune-jpeg는 VNC의 JPEG 해독에, ironrdp-displaycontrol은 접속 중 크기 변경에, windows는 H.264 해독(Media Foundation)에, windows-registry는 WSL 배포판과 Git Bash 찾기에, unicode-width는 한 줄 편집에서 지울 칸 수 계산에 씁니다. ironrdp-egfx의 OpenH264 feature는 켜지 않았습니다. vnc-rs의 원본 저장소는 2026-12-24에 라이선스를 MITNC-1.1로 바꿨으므로 0.6.1 뒤의 코드는 가져오지 않습니다([A7](decisions.md#앱-전체)). picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 변경 내용은 [업그레이드 기록](development-log.md#의존성-업그레이드-기록)에 있습니다.
 
 ### MPL-2.0과 간접 의존성
 

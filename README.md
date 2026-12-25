@@ -2,7 +2,7 @@
 
 ToposWeaver는 Windows에서 MobaXterm을 대체하는 것을 목표로 하는 Rust 데스크톱 클라이언트입니다. SSH·Telnet·Serial·로컬 셸의 terminal과 RDP·VNC의 원격 화면을 하나의 앱에서 다룹니다. 이전 프로젝트 이름은 kterm입니다. 화면은 GPUI로 만들며 실행 파일은 `topos-weaver-gpui`입니다. 이전 `iced` 앱은 2026-12-24에 지웠고, 소스는 git 이력과 `v0.1.1` 태그에 있습니다.
 
-현재 버전은 **0.1.2**입니다. 연결, 저장 세션, 파일 전송, SSH 터널, 서버 상태 화면이 있습니다. SSH는 비밀번호, 개인키, agent, 추가 질문(MFA)으로 로그인하고, 모든 원격 접속은 SSH 서버나 프록시를 거칠 수 있습니다. 0.1.2 이후에 추가한 기능은 아직 릴리즈하지 않았으므로 소스에서 빌드해야 합니다. X11과 Unix 도구 등은 없으며, 실제 키보드와 Windows RDP 서버에서는 아직 [확인하지 않았습니다](docs/development-plan.md#직접-확인할-항목).
+현재 버전은 **0.1.2**입니다. 연결, 저장 세션, 파일 전송, SSH 터널, 서버 상태 화면이 있습니다. SSH는 비밀번호, 개인키, agent, 추가 질문(MFA)으로 로그인하고, 모든 원격 접속은 SSH 서버나 프록시를 거칠 수 있습니다. 0.1.2 이후에 추가한 기능은 아직 릴리즈하지 않았으므로 소스에서 빌드해야 합니다. X11과 Unix 도구 등은 없으며, 실제 키보드, Windows RDP 서버, Serial 장비에서는 아직 [확인하지 않았습니다](docs/development-plan.md#직접-확인할-항목).
 
 ## 문서 안내
 
@@ -38,7 +38,7 @@ cargo run --locked
 cargo build --release --locked
 ```
 
-실행 파일은 `target/release/topos-weaver-gpui.exe`에 생성됩니다. 시작 화면에 주소를 입력하거나 새 세션을 저장해 접속합니다. 주소에는 `rdp://`, `vnc://`처럼 프로토콜을 붙일 수 있습니다. 로컬 셸은 시스템에서 탐지한 CMD·PowerShell·Bash 중 하나를 선택합니다. Bash와 Unix 도구는 ToposWeaver에 포함되어 있지 않습니다.
+실행 파일은 `target/release/topos-weaver-gpui.exe`에 생성됩니다. 시작 화면에 주소를 입력하거나 새 세션을 저장해 접속합니다. 주소에는 `rdp://`, `vnc://`처럼 프로토콜을 붙일 수 있습니다. 로컬 셸은 시스템에서 탐지한 CMD·PowerShell·Git Bash·WSL 배포판 중 하나를 선택합니다. Bash와 Unix 도구는 ToposWeaver에 포함되어 있지 않습니다.
 
 ## 현재 기능
 
@@ -48,9 +48,9 @@ cargo build --release --locked
 |---|---|---|
 | terminal | `alacritty_terminal` 기반의 화면·색상·마우스·전체 화면 프로그램 지원, 최대 10,000줄 history, 선택·복사·붙여넣기, IME, 출력 찾기, 주소 열기, 출력 기록, 글꼴 선택, 세션별 문자 인코딩, 여러 줄 붙여넣기 확인입니다. | 실제 키보드로 IME를 확인하는 일이 남아 있습니다. 프로그램이 clipboard를 바꾸는 것(OSC 52)은 기본으로 막습니다. |
 | SSH | 비밀번호·개인키(OpenSSH, PEM, PuTTY)·agent·MFA 로그인, agent 전달, 서버 키 확인, PTY, keepalive, 창 크기 전달, SFTP 파일 전송·이어받기·권한 변경, 자동으로 켜고 다시 연결하는 로컬·원격·SOCKS5 터널, Linux 서버 상태 읽기입니다. | OpenSSH 인증서와 SCP를 지원하지 않습니다. 실제 agent와 일회용 번호 서버에서 확인하지 않았습니다. |
-| Telnet | 바이트 송수신, 명령 해석, NAWS 전송입니다. | 협상 처리가 제한적이며 line ending·local echo 설정이 없습니다. 평문 통신입니다. |
-| Serial | 비동기 송수신과 data bits·stop bits·parity·hardware flow control, 포트 목록입니다. | 실물 검증과 break·신호 제어가 필요합니다. |
-| 로컬 셸 | 실행 파일 탐지, 셸·인자 저장, PTY 입출력·resize입니다. | WSL 배포판을 고를 수 없습니다. |
+| Telnet | 협상(터미널 종류, 화면 크기, echo), 줄 끝과 echo 설정, 한 줄 편집, Break입니다. | 평문 통신입니다. 네트워크 장비에서 확인하지 않았습니다. |
+| Serial | 송수신과 data bits·stop bits·parity·흐름 제어, 포트 목록, 줄 끝과 echo 설정, Break, DTR·RTS 제어와 신호 표시, 장치 분리 안내와 선택적 다시 연결입니다. | 실제 장비에서 확인하지 않았습니다. |
+| 로컬 셸 | CMD·PowerShell·Git Bash·WSL 배포판 탐지, 셸·인자 저장, PTY 입출력·resize입니다. | Unix 도구는 들어 있지 않습니다. |
 | RDP | TLS/CredSSP, 인증서 지문 확인, bitmap·RemoteFX·GFX(H.264 포함), 도메인 로그인, 화면·입력, 접속 중 크기 변경, 클립보드(글·파일), 소리, 선택적 자동 재접속입니다. | Windows 서버에서 확인하지 않았습니다. 여러 모니터와 드라이브·프린터 연결은 지원하지 않습니다. |
 | VNC | ZRLE·Tight(JPEG 포함)·Raw 협상, CopyRect·커서·view-only, 접속 제한 시간·자동 재시도, 글 클립보드, 크기 변경입니다. | TigerVNC와 x11vnc에서만 확인했습니다. |
 | 연결 경로 | 저장한 SSH 세션이나 SOCKS5·HTTP 프록시를 거쳐 SSH, SFTP, Telnet, RDP, VNC에 접속합니다. 거치는 서버마다 확인하고 로그인합니다. | SOCKS4, HTTPS 프록시, Windows 통합 인증은 지원하지 않습니다. |
@@ -67,7 +67,7 @@ MobaXterm의 공개 공통 기능과 Professional의 프로그램 기능을 대�
 |---|---|---|
 | M1 새 앱으로 교체 | 0.2 | SSH 개인키 로그인(완료), 설정 파일 보호(완료), 원격 화면 누락 수정(완료), 새 앱 릴리즈 |
 | M2 서버 관리 | 0.3 | 비밀번호 보관, 경유 서버, 이어받기, 터널 재연결, 출력 검색·저장, 배치 복원(모두 개발 완료, 릴리즈 전) |
-| M3 일상 업무 대체 | 0.4 | RDP·VNC 보완(개발 완료), Telnet·Serial 보완, 원격 파일 편집 |
+| M3 일상 업무 대체 | 0.4 | RDP·VNC 보완(개발 완료), Telnet·Serial·로컬 셸 보완(개발 완료), 원격 파일 편집 |
 | M4 자동화 | 0.5 | 매크로, 단축키 설정, 명령줄로 세션 열기 |
 | M5 X11·Unix | 0.6 | X11 서버, Unix 도구 |
 | M6 전체 범위 | 1.0 | 추가 프로토콜, RDP 장치 연결, 기업 배포, 내장 도구 |
@@ -98,7 +98,7 @@ cargo test --locked
 
 코드는 네 부분입니다. `crates/topos-ui-gpui`는 화면, `crates/topos-protocols`는 연결, `crates/topos-terminal`은 terminal 상태, `crates/topos-core`는 세션·저장·공통 타입·설정·로그입니다. 위 명령은 모두 시험합니다.
 
-2026-12-25 기준 결과는 **118 passed·0 failed·25 ignored**입니다. ignored는 [실서버·로컬 셸 시험](prototypes/README.md#제품-연결-코드-시험)이며 따로 실행합니다. 다른 검사 명령과 최근 결과, 직접 확인할 항목은 [검증](docs/development-plan.md#검증)에 있습니다.
+2026-12-25 기준 결과는 **134 passed·0 failed·34 ignored**입니다. ignored는 [실서버·로컬 셸 시험](prototypes/README.md#제품-연결-코드-시험)이며 따로 실행합니다. 다른 검사 명령과 최근 결과, 직접 확인할 항목은 [검증](docs/development-plan.md#검증)에 있습니다.
 
 ## 라이선스
 
