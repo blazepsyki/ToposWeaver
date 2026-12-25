@@ -79,6 +79,16 @@ impl Render for Info {
             }
             Protocol::Serial | Protocol::Local => {}
         }
+        if let Some(signals) = live.signals {
+            let text = |signals: &[(&str, bool)]| {
+                let text = signals.iter().map(|(name, on)| format!("{name} {}", if *on { "켜짐" } else { "꺼짐" }));
+                text.collect::<Vec<_>>().join(", ")
+            };
+            let mut sent = vec![("DTR", signals.dtr)];
+            sent.extend(signals.rts.map(|on| ("RTS", on)));
+            rows.push(("보내는 신호", text(&sent)));
+            rows.push(("받는 신호", signals.incoming.map_or("장치가 알려 주지 않음".into(), |s| text(&s))));
+        }
         if let Link::Ended(Some(reason)) = &live.link {
             rows.push(("오류", reason.clone()));
         }
@@ -109,6 +119,12 @@ impl Render for Info {
                         move |_, window, cx| live::reconnect(&live, window, cx),
                     )
                 })
+                .children(live.can_break().then(|| {
+                    let live = entity.clone();
+                    Button::new("break").small().icon(IconName::Zap).label("Break 보내기").on_click(move |_, _, cx| {
+                        live.read(cx).session.send_break();
+                    })
+                }))
                 .child(match saved {
                     Some(profile) => Button::new("edit").small().icon(IconName::Pencil).label("세션 편집").on_click(
                         move |_, window, cx| editor::open(Some(profile), window, cx),

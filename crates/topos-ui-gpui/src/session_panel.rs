@@ -12,7 +12,7 @@ use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
-use topos_core::connection::RemoteMouseButton;
+use topos_core::connection::{RemoteMouseButton, SerialLine};
 use topos_core::profile::{Protocol, Target};
 use topos_core::record;
 use topos_core::session::Screen;
@@ -961,6 +961,9 @@ impl Render for SessionPanel {
                 .context_menu(move |menu, _, cx| {
                     let file = live.read(cx).session.recorder().map(|r| r.path().to_owned());
                     let toggle = live.clone();
+                    let (can_break, signals) = (live.read(cx).can_break(), live.read(cx).signals);
+                    let lines = signals.map(|s| [("DTR", SerialLine::Dtr, Some(s.dtr)), ("RTS", SerialLine::Rts, s.rts)]);
+                    let serial = live.clone();
                     menu.action_context(focus.clone())
                         .item(PopupMenuItem::new("복사").action(Box::new(Copy)).disabled(!selected))
                         .item(PopupMenuItem::new("붙여넣기").action(Box::new(Paste)))
@@ -975,6 +978,23 @@ impl Render for SessionPanel {
                                 Some(file) => cx.reveal_path(file),
                                 None => cx.open_with_system(&record::folder()),
                             }))
+                        })
+                        .when(can_break, |menu| {
+                            let live = serial.clone();
+                            menu.separator().item(
+                                PopupMenuItem::new("Break 보내기")
+                                    .on_click(move |_, _, cx| live.read(cx).session.send_break()),
+                            )
+                        })
+                        .map(|menu| {
+                            lines.into_iter().flatten().fold(menu, |menu, (name, line, on)| {
+                                let Some(on) = on else { return menu };
+                                let live = serial.clone();
+                                menu.item(
+                                    PopupMenuItem::new(format!("{name} {}", if on { "끄기" } else { "켜기" }))
+                                        .on_click(move |_, _, cx| live.read(cx).session.set_line(line, !on)),
+                                )
+                            })
                         })
                 })
                 .into_any_element()

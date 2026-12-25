@@ -12,7 +12,7 @@ use gpui_component::notification::Notification;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
-use topos_core::connection::{ConnectionEvent, Known, RemoteInput, RemoteMouseButton, Secrets};
+use topos_core::connection::{ConnectionEvent, Known, RemoteInput, RemoteMouseButton, Secrets, SerialSignals};
 use topos_core::profile::{Profile, Protocol, Step, Target, Via};
 use topos_core::session::{Screen, Session};
 use topos_core::record;
@@ -57,6 +57,8 @@ pub struct Live {
     /// SSH에 연결돼 있으면 파일 패널과 상태 패널이 함께 쓰는 연결입니다.
     pub ssh: Option<Client>,
     shared: Option<mpsc::UnboundedReceiver<Client>>,
+    /// Serial에 연결돼 있으면 신호의 상태입니다.
+    pub signals: Option<SerialSignals>,
     options: SettingsData,
     /// 저장한 경로와, 그것을 푼 값입니다.
     pub via: Via,
@@ -133,6 +135,7 @@ pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> 
             keys,
             ssh: None,
             shared: None,
+            signals: None,
             needs_login,
             recording: open.options.terminal_record,
             watched: false,
@@ -487,6 +490,11 @@ impl Live {
         }
     }
 
+    /// 지금 Break를 보낼 수 있는지입니다.
+    pub fn can_break(&self) -> bool {
+        self.is_connected() && matches!(self.protocol(), Protocol::Telnet | Protocol::Serial)
+    }
+
     /// 사용자가 이 세션을 보기 시작하거나 그만 봅니다.
     pub fn watch(&mut self, watched: bool, cx: &mut Context<Self>) {
         self.watched = watched;
@@ -535,6 +543,7 @@ impl Live {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.clipboard = clipboard_number();
             }
+            ConnectionEvent::Signals(signals) => self.signals = Some(*signals),
             ConnectionEvent::Reconnecting(text) => {
                 self.link = Link::Reconnecting(text.clone());
                 self.pressed.clear();
@@ -545,6 +554,9 @@ impl Live {
         }
         if !self.is_open() {
             self.ssh = None;
+        }
+        if !self.is_connected() {
+            self.signals = None;
         }
         let frames = matches!(event, ConnectionEvent::Frames(_));
         self.session.handle_event(event);
@@ -565,6 +577,7 @@ impl Live {
         let connected = self.is_connected();
         self.link = Link::Ended(None);
         self.ssh = None;
+        self.signals = None;
         self.pressed.clear();
         self._events = Task::ready(());
         self.session.shutdown();

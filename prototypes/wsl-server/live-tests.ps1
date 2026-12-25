@@ -10,7 +10,7 @@ try {
     $env:TOPOS_TEST_PASSWORD = (wsl -d $d -u root -- cat /root/password).Trim()
     $a = "--size 1280x720 --rdp-port 33990 --vnc-port 35990 --nla tester:$env:TOPOS_TEST_PASSWORD"
     $server = Start-Process "$Bin\topos-proto-testserver.exe" -ArgumentList $a -PassThru -WindowStyle Hidden
-    foreach ($port in 33822, 33890, 35920, 33990) {
+    foreach ($port in 33822, 33823, 33824, 33890, 35920, 33990) {
         for ($i = 0; -not (Test-Connection 127.0.0.1 -TcpPort $port -TimeoutSeconds 1 -Quiet); $i++) {
             if ($i -ge 20) { throw "$port 포트에 연결되지 않습니다." }
             Start-Sleep -Milliseconds 500

@@ -15,4 +15,5 @@ pub mod record;
 pub mod session;
 pub mod settings;
 pub mod tunnel;
+pub mod typing;
 pub mod vault;

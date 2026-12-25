@@ -75,15 +75,8 @@ pub fn connect(
             settings.ssh_terminal_type.clone(),
             hooks,
         ),
-        ConnectRequest::Telnet { host, port } => telnet::connect_and_subscribe(host, port, hooks),
-        ConnectRequest::Serial { port_name, baud } => serial::connect_and_subscribe(
-            port_name,
-            baud,
-            settings.serial_data_bits.clone(),
-            settings.serial_stop_bits.clone(),
-            settings.serial_parity.clone(),
-            settings.serial_hardware_flow_control,
-        ),
+        ConnectRequest::Telnet { host, port } => telnet::connect_and_subscribe(host, port, telnet::Options::new(settings), hooks),
+        ConnectRequest::Serial { port_name, baud } => serial::connect_and_subscribe(port_name, baud, settings),
         ConnectRequest::Local(shell) => local::spawn_local_shell(shell.program, shell.args),
         ConnectRequest::Rdp { host, port, user, password, width, height } => {
             let (cliprdr_factory, clipboard_rx) = clipboard::create_cliprdr_backend(session_id);

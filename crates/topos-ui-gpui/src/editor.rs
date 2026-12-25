@@ -71,7 +71,8 @@ struct Editor {
     size: (u16, u16),
     options: Entity<OptionsForm>,
     shells: Vec<LocalShellOption>,
-    ports: Vec<String>,
+    /// Serial 포트의 이름과 설명입니다.
+    ports: Vec<(String, String)>,
     error: Option<String>,
     _subs: Vec<Subscription>,
 }
@@ -375,9 +376,10 @@ impl Editor {
                         .child(line("통신 속도(bps)", &self.baud, cx)),
                 )
                 .when(!self.ports.is_empty(), |form| {
-                    form.child(h_flex().flex_wrap().gap_1().children(self.ports.iter().enumerate().map(|(i, port)| {
-                        let name = port.clone();
-                        Button::new(("port", i)).small().label(port.clone()).on_click(cx.listener(
+                    form.child(h_flex().flex_wrap().gap_1().children(self.ports.iter().enumerate().map(|(i, (name, about))| {
+                        let label = if about.is_empty() { name.clone() } else { format!("{name} ({about})") };
+                        let name = name.clone();
+                        Button::new(("port", i)).small().label(label).on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.device.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
                             },

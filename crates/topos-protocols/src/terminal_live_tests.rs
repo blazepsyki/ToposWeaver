@@ -25,7 +25,7 @@ struct Shell {
 impl Shell {
     fn open(request: ConnectRequest) -> Self {
         let session = Session::new(1, &request);
-        Self { session, events: crate::connect(1, request, &SettingsData::default(), hooks()) }
+        Self { session, events: crate::connect(1, request, &SettingsData::default(), hooks()).fuse().boxed() }
     }
 
     fn terminal(&self) -> &Terminal {
@@ -286,6 +286,59 @@ async fn local_cmd_edits_korean() {
     assert_eq!(s.text().trim_end().replace('\n', ""), "P> echo 가나다라마바사아자차카");
     s.keys(Key::Enter, 1);
     s.wait("출력", |s| s.text().contains("\n가나다라마바사아자차카\n")).await;
+}
+
+/// 만든 곳이 다른 두 Telnet 서버에 로그인해 협상한 결과와 한글 입력을 확인합니다.
+#[tokio::test]
+#[ignore = "실제 Telnet 서버가 필요합니다"]
+async fn telnet_negotiates_and_edits_korean() {
+    let password = std::env::var("TOPOS_TEST_PASSWORD").unwrap();
+    for port in [33823, 33824] {
+        let mut s = Shell::open(ConnectRequest::Telnet { host: "127.0.0.1".into(), port });
+        s.wait("이름 묻기", |s| s.text().trim_end().ends_with("login:")).await;
+        s.line("tester");
+        s.wait("비밀번호 묻기", |s| s.text().trim_end().ends_with("Password:")).await;
+        s.line(&password);
+        s.wait("셸", |s| s.text().trim_end().ends_with('$')).await;
+        assert!(s.text().contains("login: tester\n"), "{port}: 이름이 한 번만 보여야 합니다.\n{}", s.text());
+        assert!(!s.text().contains(&password), "{port}: 비밀번호가 보입니다.");
+
+        s.session.resize_terminal(20, 90);
+        s.line("PS1='P> '; clear");
+        s.wait("화면 지우기", |s| s.text().trim_end() == "P>").await;
+        // Enter 한 번에 프롬프트가 하나만 나와야 합니다.
+        s.line("echo $TERM $(stty size)");
+        s.wait("터미널 종류와 크기", |s| s.text().trim_end().ends_with("\nxterm-256color 20 90\nP>")).await;
+        s.keys(Key::Enter, 1);
+        s.wait("빈 줄", |s| s.text().trim_end().ends_with("\nP>\nP>")).await;
+        s.settle(Duration::from_millis(300)).await;
+        assert_eq!(s.text().matches("P>").count(), 3, "{port}: {}", s.text());
+
+        s.session.text("echo 한글과 é 가나다");
+        s.keys(Key::Backspace, 2);
+        s.keys(Key::Enter, 1);
+        s.wait("한글", |s| s.text().trim_end().ends_with("P> echo 한글과 é 가\n한글과 é 가\nP>")).await;
+        s.line("sleep 30");
+        s.ctrl('c');
+        s.wait("Ctrl+C", |s| s.text().trim_end().ends_with("^C\nP>")).await;
+        s.line("exit");
+        s.wait("끝", |s| !s.session.is_connected()).await;
+    }
+}
+
+/// 셸 목록에 나온 WSL 배포판을 골라 엽니다.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "시험용 WSL 배포판이 필요합니다"]
+async fn local_wsl_starts_the_chosen_distribution_at_home() {
+    let shells = topos_core::local_shell::detect_local_shells();
+    let option = shells.into_iter().find(|s| s.name == "WSL: topos-rdp-test").expect("목록에 배포판이 없습니다.");
+    let mut s = Shell::open(ConnectRequest::Local(option));
+    s.wait("셸", |s| s.text().trim_end().ends_with(['#', '$'])).await;
+    s.line("PS1='P> '; clear");
+    s.wait("화면 지우기", |s| s.text().trim_end() == "P>").await;
+    s.line("echo $WSL_DISTRO_NAME ${PWD/$HOME/home} 한글");
+    s.wait("배포판과 폴더", |s| s.text().trim_end().ends_with("\ntopos-rdp-test home 한글\nP>")).await;
 }
 
 /// 묻지 않고 허용하며 사용자의 자료 폴더에 아무것도 남기지 않습니다.

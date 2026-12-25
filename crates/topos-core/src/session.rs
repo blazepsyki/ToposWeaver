@@ -5,16 +5,17 @@
 use std::path::Path;
 use std::time::Instant;
 
-use encoding_rs::{Decoder, EncoderResult, Encoding, UTF_8};
+use encoding_rs::{Decoder, Encoding, UTF_8};
 use tokio::sync::mpsc::UnboundedSender;
 use topos_terminal::Terminal;
 use topos_terminal::input::{Key, Modifiers, MouseAction};
 
-use crate::connection::{ConnectRequest, ConnectionEvent, ConnectionInput, RemoteInput};
+use crate::connection::{ConnectRequest, ConnectionEvent, ConnectionInput, RemoteInput, SerialLine};
 use crate::display::RemoteDisplayState;
 use crate::input::{current_keyboard_indicators, remote_secure_attention_inputs, unicode_inputs_for_text};
 use crate::logging::rdp_trace_enabled;
 use crate::record::Recorder;
+use crate::typing::{self, encode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteDisplayProtocol {
@@ -37,22 +38,6 @@ pub struct Session {
     /// UTF-8이 아닌 서버의 문자 인코딩입니다. 받은 데이터가 글자 중간에서 끊길 수 있어 decoder를 이어서 씁니다.
     encoding: Option<(&'static Encoding, Decoder)>,
     recorder: Option<Recorder>,
-}
-
-/// 글을 서버의 인코딩으로 바꿉니다. 그 인코딩에 없는 글자는 `?`로 보냅니다.
-fn encode(text: &str, encoding: &'static Encoding) -> Vec<u8> {
-    let mut encoder = encoding.new_encoder();
-    let (mut out, mut rest) = (Vec::new(), text);
-    loop {
-        out.reserve(rest.len() * 4 + 16);
-        let (result, read) = encoder.encode_from_utf8_to_vec_without_replacement(rest, &mut out, true);
-        rest = &rest[read..];
-        match result {
-            EncoderResult::InputEmpty => return out,
-            EncoderResult::OutputFull => {}
-            EncoderResult::Unmappable(_) => out.push(b'?'),
-        }
-    }
 }
 
 impl Session {
@@ -100,7 +85,7 @@ impl Session {
 
     /// 서버의 문자 인코딩입니다. 모르는 이름이면 UTF-8로 봅니다.
     pub fn set_encoding(&mut self, name: &str) {
-        let encoding = Encoding::for_label(name.as_bytes()).filter(|e| *e != UTF_8 && e.output_encoding() == *e);
+        let encoding = Some(typing::encoding(name)).filter(|e| *e != UTF_8);
         self.encoding = encoding.map(|e| (e, e.new_decoder_without_bom_handling()));
     }
 
@@ -201,6 +186,7 @@ impl Session {
             }
             // 이 컴퓨터의 클립보드에 넣을지는 화면이 정합니다.
             ConnectionEvent::Clipboard(_) => {}
+            ConnectionEvent::Signals(_) => {}
             ConnectionEvent::Reconnecting(text) => {
                 self.sender = None;
                 match &mut self.screen {
@@ -327,6 +313,16 @@ impl Session {
         }
     }
 
+    /// 통신선을 잠시 끊긴 상태로 두는 신호(Break)입니다. 장비의 복구 모드로 들어갈 때 씁니다.
+    pub fn send_break(&self) {
+        self.send(ConnectionInput::Break);
+    }
+
+    /// Serial의 DTR이나 RTS를 켜거나 끕니다.
+    pub fn set_line(&self, line: SerialLine, on: bool) {
+        self.send(ConnectionInput::SetLine(line, on));
+    }
+
     pub fn mouse(&mut self, action: MouseAction, row: usize, col: usize, mods: Modifiers) {
         if let Some(terminal) = self.terminal() {
             self.send_bytes(terminal.encode_mouse(action, row, col, mods).unwrap_or_default());
@@ -406,6 +402,8 @@ mod tests {
                 }
                 ConnectionInput::RemoteInput(_) => "remote".into(),
                 ConnectionInput::Clipboard(text) => format!("clipboard {text}"),
+                ConnectionInput::Break => "break".into(),
+                ConnectionInput::SetLine(line, on) => format!("{line:?} {on}"),
             });
         }
         out.join(" ")

@@ -317,6 +317,9 @@ impl SettingsView {
             let (category, help) = match f.protocols {
                 _ if f.tuning => (Category::VncTuning, f.help.to_owned()),
                 [one] => (Category::Protocol(*one), f.help.to_owned()),
+                shared if shared.contains(&Protocol::Rdp) => {
+                    (Category::Behavior, format!("새로 만드는 세션의 기본값입니다. {}", f.help))
+                }
                 _ => (Category::Terminal, format!("새로 만드는 세션의 기본값입니다. {}", f.help)),
             };
             rows.push(row(category, f.label, &help, control));

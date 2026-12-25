@@ -37,6 +37,8 @@ async fn run(program: String, args: Vec<String>, events: Events) -> Result<(), S
                 Some(ConnectionInput::Shutdown) | None => return Ok(()),
                 Some(
                     ConnectionInput::RemoteInput(_)
+                    | ConnectionInput::Break
+                    | ConnectionInput::SetLine(..)
                     | ConnectionInput::SyncKeyboardIndicators(_)
                     | ConnectionInput::Clipboard(_)
                     | ConnectionInput::ReleaseAllModifiers,

@@ -128,9 +128,6 @@ async fn telnet_sends_and_receives_at_the_same_time() {
     let mut stream = connect(1, ConnectRequest::Telnet { host: HOST.into(), port }, &SettingsData::default(), Hooks::default());
     let (accepted, first) = tokio::join!(listener.accept(), stream.next());
     let (Ok((mut tcp, _)), Some(ConnectionEvent::Connected(tx))) = (accepted, first) else { panic!() };
-    tx.send(ConnectionInput::Resize { cols: 80, rows: 24 }).unwrap();
-    tx.send(ConnectionInput::Data(vec![1, 255, 2])).unwrap();
-    tx.send(ConnectionInput::Data(vec![b'x'; BIG])).unwrap();
     let screen = tokio::spawn(async move {
         let mut received = 0;
         while let Some(event) = stream.next().await {
@@ -140,9 +137,17 @@ async fn telnet_sends_and_receives_at_the_same_time() {
         }
         received
     });
+    // 서버가 echo와 한 글자씩 받기를 맡고 화면 크기를 묻습니다.
+    tcp.write_all(&[255, 251, 1, 255, 251, 3, 255, 253, 31]).await.unwrap();
+    let mut offers = [0; 21];
+    tcp.read_exact(&mut offers).await.unwrap();
+    assert_eq!(offers[12..], [255, 250, 31, 0, 80, 0, 24, 255, 240]);
+    tx.send(ConnectionInput::Resize { cols: 132, rows: 43 }).unwrap();
+    tx.send(ConnectionInput::Data(vec![1, 255, 2])).unwrap();
+    tx.send(ConnectionInput::Data(vec![b'x'; BIG])).unwrap();
     let mut head = [0; 13];
     tcp.read_exact(&mut head).await.unwrap();
-    assert_eq!(head, [255, 250, 31, 0, 80, 0, 24, 255, 240, 1, 255, 255, 2]);
+    assert_eq!(head, [255, 250, 31, 0, 132, 0, 43, 255, 240, 1, 255, 255, 2]);
     // 서버는 아직 큰 입력을 읽지 않았습니다. 클라이언트가 받기를 멈추면 여기서 막힙니다.
     timeout(LONG, tcp.write_all(&vec![b'y'; BIG])).await.expect("받기가 멈췄습니다.").unwrap();
     timeout(LONG, tcp.read_exact(&mut vec![0; BIG])).await.unwrap().unwrap();

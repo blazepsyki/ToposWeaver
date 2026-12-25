@@ -116,12 +116,31 @@ pub struct KeyboardIndicators {
     pub caps_lock: bool,
 }
 
+/// 이 컴퓨터가 켜고 끄는 Serial 신호입니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SerialLine {
+    Dtr,
+    Rts,
+}
+
+/// Serial 포트의 신호 상태입니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SerialSignals {
+    pub dtr: bool,
+    /// 하드웨어 흐름 제어를 쓰면 장치가 스스로 켜고 끄므로 없습니다.
+    pub rts: Option<bool>,
+    /// 장비가 보내는 신호의 이름과 상태입니다. 알려 주지 않는 장치이면 없습니다.
+    pub incoming: Option<[(&'static str, bool); 4]>,
+}
+
 pub enum ConnectionEvent {
     Connected(mpsc::UnboundedSender<ConnectionInput>),
     Data(Vec<u8>),
     Frames(Vec<FrameUpdate>),
     /// 서버의 클립보드에 새로 들어온 글입니다. RDP는 Windows 클립보드에 직접 연결하므로 쓰지 않습니다.
     Clipboard(String),
+    /// Serial 신호가 바뀌었습니다.
+    Signals(SerialSignals),
     /// 끊긴 연결을 스스로 다시 맺는 중이며 안내할 글이 있습니다. 성공하면 `Connected`가 다시 옵니다.
     Reconnecting(String),
     Disconnected,
@@ -136,6 +155,9 @@ pub enum ConnectionInput {
     ReleaseAllModifiers,
     Shutdown,
     RemoteInput(RemoteInput),
+    /// 통신선을 잠시 끊긴 상태로 둡니다. Serial과 Telnet에서 씁니다.
+    Break,
+    SetLine(SerialLine, bool),
     /// 서버의 클립보드에 넣을 글입니다.
     Clipboard(String),
 }
@@ -147,6 +169,7 @@ impl std::fmt::Debug for ConnectionEvent {
             Self::Data(d) => write!(f, "Data({} bytes)", d.len()),
             Self::Frames(frames) => write!(f, "Frames({})", frames.len()),
             Self::Clipboard(text) => write!(f, "Clipboard({} bytes)", text.len()),
+            Self::Signals(signals) => write!(f, "{signals:?}"),
             Self::Reconnecting(text) => write!(f, "Reconnecting({text})"),
             Self::Disconnected => write!(f, "Disconnected"),
             Self::Error(e) => write!(f, "Error({})", e),
@@ -161,6 +184,7 @@ impl Clone for ConnectionEvent {
             Self::Data(d) => Self::Data(d.clone()),
             Self::Frames(frames) => Self::Frames(frames.clone()),
             Self::Clipboard(text) => Self::Clipboard(text.clone()),
+            Self::Signals(signals) => Self::Signals(*signals),
             Self::Reconnecting(text) => Self::Reconnecting(text.clone()),
             Self::Disconnected => Self::Disconnected,
             Self::Error(e) => Self::Error(e.clone()),

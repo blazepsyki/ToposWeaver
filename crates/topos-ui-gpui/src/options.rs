@@ -34,6 +34,8 @@ const RDP: &[Protocol] = &[Protocol::Rdp];
 const VNC: &[Protocol] = &[Protocol::Vnc];
 const DESKTOP: &[Protocol] = &[Protocol::Rdp, Protocol::Vnc];
 const SERIAL: &[Protocol] = &[Protocol::Serial];
+const RECONNECT: &[Protocol] = &[Protocol::Rdp, Protocol::Vnc, Protocol::Serial];
+const TELNET_SERIAL: &[Protocol] = &[Protocol::Telnet, Protocol::Serial];
 const REMOTE_TEXT: &[Protocol] = &[Protocol::Ssh, Protocol::Telnet, Protocol::Serial];
 const TEXT: &[Protocol] = &[Protocol::Ssh, Protocol::Telnet, Protocol::Serial, Protocol::Local];
 
@@ -55,7 +57,7 @@ pub const FIELDS: &[Field] = &[
     field(SSH, Kind::Toggle(Toggle::SshUseAgent), "SSH agent 사용", "Windows OpenSSH, Bitwarden, 1Password, Pageant의 키로 로그인합니다."),
     field(SSH, Kind::Toggle(Toggle::UseAgentForwarding), "SSH agent 전달", "접속한 서버에서 이 컴퓨터의 키를 쓸 수 있게 합니다. 믿을 수 있는 서버에서만 켜십시오."),
     field(SSH, Kind::Number(Text::SshKeepAliveInterval, 0, 3600), "연결 유지 신호 간격(초)", "0이면 보내지 않습니다."),
-    field(SSH, Kind::Free(Text::SshTerminalType), "터미널 종류", "서버의 TERM 값입니다."),
+    field(&[Protocol::Ssh, Protocol::Telnet], Kind::Free(Text::SshTerminalType), "터미널 종류", "서버의 TERM 값입니다."),
     field(RDP, Kind::Toggle(Toggle::RdpNla), "네트워크 수준 인증(NLA)", "로그인을 확인한 뒤 화면을 엽니다."),
     field(RDP, Kind::Choice(Text::RdpColorDepth, &["16", "24", "32"]), "색 품질(비트)", ""),
     field(RDP, Kind::Toggle(Toggle::RdpEnableAudio), "소리 재생", "서버의 소리를 이 PC에서 재생합니다."),
@@ -71,11 +73,13 @@ pub const FIELDS: &[Field] = &[
     field(VNC, Kind::Toggle(Toggle::VncUseCopyRect), "화면 복사 명령(CopyRect) 사용", ""),
     field(VNC, Kind::Number(Text::VncTimeout, 1, 600), "연결 제한 시간(초)", ""),
     field(DESKTOP, Kind::Toggle(Toggle::RemoteSystemKeys), "Windows 키와 Alt+Tab을 원격에 보내기", "원격 화면을 쓰는 동안 Alt+Esc와 Ctrl+Esc도 보냅니다. 이 PC의 다른 창으로 가려면 마우스를 쓰십시오. Win+L과 Ctrl+Alt+Del은 항상 이 PC에서 동작합니다."),
-    field(DESKTOP, Kind::Toggle(Toggle::AutoReconnect), "끊기면 자동으로 다시 연결", "서버가 세션을 끝냈거나 로그인하지 못했으면 다시 연결하지 않습니다."),
+    field(RECONNECT, Kind::Toggle(Toggle::AutoReconnect), "끊기면 자동으로 다시 연결", "서버가 세션을 끝냈거나 로그인하지 못했으면 다시 연결하지 않습니다. Serial은 분리된 장치를 다시 꽂을 때까지 기다립니다."),
     field(SERIAL, Kind::Choice(Text::SerialDataBits, &["5", "6", "7", "8"]), "데이터 비트", ""),
     field(SERIAL, Kind::Choice(Text::SerialStopBits, &["1", "2"]), "정지 비트", ""),
     field(SERIAL, Kind::Choice(Text::SerialParity, &["None", "Odd", "Even"]), "패리티", ""),
-    field(SERIAL, Kind::Toggle(Toggle::HardwareFlowControl), "하드웨어 흐름 제어(RTS/CTS)", ""),
+    field(SERIAL, Kind::Choice(Text::SerialFlowControl, &["None", "Hardware", "Software"]), "흐름 제어", "입력한 글자가 장비에 가지 않으면 없음으로 바꿔 보십시오."),
+    field(TELNET_SERIAL, Kind::Choice(Text::LineEnd, &["Auto", "CR", "LF", "CRLF"]), "Enter가 보내는 줄 끝", "자동이면 Telnet은 CR+LF, Serial은 CR을 보냅니다. Enter가 동작하지 않거나 두 번 눌린 것처럼 동작하면 바꾸십시오."),
+    field(TELNET_SERIAL, Kind::Choice(Text::LocalEcho, &["Auto", "On", "Off"]), "입력한 글자를 이 PC에서 표시", "자동이면 Telnet은 서버가 표시하지 않을 때만 표시하고, Serial은 표시하지 않습니다. 글자가 보이지 않으면 켜고, 두 번씩 보이면 끄십시오."),
     field(REMOTE_TEXT, Kind::Choice(Text::TerminalEncoding, ENCODINGS), "문자 인코딩", "한글이 깨지는 오래된 서버나 장비에서 바꿉니다. 다음 연결부터 적용합니다."),
     field(TEXT, Kind::Toggle(Toggle::TerminalRecord), "출력을 파일로 기록", "연결할 때마다 자료 폴더의 recordings 폴더에 새 파일을 만듭니다. 화면에 나온 비밀번호나 개인 정보도 그대로 남습니다."),
     field(TEXT, Kind::Toggle(Toggle::TerminalCopy), "프로그램이 클립보드에 복사(OSC 52)", "서버의 tmux나 vim에서 복사한 글을 이 PC의 클립보드에 넣습니다. 읽어 가는 요청은 켜도 거부합니다."),
@@ -107,6 +111,22 @@ fn valid(kind: &Kind, value: &str) -> bool {
         Kind::Number(_, min, max) => value.parse().is_ok_and(|n: u32| (*min..=*max).contains(&n)),
         Kind::Free(_) => !value.is_empty() && value.chars().all(|c| c.is_ascii_graphic()),
         Kind::Toggle(_) | Kind::Choice(..) | Kind::File(_) => true,
+    }
+}
+
+/// 단추에 보여 줄 이름입니다.
+fn choice_label(value: &'static str) -> &'static str {
+    match value {
+        "None" => "없음",
+        "Odd" => "홀수",
+        "Even" => "짝수",
+        "Hardware" => "RTS/CTS",
+        "Software" => "XON/XOFF",
+        "Auto" => "자동",
+        "On" => "켬",
+        "Off" => "끔",
+        "CRLF" => "CR+LF",
+        value => value,
     }
 }
 
@@ -201,7 +221,7 @@ impl OptionsForm {
                     .flex_wrap()
                     .gap_1()
                     .children(values.iter().enumerate().map(|(i, value)| {
-                        let label = if *value == "None" { "없음" } else { value };
+                        let label = choice_label(value);
                         Button::new(("choice", index * 100 + i)).small().label(label).selected(current == *value).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 this.data.set_text(key, value.to_string());

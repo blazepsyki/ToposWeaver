@@ -10,7 +10,6 @@ pub enum SettingsToggleKey {
     AutoReconnect,
     SshUseAgent,
     UseAgentForwarding,
-    HardwareFlowControl,
     RdpNla,
     RdpEnableAudio,
     RdpFontSmoothing,
@@ -37,6 +36,9 @@ pub enum SettingsTextKey {
     SerialDataBits,
     SerialStopBits,
     SerialParity,
+    SerialFlowControl,
+    LineEnd,
+    LocalEcho,
     RdpColorDepth,
     VncTimeout,
     VncRectCollapseThresholdDefault,
@@ -68,9 +70,6 @@ pub struct SettingsData {
 
     #[serde(skip_serializing_if = "is_false")]
     pub ssh_use_agent_forwarding: bool,
-
-    #[serde(skip_serializing_if = "is_false")]
-    pub serial_hardware_flow_control: bool,
 
     #[serde(skip_serializing_if = "is_true")]
     pub rdp_nla: bool,
@@ -143,6 +142,22 @@ pub struct SettingsData {
     #[serde(skip_serializing_if = "is_default_none_str")]
     pub serial_parity: String,
 
+    /// `None`, `Hardware`, `Software`입니다. 0.1.2까지는 하드웨어 흐름 제어만 참과 거짓으로 저장했습니다.
+    #[serde(
+        alias = "serial_hardware_flow_control",
+        deserialize_with = "flow_control",
+        skip_serializing_if = "is_default_none_str"
+    )]
+    pub serial_flow_control: String,
+
+    /// Enter가 보내는 줄 끝입니다. `Auto`, `CR`, `LF`, `CRLF`이며 Telnet과 Serial에서 씁니다.
+    #[serde(skip_serializing_if = "is_default_auto")]
+    pub line_end: String,
+
+    /// 입력한 글자를 이 컴퓨터에서 보여 줄지입니다. `Auto`, `On`, `Off`이며 Telnet과 Serial에서 씁니다.
+    #[serde(skip_serializing_if = "is_default_auto")]
+    pub local_echo: String,
+
     #[serde(skip_serializing_if = "is_default_32")]
     pub rdp_color_depth: String,
 
@@ -188,6 +203,7 @@ fn is_default_xterm256color(v: &str) -> bool { v == "xterm-256color" }
 fn is_default_8(v: &str) -> bool { v == "8" }
 fn is_default_1(v: &str) -> bool { v == "1" }
 fn is_default_none_str(v: &str) -> bool { v == "None" }
+fn is_default_auto(v: &str) -> bool { v == "Auto" }
 fn is_default_32(v: &str) -> bool { v == "32" }
 fn is_default_10(v: &str) -> bool { v == "10" }
 fn is_default_96(v: &str) -> bool { v == "96" }
@@ -195,6 +211,19 @@ fn is_default_512(v: &str) -> bool { v == "512" }
 fn is_default_24(v: &str) -> bool { v == "24" }
 fn is_default_384(v: &str) -> bool { v == "384" }
 fn is_default_256(v: &str) -> bool { v == "256" }
+
+fn flow_control<'de, D: serde::Deserializer<'de>>(value: D) -> Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Old(bool),
+        New(String),
+    }
+    Ok(match Value::deserialize(value)? {
+        Value::Old(on) => if on { "Hardware" } else { "None" }.into(),
+        Value::New(name) => name,
+    })
+}
 
 // ── Default ──────────────────────────────────────────────────────────────
 
@@ -205,7 +234,6 @@ impl Default for SettingsData {
             remote_system_keys: false,
             ssh_use_agent: true,
             ssh_use_agent_forwarding: false,
-            serial_hardware_flow_control: false,
             rdp_nla: true,
             rdp_enable_audio: true,
             rdp_font_smoothing: true,
@@ -227,6 +255,9 @@ impl Default for SettingsData {
             serial_data_bits: "8".to_string(),
             serial_stop_bits: "1".to_string(),
             serial_parity: "None".to_string(),
+            serial_flow_control: "None".to_string(),
+            line_end: "Auto".to_string(),
+            local_echo: "Auto".to_string(),
             rdp_color_depth: "32".to_string(),
             vnc_timeout: "10".to_string(),
             vnc_rect_collapse_threshold_default: "96".to_string(),
@@ -250,7 +281,6 @@ impl SettingsData {
             SettingsToggleKey::AutoReconnect => self.auto_reconnect,
             SettingsToggleKey::SshUseAgent => self.ssh_use_agent,
             SettingsToggleKey::UseAgentForwarding => self.ssh_use_agent_forwarding,
-            SettingsToggleKey::HardwareFlowControl => self.serial_hardware_flow_control,
             SettingsToggleKey::RdpNla => self.rdp_nla,
             SettingsToggleKey::RdpEnableAudio => self.rdp_enable_audio,
             SettingsToggleKey::RdpFontSmoothing => self.rdp_font_smoothing,
@@ -274,7 +304,6 @@ impl SettingsData {
             SettingsToggleKey::AutoReconnect => self.auto_reconnect = !self.auto_reconnect,
             SettingsToggleKey::SshUseAgent => self.ssh_use_agent = !self.ssh_use_agent,
             SettingsToggleKey::UseAgentForwarding => self.ssh_use_agent_forwarding = !self.ssh_use_agent_forwarding,
-            SettingsToggleKey::HardwareFlowControl => self.serial_hardware_flow_control = !self.serial_hardware_flow_control,
             SettingsToggleKey::RdpNla => self.rdp_nla = !self.rdp_nla,
             SettingsToggleKey::RdpEnableAudio => self.rdp_enable_audio = !self.rdp_enable_audio,
             SettingsToggleKey::RdpFontSmoothing => self.rdp_font_smoothing = !self.rdp_font_smoothing,
@@ -302,6 +331,9 @@ impl SettingsData {
             SettingsTextKey::SerialDataBits => &self.serial_data_bits,
             SettingsTextKey::SerialStopBits => &self.serial_stop_bits,
             SettingsTextKey::SerialParity => &self.serial_parity,
+            SettingsTextKey::SerialFlowControl => &self.serial_flow_control,
+            SettingsTextKey::LineEnd => &self.line_end,
+            SettingsTextKey::LocalEcho => &self.local_echo,
             SettingsTextKey::RdpColorDepth => &self.rdp_color_depth,
             SettingsTextKey::VncTimeout => &self.vnc_timeout,
             SettingsTextKey::VncRectCollapseThresholdDefault => {
@@ -337,6 +369,9 @@ impl SettingsData {
             SettingsTextKey::SerialDataBits => self.serial_data_bits = value,
             SettingsTextKey::SerialStopBits => self.serial_stop_bits = value,
             SettingsTextKey::SerialParity => self.serial_parity = value,
+            SettingsTextKey::SerialFlowControl => self.serial_flow_control = value,
+            SettingsTextKey::LineEnd => self.line_end = value,
+            SettingsTextKey::LocalEcho => self.local_echo = value,
             SettingsTextKey::RdpColorDepth => self.rdp_color_depth = value,
             SettingsTextKey::VncTimeout => self.vnc_timeout = value,
             SettingsTextKey::VncRectCollapseThresholdDefault => {
@@ -441,6 +476,17 @@ mod tests {
         // Non-changed fields should still be defaults
         assert!(loaded.rdp_nla);
         assert_eq!(loaded.vnc_timeout, "10");
+    }
+
+    #[test]
+    fn hardware_flow_control_from_older_versions_is_kept() {
+        let read = |json: &str| serde_json::from_str::<SettingsData>(json).unwrap().serial_flow_control;
+        assert_eq!(read(r#"{"serial_hardware_flow_control":true}"#), "Hardware");
+        assert_eq!(read(r#"{"serial_hardware_flow_control":false}"#), "None");
+        assert_eq!(read(r#"{"serial_flow_control":"Software"}"#), "Software");
+        assert_eq!(read("{}"), "None");
+        let data = SettingsData { serial_flow_control: "Hardware".into(), ..Default::default() };
+        assert_eq!(serde_json::to_string(&data).unwrap(), r#"{"serial_flow_control":"Hardware"}"#);
     }
 
     #[test]

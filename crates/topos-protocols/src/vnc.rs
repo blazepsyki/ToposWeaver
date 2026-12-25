@@ -861,8 +861,11 @@ async fn handle_connection_input(
             info!("[VNC] 클립보드의 글이 길어 보내지 않습니다: {}바이트", text.len());
             Ok(())
         }
-        // 연결을 돌보는 쪽에서 처리합니다.
-        ConnectionInput::Resize { .. } | ConnectionInput::Shutdown => Ok(()),
+        // 연결을 돌보는 쪽에서 처리하거나, VNC에 없는 것입니다.
+        ConnectionInput::Resize { .. }
+        | ConnectionInput::Shutdown
+        | ConnectionInput::Break
+        | ConnectionInput::SetLine(..) => Ok(()),
     }
 }
 

@@ -8516,6 +8516,8 @@ dependencies = [
  "serde_json",
  "tokio",
  "topos-terminal",
+ "unicode-width",
+ "windows-registry",
  "windows-sys 0.61.2",
 ]
 

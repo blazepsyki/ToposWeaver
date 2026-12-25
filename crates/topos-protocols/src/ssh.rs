@@ -449,6 +449,8 @@ async fn write_input(
             }
             ConnectionInput::Shutdown => break,
             ConnectionInput::RemoteInput(_)
+            | ConnectionInput::Break
+            | ConnectionInput::SetLine(..)
             | ConnectionInput::SyncKeyboardIndicators(_)
             | ConnectionInput::Clipboard(_)
             | ConnectionInput::ReleaseAllModifiers => {}
