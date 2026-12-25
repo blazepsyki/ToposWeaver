@@ -20,6 +20,7 @@ pub enum SettingsToggleKey {
     VncUseCopyRect,
     VncSharedSession,
     VncViewOnly,
+    VncFollowSize,
     TerminalRecord,
     TerminalCopy,
 }
@@ -91,6 +92,10 @@ pub struct SettingsData {
 
     #[serde(skip_serializing_if = "is_false")]
     pub vnc_view_only: bool,
+
+    /// 원격 화면의 크기를 탭 크기에 맞춥니다.
+    #[serde(skip_serializing_if = "is_false")]
+    pub vnc_follow_size: bool,
 
     /// 연결하면 터미널 출력을 파일로 기록합니다.
     #[serde(skip_serializing_if = "is_false")]
@@ -194,6 +199,7 @@ impl Default for SettingsData {
             vnc_use_copyrect: false,
             vnc_shared_session: true,
             vnc_view_only: false,
+            vnc_follow_size: false,
             terminal_record: false,
             terminal_copy: false,
             terminal_encoding: "UTF-8".to_string(),
@@ -236,6 +242,7 @@ impl SettingsData {
             SettingsToggleKey::VncUseCopyRect => self.vnc_use_copyrect,
             SettingsToggleKey::VncSharedSession => self.vnc_shared_session,
             SettingsToggleKey::VncViewOnly => self.vnc_view_only,
+            SettingsToggleKey::VncFollowSize => self.vnc_follow_size,
             SettingsToggleKey::TerminalRecord => self.terminal_record,
             SettingsToggleKey::TerminalCopy => self.terminal_copy,
         }
@@ -256,6 +263,7 @@ impl SettingsData {
             SettingsToggleKey::VncUseCopyRect => self.vnc_use_copyrect = !self.vnc_use_copyrect,
             SettingsToggleKey::VncSharedSession => self.vnc_shared_session = !self.vnc_shared_session,
             SettingsToggleKey::VncViewOnly => self.vnc_view_only = !self.vnc_view_only,
+            SettingsToggleKey::VncFollowSize => self.vnc_follow_size = !self.vnc_follow_size,
             SettingsToggleKey::TerminalRecord => self.terminal_record = !self.terminal_record,
             SettingsToggleKey::TerminalCopy => self.terminal_copy = !self.terminal_copy,
         }

@@ -35,6 +35,7 @@ use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_cliprdr::backend::{ClipboardMessage, CliprdrBackendFactory};
 use ironrdp_cliprdr::{Cliprdr, CliprdrClient};
 use ironrdp_core::{Decode as _, ReadCursor, WriteBuf};
+use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_dvc::DrdynvcClient;
 use ironrdp_input::{
     synchronize_event, Database, MouseButton as IrdpMouseButton, MousePosition, Operation, Scancode,
@@ -49,29 +50,56 @@ use ironrdp_tokio::{
 
 use crate::Hooks;
 use crate::route::Stream;
-use crate::task::{CONNECT_LIMIT, while_wanted, within, within_unless};
+use crate::task::{CONNECT_LIMIT, WantedSize, while_wanted, within, within_unless};
 
 use topos_core::input::is_numlock_conflict_scancode;
-use topos_core::connection::{ConnectionEvent, ConnectionInput, KeyboardIndicators, RemoteInput, RemoteMouseButton};
+use topos_core::connection::{
+    ConnectionEvent, ConnectionInput, KeyboardIndicators, RemoteInput, RemoteMouseButton, split_domain,
+};
 use topos_core::display::FrameUpdate;
+use topos_core::settings::SettingsData;
 
 use crate::trust::{Kind, Recorded};
 
+/// 접속할 서버와 로그인 정보, 처음 화면의 크기입니다. 비밀번호가 있으므로 `Debug`를 구현하지 않습니다.
+pub struct Login {
+    pub host: String,
+    pub port: u16,
+    /// `도메인\\사용자`로 쓸 수 있습니다.
+    pub user: String,
+    pub password: String,
+    pub width: u16,
+    pub height: u16,
+}
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub nla: bool,
+    pub audio: bool,
+    pub color_depth: u32,
+    pub font_smoothing: bool,
+    pub desktop_composition: bool,
+    pub graphics_pipeline: bool,
+}
+
+impl From<&SettingsData> for Options {
+    fn from(s: &SettingsData) -> Self {
+        Self {
+            nla: s.rdp_nla,
+            audio: s.rdp_enable_audio,
+            color_depth: s.rdp_color_depth.parse().unwrap_or(32),
+            font_smoothing: s.rdp_font_smoothing,
+            desktop_composition: s.rdp_desktop_composition,
+            graphics_pipeline: s.rdp_graphics_pipeline,
+        }
+    }
+}
+
 pub fn connect_and_subscribe(
-    host: String,
-    port: u16,
-    username: String,
-    password: String,
-    width: u16,
-    height: u16,
+    login: Login,
+    options: Options,
     cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
     clipboard_rx: Option<mpsc::UnboundedReceiver<ClipboardMessage>>,
-    enable_credssp: bool,
-    enable_audio: bool,
-    color_depth: u32,
-    font_smoothing: bool,
-    desktop_composition: bool,
-    graphics_pipeline: bool,
     hooks: Hooks,
 ) -> futures::stream::BoxStream<'static, ConnectionEvent> {
     let (tx_to_rdp, rx_from_ui) = mpsc::unbounded_channel::<ConnectionInput>();
@@ -84,7 +112,7 @@ pub fn connect_and_subscribe(
         match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(runtime) => runtime.block_on(while_wanted(
                 tx_from_worker.clone(),
-                run_rdp_worker(host, port, username, password, width, height, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, graphics_pipeline, hooks),
+                run_rdp_worker(login, options, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, hooks),
             )),
             Err(e) => {
                 let _ = tx_from_worker.send(ConnectionEvent::Error(format!("RDP runtime failed: {}", e)));
@@ -135,52 +163,33 @@ pub fn connect_and_subscribe(
 }
 
 async fn run_rdp_worker(
-    host: String,
-    port: u16,
-    username: String,
-    password: String,
-    width: u16,
-    height: u16,
+    login: Login,
+    options: Options,
     rx_from_ui: mpsc::UnboundedReceiver<ConnectionInput>,
     tx_from_worker: mpsc::UnboundedSender<ConnectionEvent>,
     tx_to_rdp: mpsc::UnboundedSender<ConnectionInput>,
     cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
     clipboard_rx: Option<mpsc::UnboundedReceiver<ClipboardMessage>>,
-    enable_credssp: bool,
-    enable_audio: bool,
-    color_depth: u32,
-    font_smoothing: bool,
-    desktop_composition: bool,
-    graphics_pipeline: bool,
     hooks: Hooks,
 ) {
     let tx_err = tx_from_worker.clone();
-    if let Err(err) = run_rdp_worker_inner(host, port, username, password, width, height, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, graphics_pipeline, hooks).await {
+    if let Err(err) = run_rdp_worker_inner(login, options, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, hooks).await {
         let _ = tx_err.send(ConnectionEvent::Error(err));
     }
 }
 
 async fn run_rdp_worker_inner(
-    host: String,
-    port: u16,
-    username: String,
-    password: String,
-    width: u16,
-    height: u16,
+    login: Login,
+    options: Options,
     mut rx_from_ui: mpsc::UnboundedReceiver<ConnectionInput>,
     tx_from_worker: mpsc::UnboundedSender<ConnectionEvent>,
     tx_to_rdp: mpsc::UnboundedSender<ConnectionInput>,
     cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
     mut clipboard_rx: Option<mpsc::UnboundedReceiver<ClipboardMessage>>,
-    enable_credssp: bool,
-    enable_audio: bool,
-    color_depth: u32,
-    font_smoothing: bool,
-    desktop_composition: bool,
-    graphics_pipeline: bool,
     hooks: Hooks,
 ) -> Result<(), String> {
     let trace_enabled = topos_core::logging::rdp_trace_enabled();
+    let (host, port) = (login.host.clone(), login.port);
 
     // PDU-by-PDU file tracing is intentionally opt-in because this can become
     // very I/O heavy on busy sessions.
@@ -198,7 +207,7 @@ async fn run_rdp_worker_inner(
         None
     };
 
-    let config = build_config(username, password, None, width, height, enable_credssp, enable_audio, color_depth, font_smoothing, desktop_composition, graphics_pipeline);
+    let config = build_config(login, &options);
     let (connection_result, mut framed) = connect(config, host.clone(), port, cliprdr_factory, hooks).await?;
 
     let width = connection_result.desktop_size.width;
@@ -207,6 +216,7 @@ async fn run_rdp_worker_inner(
     let mut image = DecodedImage::new(PixelFormat::RgbA32, width, height);
     // 화면에 마지막으로 알린 원격 화면의 크기입니다.
     let mut desktop = (width, height);
+    let mut wanted = WantedSize::default();
     let refresh_support = (connection_result.refresh_rect_support, connection_result.suppress_output_support);
     let mut dropped_updates = 0;
     let activation_factory = connection_result.activation_factory;
@@ -408,6 +418,26 @@ async fn run_rdp_worker_inner(
                 }
             }
 
+            size = wanted.settled() => {
+                if size == desktop {
+                    wanted.done();
+                } else {
+                    match active_stage.encode_resize(size.0.into(), size.1.into(), None, None) {
+                        Some(Ok(frame)) => {
+                            wanted.asked();
+                            info!("[RDP] 화면 크기 요청: {}x{}", size.0, size.1);
+                            framed.write_all(&frame).await.map_err(|e| format!("resize write failed: {e}"))?;
+                        }
+                        Some(Err(e)) => {
+                            wanted.done();
+                            warn!("[RDP] 화면 크기를 요청하지 못했습니다: {e}");
+                        }
+                        // 서버가 아직 크기 변경을 받을 준비가 되지 않았거나 지원하지 않습니다.
+                        None => wanted.later(),
+                    }
+                }
+            }
+
             maybe_input = rx_from_ui.recv() => {
                 let Some(input) = maybe_input else {
                     let _ = tx_from_worker.send(ConnectionEvent::Data(
@@ -431,7 +461,7 @@ async fn run_rdp_worker_inner(
                     &mut pending_rect,
                 ).await;
                 handle_rdp_input(input, &mut framed, &mut active_stage, &mut image,
-                    &mut input_db, &mut pending_rect).await?;
+                    &mut input_db, &mut pending_rect, &mut wanted).await?;
                 // Drain any additional inputs that arrived concurrently.
                 loop {
                     match rx_from_ui.try_recv() {
@@ -449,7 +479,7 @@ async fn run_rdp_worker_inner(
                                 &mut pending_rect,
                             ).await;
                             handle_rdp_input(inp, &mut framed, &mut active_stage, &mut image,
-                                &mut input_db, &mut pending_rect).await?;
+                                &mut input_db, &mut pending_rect, &mut wanted).await?;
                         }
                         Err(TryRecvError::Empty) => break,
                         Err(TryRecvError::Disconnected) => {
@@ -726,7 +756,7 @@ async fn process_fastpath_events(
     Ok(())
 }
 
-/// Handle a single `ConnectionInput` event: write resize/fastpath PDUs to the RDP framed stream.
+/// Handle a single `ConnectionInput` event: write fastpath PDUs to the RDP framed stream.
 async fn handle_rdp_input(
     input: ConnectionInput,
     framed: &mut UpgradedFramed,
@@ -734,19 +764,12 @@ async fn handle_rdp_input(
     image: &mut DecodedImage,
     db: &mut Database,
     pending_rect: &mut Option<InclusiveRectangle>,
+    wanted: &mut WantedSize,
 ) -> Result<(), String> {
     match input {
         ConnectionInput::Resize { cols, rows } => {
-            let pixel_w = u32::from(cols).max(200).min(8192);
-            let pixel_h = u32::from(rows).max(200).min(8192);
-            if let Some(encoded) = active_stage.encode_resize(pixel_w, pixel_h, None, None) {
-                if let Ok(buf) = encoded {
-                    framed
-                        .write_all(&buf)
-                        .await
-                        .map_err(|e| format!("resize write failed: {}", e))?;
-                }
-            }
+            // 프로토콜에서 정한 범위이며 폭은 짝수여야 합니다.
+            wanted.set(cols.clamp(200, 8192) & !1, rows.clamp(200, 8192));
         }
         ConnectionInput::SyncKeyboardIndicators(indicators) => {
             sync_keyboard_indicators(framed, active_stage, image, pending_rect, indicators, "user-sync").await;
@@ -1251,7 +1274,8 @@ async fn begin(
     // 서버가 기록에만 쓰는 값입니다. 다른 서버를 거치면 이 컴퓨터의 주소가 뜻이 없으므로 알리지 않습니다.
     let client_addr = std::net::SocketAddr::from(([0, 0, 0, 0], 0));
 
-    let mut dynamic_channels = DrdynvcClient::new();
+    let mut dynamic_channels =
+        DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
     if config.support_dyn_vc_gfx_protocol {
         dynamic_channels = dynamic_channels.with_dynamic_channel(graphics_pipeline_client());
     }
@@ -1301,12 +1325,15 @@ fn pc_keyboard() -> (KeyboardType, u32, u32) {
 
 // `enable_audio_playback` is deprecated but still has to be initialized.
 #[allow(deprecated)]
-fn build_config(username: String, password: String, domain: Option<String>, width: u16, height: u16, enable_credssp: bool, enable_audio: bool, color_depth: u32, font_smoothing: bool, desktop_composition: bool, graphics_pipeline: bool) -> connector::Config {
+fn build_config(login: Login, options: &Options) -> connector::Config {
+    let Login { user, password, width, height, .. } = login;
+    let (domain, user) = split_domain(&user);
+    let (domain, username) = (domain.map(str::to_owned), user.to_owned());
     let mut perf_flags = PerformanceFlags::empty();
-    if font_smoothing {
+    if options.font_smoothing {
         perf_flags |= PerformanceFlags::ENABLE_FONT_SMOOTHING;
     }
-    if desktop_composition {
+    if options.desktop_composition {
         perf_flags |= PerformanceFlags::ENABLE_DESKTOP_COMPOSITION;
     }
 
@@ -1318,7 +1345,7 @@ fn build_config(username: String, password: String, domain: Option<String>, widt
         credentials: Credentials::UsernamePassword { username, password: password.into() },
         domain,
         enable_tls: true,
-        enable_credssp,
+        enable_credssp: options.nla,
         enable_standard_rdp_security: false,
         keyboard_type: keyboard.0,
         keyboard_subtype: keyboard.1,
@@ -1333,7 +1360,7 @@ fn build_config(username: String, password: String, domain: Option<String>, widt
         },
         bitmap: Some(BitmapConfig {
             lossy_compression: false,
-            color_depth,
+            color_depth: options.color_depth,
             codecs: BitmapCodecs(vec![
                 Codec {
                     id: 3, // CODEC_ID_REMOTEFX
@@ -1378,8 +1405,8 @@ fn build_config(username: String, password: String, domain: Option<String>, widt
         enable_server_pointer: false,
         request_data: None,
         autologon,
-        enable_audio_playback: enable_audio,
-        audio_playback_mode: Some(if enable_audio {
+        enable_audio_playback: options.audio,
+        audio_playback_mode: Some(if options.audio {
             AudioPlaybackMode::Client
         } else {
             AudioPlaybackMode::Disabled
@@ -1401,7 +1428,7 @@ fn build_config(username: String, password: String, domain: Option<String>, widt
         dynamic_time_zone: None,
         compression_type: None,
         multitransport_flags: None,
-        support_dyn_vc_gfx_protocol: graphics_pipeline,
+        support_dyn_vc_gfx_protocol: options.graphics_pipeline,
         rdp_version: RdpVersion::V5_PLUS,
     }
 }
@@ -1412,6 +1439,17 @@ mod tests {
     use ironrdp_egfx::pdu::GfxPdu;
 
     use super::*;
+
+    #[test]
+    fn the_domain_is_sent_apart_from_the_user() {
+        let login = Login {
+            host: "h".into(), port: 3389, user: r"CORP\kim".into(), password: "p".into(), width: 800, height: 600,
+        };
+        let config = build_config(login, &Options::from(&SettingsData::default()));
+        assert_eq!(config.domain.as_deref(), Some("CORP"));
+        let Credentials::UsernamePassword { username, .. } = config.credentials else { panic!() };
+        assert_eq!(username, "kim");
+    }
 
     /// H.264를 쓰는 버전이 하나라도 남으면 서버가 앱이 풀 수 없는 화면을 보냅니다.
     #[test]

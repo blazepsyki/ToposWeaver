@@ -24,7 +24,7 @@ struct Shell {
 
 impl Shell {
     fn open(request: ConnectRequest) -> Self {
-        let session = Session::new(1, &request, (800, 600));
+        let session = Session::new(1, &request);
         Self { session, events: crate::connect(1, request, &SettingsData::default(), hooks()) }
     }
 

@@ -152,6 +152,15 @@ impl Target {
         }
     }
 
+    /// 원격 화면의 크기를 탭 크기에 맞출지입니다.
+    pub fn follows_size(&self, options: &SettingsData) -> bool {
+        match self {
+            Self::Rdp { width, height, .. } => *width == 0 || *height == 0,
+            Self::Vnc { .. } => options.vnc_follow_size,
+            _ => false,
+        }
+    }
+
     /// 비밀번호를 보관할 이름입니다. 비밀번호를 쓰지 않는 연결에는 없습니다.
     pub fn password_entry(&self) -> Option<Entry> {
         match self {

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use futures::{FutureExt as _, StreamExt as _, stream};
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 use topos_core::connection::ConnectionEvent;
 
 /// 접속부터 로그인까지 기다리는 시간입니다. 서버를 믿을지 묻는 동안은 세지 않습니다.
@@ -77,10 +78,72 @@ pub(crate) async fn within_unless<T, E: From<String>>(
     }
 }
 
+/// 원격 화면에 요청할 크기입니다. 창을 끄는 동안에는 크기가 계속 바뀌므로 잠시 멈춘 뒤의 크기만 요청합니다.
+#[derive(Default)]
+pub(crate) struct WantedSize {
+    next: Option<((u16, u16), Instant)>,
+    asked: u8,
+}
+
+impl WantedSize {
+    const SETTLE: Duration = Duration::from_millis(400);
+    const RETRY: Duration = Duration::from_secs(2);
+    /// 로그인하는 동안의 요청을 버리는 서버가 있어 몇 번 더 요청합니다.
+    const LIMIT: u8 = 4;
+
+    pub(crate) fn set(&mut self, width: u16, height: u16) {
+        *self = Self { next: Some(((width, height), Instant::now() + Self::SETTLE)), asked: 0 };
+    }
+
+    /// 요청할 때가 되면 크기를 반환합니다. 요청할 것이 없으면 끝나지 않습니다.
+    pub(crate) async fn settled(&self) -> (u16, u16) {
+        let Some((size, at)) = self.next else { return std::future::pending().await };
+        tokio::time::sleep_until(at).await;
+        size
+    }
+
+    /// 서버가 아직 요청을 받을 수 없으므로 나중에 다시 알립니다.
+    pub(crate) fn later(&mut self) {
+        if let Some((_, at)) = &mut self.next {
+            *at = Instant::now() + Self::RETRY;
+        }
+    }
+
+    /// 요청을 보냈습니다. 크기가 바뀌지 않으면 나중에 다시 알립니다.
+    pub(crate) fn asked(&mut self) {
+        self.asked += 1;
+        if self.asked < Self::LIMIT { self.later() } else { self.done() }
+    }
+
+    pub(crate) fn done(&mut self) {
+        self.next = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_last_size_is_requested() {
+        let mut wanted = WantedSize::default();
+        let waits = async |wanted: &WantedSize, ms| tokio::time::timeout(Duration::from_millis(ms), wanted.settled()).await;
+        assert!(waits(&wanted, 10_000).await.is_err());
+        for width in 800..810 {
+            wanted.set(width, 600);
+            assert!(waits(&wanted, 100).await.is_err());
+        }
+        assert_eq!(waits(&wanted, 400).await, Ok((809, 600)));
+        wanted.later();
+        assert!(waits(&wanted, 1_900).await.is_err());
+        assert_eq!(waits(&wanted, 200).await, Ok((809, 600)));
+        for _ in 1..WantedSize::LIMIT {
+            wanted.asked();
+            assert_eq!(waits(&wanted, 2_100).await, Ok((809, 600)));
+        }
+        wanted.asked();
+        assert!(waits(&wanted, 10_000).await.is_err());
+    }
 
     #[tokio::test]
     async fn events_end_once_after_the_work() {

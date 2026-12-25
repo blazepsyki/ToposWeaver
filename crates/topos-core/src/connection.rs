@@ -100,6 +100,15 @@ impl ConnectRequest {
     }
 }
 
+/// `도메인\\사용자`를 나눕니다. 도메인이 없으면 앞쪽이 `None`입니다. `사용자@도메인`은 그대로 사용자 이름으로 씁니다.
+pub fn split_domain(user: &str) -> (Option<&str>, &str) {
+    match user.split_once('\\') {
+        Some((domain, user)) if !domain.is_empty() => (Some(domain), user),
+        Some((_, user)) => (None, user),
+        None => (None, user),
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct KeyboardIndicators {
     pub scroll_lock: bool,
@@ -150,5 +159,18 @@ impl Clone for ConnectionEvent {
             Self::Disconnected => Self::Disconnected,
             Self::Error(e) => Self::Error(e.clone()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_domain;
+
+    #[test]
+    fn domains_are_split_from_the_user() {
+        assert_eq!(split_domain("CORP\\kim"), (Some("CORP"), "kim"));
+        assert_eq!(split_domain("kim@corp.example"), (None, "kim@corp.example"));
+        assert_eq!(split_domain("\\kim"), (None, "kim"));
+        assert_eq!(split_domain("kim"), (None, "kim"));
     }
 }

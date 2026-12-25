@@ -380,10 +380,12 @@ impl Workspace {
 
     /// 새 원격 화면이 들어갈 자리의 픽셀 크기입니다.
     pub fn remote_viewport(&self, window: &Window, cx: &App) -> (u16, u16) {
-        const TAB_AND_BAR: f32 = 60.;
+        // 탭 줄과 도구 띠의 높이, 양쪽 테두리의 너비입니다.
+        const TAB_AND_BAR: f32 = 61.;
+        const BORDERS: f32 = 2.;
         let area = self.dock.read(cx).bounds().size;
         let device = |v: f32| (v * window.scale_factor()).clamp(640., 8192.) as u16;
-        (device(f32::from(area.width)), device(f32::from(area.height) - TAB_AND_BAR))
+        (device(f32::from(area.width) - BORDERS), device(f32::from(area.height) - TAB_AND_BAR))
     }
 
     /// `beside` 세션이 있는 탭 묶음에 넣고, 없으면 첫 묶음에 넣습니다.

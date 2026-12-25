@@ -183,24 +183,15 @@ fn direct() -> Hooks {
 }
 
 fn rdp(port: u16, w: u16, h: u16, graphics_pipeline: bool, hooks: Hooks) -> Client {
-    let events = super::rdp::connect_and_subscribe(
-        env("TOPOS_TEST_HOST", "127.0.0.1"),
-        port,
-        env("TOPOS_TEST_USER", "tester"),
-        std::env::var("TOPOS_TEST_PASSWORD").unwrap_or_default(),
-        w,
-        h,
-        None,
-        None,
-        true,
-        true,
-        32,
-        true,
-        false,
-        graphics_pipeline,
-        hooks,
-    );
-    Client::new(events, w.into(), h.into())
+    let settings = SettingsData { rdp_graphics_pipeline: graphics_pipeline, ..Default::default() };
+    rdp_with(port, (w, h), &std::env::var("TOPOS_TEST_PASSWORD").unwrap_or_default(), &settings, hooks)
+}
+
+fn rdp_with(port: u16, (width, height): (u16, u16), password: &str, settings: &SettingsData, hooks: Hooks) -> Client {
+    let (host, user) = (env("TOPOS_TEST_HOST", "127.0.0.1"), env("TOPOS_TEST_USER", "tester"));
+    let login = super::rdp::Login { host, port, user, password: password.to_owned(), width, height };
+    let events = super::rdp::connect_and_subscribe(login, settings.into(), None, None, hooks);
+    Client::new(events, width.into(), height.into())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -266,22 +257,15 @@ async fn vnc_goes_through_a_gateway() {
     vnc_session("vnc-gateway", through_ssh()).await;
 }
 
-async fn vnc_session(shot: &str, hooks: Hooks) {
+fn vnc(settings: SettingsData, hooks: Hooks) -> Client {
     let password = std::env::var("TOPOS_TEST_PASSWORD").ok().filter(|p| !p.is_empty());
-    let events = super::vnc::connect_and_subscribe(
-        env("TOPOS_TEST_HOST", "127.0.0.1"),
-        port("TOPOS_TEST_VNC_PORT", "35920"),
-        password,
-        false,
-        true,
-        true,
-        false,
-        10,
-        Default::default(),
-        false,
-        hooks,
-    );
-    let mut c = Client::new(events, 1280, 720);
+    let (host, port) = (env("TOPOS_TEST_HOST", "127.0.0.1"), port("TOPOS_TEST_VNC_PORT", "35920"));
+    let events = super::vnc::connect_and_subscribe(host, port, password, crate::vnc_options(&settings), hooks);
+    Client::new(events, 1280, 720)
+}
+
+async fn vnc_session(shot: &str, hooks: Hooks) {
+    let mut c = vnc(SettingsData { vnc_remote_cursor: false, vnc_use_copyrect: true, ..Default::default() }, hooks);
     assert!(c.run_until(WAIT, |c| c.input.is_some() && c.frames > 0).await, "연결 실패: {:?}", c.ended);
     c.run_until(Duration::from_secs(2), |_| false).await;
     c.shot(&format!("{shot}-1"));
@@ -297,6 +281,43 @@ async fn vnc_session(shot: &str, hooks: Hooks) {
     c.shot(&format!("{shot}-2"));
     assert_eq!(c.ended, None);
     assert!(c.screen.2 != before, "입력 후 화면이 바뀌지 않음");
+}
+
+/// 접속한 뒤 크기를 바꾸면 서버의 화면도 바뀌고 새 자리까지 그려져야 합니다. `last`는 다음 시험을 위한 크기입니다.
+async fn resize_session(c: &mut Client, shot: &str, last: (u16, u16)) {
+    assert!(c.run_until(WAIT, |c| c.input.is_some() && c.colors() > 4).await, "연결 실패: {:?}", c.ended);
+    c.run_until(Duration::from_secs(3), |_| false).await;
+    // 창을 끄는 것처럼 이어서 바꾸면 마지막 크기만 요청해야 합니다.
+    for (cols, rows) in [(1100, 700), (1300, 800), (1500, 900)] {
+        c.send(ConnectionInput::Resize { cols, rows });
+    }
+    for (cols, rows) in [(1500, 900), last] {
+        c.send(ConnectionInput::Resize { cols, rows });
+        let size = (usize::from(cols), usize::from(rows));
+        assert!(c.run_until(WAIT, |c| (c.screen.0, c.screen.1) == size).await, "{:?} {:?}", (c.screen.0, c.screen.1), c.ended);
+        c.run_until(Duration::from_secs(3), |_| false).await;
+        c.shot(&format!("{shot}-{cols}"));
+        // 오른쪽 아래 끝까지 배경이 그려졌는지 봅니다.
+        let corner = &c.screen.2[c.screen.2.len() - 4..];
+        assert!(c.colors() > 4 && corner[..3] != [0, 0, 0], "색 {}개, 끝 {corner:?}", c.colors());
+    }
+    assert_eq!(c.ended, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 RDP 서버가 필요합니다"]
+async fn rdp_resizes_while_connected() {
+    for (shot, gfx) in [("rdp-size-gfx", true), ("rdp-size", false)] {
+        let mut c = rdp(port("TOPOS_TEST_RDP_PORT", "33890"), 1280, 720, gfx, direct());
+        resize_session(&mut c, shot, (1280, 720)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 VNC 서버가 필요합니다"]
+async fn vnc_resizes_while_connected() {
+    let mut c = vnc(SettingsData { vnc_follow_size: true, ..Default::default() }, direct());
+    resize_session(&mut c, "vnc-size", (1280, 720)).await;
 }
 
 /// 앱의 기본 설정으로 접속해 첫 화면이 모두 채워지는 데 걸린 시간을 잽니다.
@@ -352,14 +373,9 @@ async fn vnc_first_screen_is_filled_quickly() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "NLA를 요구하는 RDP 서버가 필요합니다"]
 async fn nla_login_and_wrong_password() {
-    let user = env("TOPOS_TEST_USER", "tester");
     let connect = |password: String| {
-        let host = env("TOPOS_TEST_HOST", "127.0.0.1");
-        let port = port("TOPOS_TEST_NLA_PORT", "33990");
-        let events = super::rdp::connect_and_subscribe(
-            host, port, user.clone(), password, 1280, 720, None, None, true, false, 32, true, false, true, direct(),
-        );
-        Client::new(events, 1280, 720)
+        let settings = SettingsData { rdp_enable_audio: false, ..Default::default() };
+        rdp_with(port("TOPOS_TEST_NLA_PORT", "33990"), (1280, 720), &password, &settings, direct())
     };
     let mut c = connect(std::env::var("TOPOS_TEST_PASSWORD").unwrap());
     assert!(c.run_until(WAIT, |c| c.frames > 30).await, "연결 실패: {:?}", c.ended);

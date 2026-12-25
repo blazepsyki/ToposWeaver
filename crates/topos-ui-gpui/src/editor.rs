@@ -6,6 +6,7 @@ use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use topos_core::connection::split_domain;
 use topos_core::local_shell::{LocalShellOption, detect_local_shells};
 use topos_core::profile::{Profile, Protocol, ProxyKind, Step, Target, Via, valid_host};
 use topos_core::settings::SettingsData;
@@ -61,6 +62,8 @@ struct Editor {
     host: Entity<InputState>,
     port: Entity<InputState>,
     user: Entity<InputState>,
+    /// RDP에서만 씁니다. 저장할 때 사용자 이름 앞에 붙입니다.
+    domain: Entity<InputState>,
     device: Entity<InputState>,
     baud: Entity<InputState>,
     program: Entity<InputState>,
@@ -151,7 +154,9 @@ impl Editor {
         let protocol = p.target.protocol();
         let (mut host, mut port, mut size) = (String::new(), protocol.default_port().unwrap_or(22), (0, 0));
         let (mut device, mut baud, mut program, mut args) = (String::new(), 115_200, String::new(), String::new());
-        let user = p.target.user().unwrap_or_default().to_owned();
+        let user = p.target.user().unwrap_or_default();
+        let (domain, user) = if protocol == Protocol::Rdp { split_domain(user) } else { (None, user) };
+        let (domain, user) = (domain.unwrap_or_default().to_owned(), user.to_owned());
         match &p.target {
             Target::Rdp { host: h, port: n, width, height, .. } => (host, port, size) = (h.clone(), *n, (*width, *height)),
             Target::Ssh { host: h, port: n, .. } | Target::Vnc { host: h, port: n } | Target::Telnet { host: h, port: n } => {
@@ -195,6 +200,7 @@ impl Editor {
             host: input(host, "예: 192.168.0.10"),
             port: input(port.to_string(), ""),
             user: input(user, "비우면 연결할 때 묻습니다"),
+            domain: input(domain, "없으면 비워 두십시오"),
             device: input(device, "예: COM3"),
             baud: input(baud.to_string(), ""),
             program: input(program, "실행 파일"),
@@ -207,7 +213,7 @@ impl Editor {
             _subs: vec![],
         };
         let proxy = [&this.proxy_host, &this.proxy_port, &this.proxy_user];
-        let fields = [&this.name, &this.host, &this.port, &this.user, &this.device, &this.baud, &this.program];
+        let fields = [&this.name, &this.host, &this.port, &this.user, &this.domain, &this.device, &this.baud, &this.program];
         for field in fields.into_iter().chain(proxy) {
             this._subs.push(cx.subscribe_in(field, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.save(true, window, cx),
@@ -263,7 +269,14 @@ impl Editor {
                     return Err("주소를 확인하십시오.".into());
                 }
                 let port = text(&self.port).parse().ok().filter(|p| *p != 0).ok_or("포트 번호를 확인하십시오.")?;
-                let user = text(&self.user);
+                let mut user = text(&self.user);
+                let domain = text(&self.domain);
+                if protocol == Protocol::Rdp && !domain.is_empty() {
+                    if domain.contains(['\\', '@']) || user.contains(['\\', '@']) {
+                        return Err("도메인은 도메인 칸에만 입력하십시오.".into());
+                    }
+                    user = format!("{domain}\\{user}");
+                }
                 Ok(match protocol {
                     Protocol::Ssh => Target::Ssh { host, port, user },
                     Protocol::Rdp => Target::Rdp { host, port, user, width: self.size.0, height: self.size.1 },
@@ -391,8 +404,15 @@ impl Editor {
                         .child(line("주소", &self.host, cx))
                         .child(div().w_24().child(line("포트", &self.port, cx))),
                 )
-                .when(matches!(protocol, Protocol::Ssh | Protocol::Rdp), |form| {
-                    form.child(line("사용자 이름", &self.user, cx))
+                .when(protocol == Protocol::Ssh, |form| form.child(line("사용자 이름", &self.user, cx)))
+                .when(protocol == Protocol::Rdp, |form| {
+                    form.child(
+                        h_flex()
+                            .gap_3()
+                            .items_start()
+                            .child(line("사용자 이름", &self.user, cx))
+                            .child(line("도메인", &self.domain, cx)),
+                    )
                 })
                 .when(protocol == Protocol::Ssh, |form| {
                     let control = self.options.update(cx, |options, cx| options.file(KEY_FILE, false, cx));

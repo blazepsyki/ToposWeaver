@@ -62,6 +62,7 @@ pub const FIELDS: &[Field] = &[
     field(RDP, Kind::Toggle(Toggle::RdpDesktopComposition), "창 효과", ""),
     field(RDP, Kind::Toggle(Toggle::RdpGraphicsPipeline), "그래픽 파이프라인(GFX) 사용", "최신 압축 방식으로 화면을 받습니다. 화면이 깨지거나 비어 보이면 끄십시오."),
     field(VNC, Kind::Toggle(Toggle::VncViewOnly), "보기만 하기", "키와 마우스를 보내지 않습니다."),
+    field(VNC, Kind::Toggle(Toggle::VncFollowSize), "원격 화면을 탭 크기에 맞추기", "탭 크기가 바뀌면 서버의 화면 크기도 바꿉니다. 함께 쓰는 사람의 화면도 바뀝니다. 지원하지 않는 서버에서는 늘이거나 줄여 보여 줍니다."),
     field(VNC, Kind::Toggle(Toggle::VncSharedSession), "다른 접속과 함께 쓰기", "끄면 서버가 기존 접속을 끊을 수 있습니다."),
     field(VNC, Kind::Toggle(Toggle::VncRemoteCursor), "마우스 커서를 PC에서 그리기", ""),
     field(VNC, Kind::Toggle(Toggle::VncUseCopyRect), "화면 복사 명령(CopyRect) 사용", ""),

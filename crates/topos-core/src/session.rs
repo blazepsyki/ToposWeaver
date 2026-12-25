@@ -32,8 +32,8 @@ pub struct Session {
     title: String,
     screen: Screen,
     sender: Option<UnboundedSender<ConnectionInput>>,
-    /// 원격 화면을 표시할 영역의 픽셀 크기입니다. 연결되면 서버에 알립니다.
-    viewport: (u16, u16),
+    /// 원격 화면을 이 픽셀 크기에 맞춥니다. 서버에서 정한 크기로 두면 없습니다.
+    viewport: Option<(u16, u16)>,
     /// UTF-8이 아닌 서버의 문자 인코딩입니다. 받은 데이터가 글자 중간에서 끊길 수 있어 decoder를 이어서 씁니다.
     encoding: Option<(&'static Encoding, Decoder)>,
     recorder: Option<Recorder>,
@@ -56,7 +56,7 @@ fn encode(text: &str, encoding: &'static Encoding) -> Vec<u8> {
 }
 
 impl Session {
-    pub fn new(id: u64, request: &ConnectRequest, viewport: (u16, u16)) -> Self {
+    pub fn new(id: u64, request: &ConnectRequest) -> Self {
         let remote = |width, height, protocol| Screen::Remote {
             display: RemoteDisplayState::new(width, height),
             protocol,
@@ -69,7 +69,7 @@ impl Session {
         if let Screen::Remote { display, protocol: RemoteDisplayProtocol::Vnc } = &mut screen {
             display.status_message = Some("Connecting to VNC server...".to_string());
         }
-        Self { id, title: request.title(), screen, sender: None, viewport, encoding: None, recorder: None }
+        Self { id, title: request.title(), screen, sender: None, viewport: None, encoding: None, recorder: None }
     }
 
     pub fn id(&self) -> u64 {
@@ -257,9 +257,10 @@ impl Session {
         }
     }
 
+    /// 원격 화면의 크기를 바꾸도록 요청합니다. 다시 연결해도 유지합니다.
     pub fn resize_viewport(&mut self, width: u16, height: u16) {
-        self.viewport = (width, height);
-        if let Screen::Remote { .. } = self.screen {
+        if matches!(self.screen, Screen::Remote { .. }) && self.viewport != Some((width, height)) {
+            self.viewport = Some((width, height));
             self.send_size();
         }
     }
@@ -267,7 +268,10 @@ impl Session {
     fn send_size(&self) {
         let (cols, rows) = match &self.screen {
             Screen::Terminal(terminal) => (terminal.cols() as u16, terminal.rows() as u16),
-            Screen::Remote { .. } => self.viewport,
+            Screen::Remote { .. } => match self.viewport {
+                Some(size) => size,
+                None => return,
+            },
         };
         self.send(ConnectionInput::Resize { cols, rows });
     }
@@ -368,7 +372,7 @@ mod tests {
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     fn connected(request: ConnectRequest) -> (Session, UnboundedReceiver<ConnectionInput>) {
-        let mut session = Session::new(7, &request, (800, 600));
+        let mut session = Session::new(7, &request);
         let (tx, rx) = unbounded_channel();
         session.handle_event(ConnectionEvent::Connected(tx));
         (session, rx)
@@ -471,7 +475,11 @@ mod tests {
     fn remote_session_uses_viewport_and_remote_input() {
         let (mut session, mut rx) =
             connected(ConnectRequest::Vnc { host: "host".into(), port: 5900, password: None });
-        assert_eq!(sent(&mut rx), "800x600 sync");
+        // 크기를 맞추지 않는 세션은 서버의 크기를 바꾸지 않습니다.
+        assert_eq!(sent(&mut rx), "sync");
+        session.resize_viewport(800, 600);
+        session.resize_viewport(800, 600);
+        assert_eq!(sent(&mut rx), "800x600");
         let Screen::Remote { display, .. } = session.screen() else { panic!() };
         assert!(display.status_message.is_some());
         session.handle_event(ConnectionEvent::Frames(vec![FrameUpdate::Full { width: 1, height: 1, rgba: vec![0; 4] }]));

@@ -77,37 +77,25 @@ pub fn connect(
         ConnectRequest::Local(shell) => local::spawn_local_shell(shell.program, shell.args),
         ConnectRequest::Rdp { host, port, user, password, width, height } => {
             let (cliprdr_factory, clipboard_rx) = clipboard::create_cliprdr_backend(session_id);
-            rdp::connect_and_subscribe(
-                host,
-                port,
-                user,
-                password,
-                width,
-                height,
-                cliprdr_factory,
-                clipboard_rx,
-                settings.rdp_nla,
-                settings.rdp_enable_audio,
-                settings.rdp_color_depth.parse().unwrap_or(32),
-                settings.rdp_font_smoothing,
-                settings.rdp_desktop_composition,
-                settings.rdp_graphics_pipeline,
-                hooks,
-            )
+            let login = rdp::Login { host, port, user, password, width, height };
+            rdp::connect_and_subscribe(login, settings.into(), cliprdr_factory, clipboard_rx, hooks)
         }
-        ConnectRequest::Vnc { host, port, password } => vnc::connect_and_subscribe(
-            host,
-            port,
-            password,
-            settings.vnc_remote_cursor,
-            settings.vnc_use_copyrect,
-            settings.vnc_shared_session,
-            settings.vnc_view_only,
-            settings.vnc_timeout.parse().unwrap_or(10),
-            vnc_tuning(settings),
-            settings.auto_reconnect,
-            hooks,
-        ),
+        ConnectRequest::Vnc { host, port, password } => {
+            vnc::connect_and_subscribe(host, port, password, vnc_options(settings), hooks)
+        }
+    }
+}
+
+fn vnc_options(s: &SettingsData) -> vnc::Options {
+    vnc::Options {
+        remote_cursor: s.vnc_remote_cursor,
+        copyrect: s.vnc_use_copyrect,
+        shared: s.vnc_shared_session,
+        view_only: s.vnc_view_only,
+        follow_size: s.vnc_follow_size,
+        timeout_secs: s.vnc_timeout.parse().unwrap_or(10),
+        tuning: vnc_tuning(s),
+        auto_reconnect: s.auto_reconnect,
     }
 }
 

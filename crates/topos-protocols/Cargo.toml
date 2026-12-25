@@ -16,6 +16,7 @@ ironrdp = { version = "0.19.0", features = ["connector", "session", "graphics", 
 ironrdp-cliprdr = "0.10.0"
 ironrdp-cliprdr-native = "0.10.0"
 ironrdp-core = "0.3.1"
+ironrdp-displaycontrol = "0.12.0"
 ironrdp-dvc = "0.11.0"
 ironrdp-egfx = "0.6.0"
 ironrdp-input = "0.10.0"
@@ -37,4 +38,5 @@ zune-jpeg = "0.5.15"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_TextServices"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 topos-terminal.workspace = true

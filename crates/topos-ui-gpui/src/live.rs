@@ -119,7 +119,7 @@ pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> 
             name: open.name,
             target: open.target,
             profile: open.profile,
-            session: Session::new(id, &request, viewport),
+            session: Session::new(id, &request),
             link: Link::Connecting,
             since: Instant::now(),
             tiles: Tiles::default(),
@@ -361,7 +361,7 @@ impl Live {
         self.stop();
         self.needs_login = false;
         let request = self.target.request(self.secrets.clone(), self.viewport);
-        self.session = Session::new(self.id, &request, self.viewport);
+        self.session = Session::new(self.id, &request);
         self.set_palette(cx);
         if matches!(self.protocol(), Protocol::Ssh | Protocol::Telnet | Protocol::Serial) {
             self.session.set_encoding(&self.options.terminal_encoding);
@@ -571,6 +571,14 @@ impl Live {
     pub fn set_palette(&mut self, cx: &App) {
         if let Some(terminal) = self.session.terminal_mut() {
             terminal.set_palette(theme::terminal_palette(cx));
+        }
+    }
+
+    /// 원격 화면을 보여 줄 자리의 픽셀 크기입니다. 탭 크기에 맞추는 세션이면 서버에 알립니다.
+    pub fn fit(&mut self, width: u16, height: u16) {
+        self.viewport = (width, height);
+        if self.is_connected() && self.target.follows_size(&self.options) {
+            self.session.resize_viewport(width, height);
         }
     }
 

@@ -330,7 +330,7 @@ pub fn login(
     window.open_dialog(cx, move |dialog, window, cx| {
         if focus.replace(false) {
             let form = form.read(cx);
-            let empty_user = form.user.as_ref().filter(|u| u.read(cx).value().is_empty());
+            let empty_user = form.user.as_ref().filter(|u| no_user(&u.read(cx).value()));
             if let Some(first) = empty_user.or(form.password.as_ref()) {
                 first.focus_handle(cx).focus(window, cx);
             }
@@ -339,10 +339,15 @@ pub fn login(
     });
 }
 
+/// 도메인만 저장한 세션은 `도메인\\`으로 시작합니다.
+fn no_user(text: &str) -> bool {
+    text.is_empty() || text.ends_with('\\')
+}
+
 impl Login {
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let user = self.user.as_ref().map(|u| u.read(cx).value().trim().to_owned());
-        if user.as_deref() == Some("") {
+        if user.as_deref().is_some_and(no_user) {
             self.error = Some("사용자 이름을 입력하십시오.");
             return cx.notify();
         }
@@ -361,11 +366,11 @@ impl Render for Login {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let label = |text: &'static str| div().text_xs().text_color(muted).child(text);
+        let rdp = self.then.as_ref().is_some_and(|(target, _)| matches!(target, Target::Rdp { .. }));
+        let user = if rdp { "사용자 이름 (도메인이 있으면 도메인\\사용자)" } else { "사용자 이름" };
         v_flex()
             .gap_3()
-            .children(
-                self.user.as_ref().map(|user| v_flex().gap_1().child(label("사용자 이름")).child(Input::new(user))),
-            )
+            .children(self.user.as_ref().map(|input| v_flex().gap_1().child(label(user)).child(Input::new(input))))
             .children(self.password.as_ref().map(|password| {
                 v_flex()
                     .gap_3()

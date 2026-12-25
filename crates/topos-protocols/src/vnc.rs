@@ -16,7 +16,7 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
 use crate::Hooks;
-use crate::task::{while_wanted, within_unless};
+use crate::task::{WantedSize, while_wanted, within_unless};
 
 use topos_core::connection::{
     ConnectionEvent, ConnectionInput, KeyboardIndicators, RemoteInput, RemoteMouseButton,
@@ -58,6 +58,20 @@ impl VncFramebuffer {
         self.width = width;
         self.height = height;
         self.rgba = vec![0; width as usize * height as usize * 4];
+    }
+
+    /// 크기를 바꾸고 겹치는 부분은 남깁니다. 서버가 다시 그릴 때까지 화면이 비지 않습니다.
+    fn resize(&mut self, width: u16, height: u16) {
+        let old = std::mem::take(self);
+        self.reset(width, height);
+        let (from, to) = (usize::from(old.width) * 4, usize::from(width) * 4);
+        if from == 0 || to == 0 {
+            return;
+        }
+        let len = from.min(to);
+        for (new, old) in self.rgba.chunks_exact_mut(to).zip(old.rgba.chunks_exact(from)) {
+            new[..len].copy_from_slice(&old[..len]);
+        }
     }
 
     fn as_full_update(&self) -> Option<FrameUpdate> {
@@ -131,17 +145,25 @@ impl Default for VncRuntimeTuning {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// 마우스 커서를 이 컴퓨터에서 그립니다.
+    pub remote_cursor: bool,
+    pub copyrect: bool,
+    pub shared: bool,
+    pub view_only: bool,
+    /// 원격 화면의 크기를 [`ConnectionInput::Resize`]로 받은 크기로 바꿉니다.
+    pub follow_size: bool,
+    pub timeout_secs: u64,
+    pub tuning: VncRuntimeTuning,
+    pub auto_reconnect: bool,
+}
+
 pub fn connect_and_subscribe(
     host: String,
     port: u16,
     password: Option<String>,
-    remote_cursor: bool,
-    use_copyrect: bool,
-    shared_session: bool,
-    view_only: bool,
-    timeout_secs: u64,
-    tuning: VncRuntimeTuning,
-    auto_reconnect: bool,
+    options: Options,
     hooks: Hooks,
 ) -> futures::stream::BoxStream<'static, ConnectionEvent> {
     let (tx_from_worker, rx_from_worker) = mpsc::unbounded_channel::<ConnectionEvent>();
@@ -153,13 +175,7 @@ pub fn connect_and_subscribe(
             port,
             password,
             tx_from_worker,
-            remote_cursor,
-            use_copyrect,
-            shared_session,
-            view_only,
-            timeout_secs,
-            tuning,
-            auto_reconnect,
+            options,
             hooks,
         ),
     ));
@@ -208,13 +224,7 @@ async fn run_vnc_worker(
     port: u16,
     password: Option<String>,
     tx_from_worker: mpsc::UnboundedSender<ConnectionEvent>,
-    remote_cursor: bool,
-    use_copyrect: bool,
-    shared_session: bool,
-    view_only: bool,
-    timeout_secs: u64,
-    tuning: VncRuntimeTuning,
-    auto_reconnect: bool,
+    options: Options,
     hooks: Hooks,
 ) {
     let mut reconnect_attempt = 0u32;
@@ -229,12 +239,7 @@ async fn run_vnc_worker(
             password.clone(),
             tx_from_worker.clone(),
             &mut connected_at,
-            remote_cursor,
-            use_copyrect,
-            shared_session,
-            view_only,
-            timeout_secs,
-            tuning,
+            &options,
             &hooks,
         )
         .await;
@@ -247,7 +252,7 @@ async fn run_vnc_worker(
                 if connected_at.is_some_and(|at| at.elapsed() >= VNC_RECONNECT_RESET) {
                     reconnect_attempt = 0;
                 }
-                let retryable = auto_reconnect && was_connected && !is_non_retryable_vnc_error(&err);
+                let retryable = options.auto_reconnect && was_connected && !is_non_retryable_vnc_error(&err);
                 if !retryable {
                     let message = if was_connected && err != VNC_CLOSED {
                         format!("{VNC_CLOSED} ({err})")
@@ -302,17 +307,13 @@ async fn run_vnc_worker_inner(
     password: Option<String>,
     tx_from_worker: mpsc::UnboundedSender<ConnectionEvent>,
     connected_at: &mut Option<tokio::time::Instant>,
-    remote_cursor: bool,
-    use_copyrect: bool,
-    shared_session: bool,
-    view_only: bool,
-    timeout_secs: u64,
-    tuning: VncRuntimeTuning,
+    options: &Options,
     hooks: &Hooks,
 ) -> Result<(), String> {
     info!("[VNC] connecting to {}:{}", host, port);
 
-    let connect_timeout = Duration::from_secs(timeout_secs.max(1));
+    let Options { remote_cursor, copyrect: copyrect_enabled, view_only, tuning, .. } = *options;
+    let connect_timeout = Duration::from_secs(options.timeout_secs.max(1));
 
     let auth_password = password.unwrap_or_default();
     if auth_password.chars().count() > VNC_AUTH_PASSWORD_LIMIT {
@@ -325,15 +326,13 @@ async fn run_vnc_worker_inner(
         ));
     }
 
-    let copyrect_enabled = use_copyrect;
-
     let (asking, paused) = watch::channel(false);
     let handshake = async {
         let stream = hooks.route.open(&host, port, &hooks.trust, &hooks.prompts, &asking).await?;
         let mut vnc_builder = VncConnector::new(stream)
             .set_auth_method(async move { Ok::<String, VncError>(auth_password) })
             .set_pixel_format(PixelFormat::rgba())
-            .allow_shared(shared_session)
+            .allow_shared(options.shared)
             .add_encoding(VncEncoding::Zrle)
             .add_encoding(VncEncoding::Tight)
             .add_encoding(VncEncoding::Raw)
@@ -345,6 +344,10 @@ async fn run_vnc_worker_inner(
 
         if remote_cursor {
             vnc_builder = vnc_builder.add_encoding(VncEncoding::CursorPseudo);
+        }
+
+        if options.follow_size {
+            vnc_builder = vnc_builder.add_encoding(VncEncoding::ExtendedDesktopSizePseudo);
         }
 
         vnc_builder
@@ -421,9 +424,31 @@ async fn run_vnc_worker_inner(
     let mut jpeg_events_this_tick = 0usize;
     let mut events_this_tick = 0usize;
     let mut time_this_tick = Duration::ZERO;
+    let mut wanted = WantedSize::default();
+    let mut resizing = None;
 
     loop {
         tokio::select! {
+            size = wanted.settled(), if resizing.is_none() => {
+                // 서버가 크기 변경을 지원한다고 알릴 때까지 요청하지 않습니다.
+                match vnc.desktop_layout() {
+                    None => wanted.later(),
+                    Some(layout) if (layout.width, layout.height) == size => wanted.done(),
+                    Some(_) => {
+                        wanted.done();
+                        info!("[VNC] 화면 크기 요청: {}x{}", size.0, size.1);
+                        // 답을 기다리는 동안에도 화면을 계속 받아야 합니다.
+                        let vnc = vnc.clone();
+                        resizing = Some(Box::pin(async move { vnc.resize_desktop(size.0, size.1).await }));
+                    }
+                }
+            }
+            result = async { resizing.as_mut().expect("select에서 확인함").await }, if resizing.is_some() => {
+                resizing = None;
+                if let Err(e) = result {
+                    warn!("[VNC] 서버가 화면 크기를 바꾸지 않았습니다: {e}");
+                }
+            }
             // vnc-rs는 풀어 낸 조각을 두 개까지만 쌓아 두고 기다리므로 도착하는 대로 받습니다.
             // 정한 양을 넘으면 다음 갱신까지 받지 않아 화면보다 앞서 쌓이지 않습니다.
             event = vnc.recv_event(),
@@ -451,7 +476,12 @@ async fn run_vnc_worker_inner(
                             &input,
                             ConnectionInput::RemoteInput(_) | ConnectionInput::Data(_)
                         );
-                        if !should_skip {
+                        if let ConnectionInput::Resize { cols, rows } = input {
+                            if options.follow_size {
+                                // 탭을 아주 좁게 줄여도 쓸 수 있는 크기는 남깁니다.
+                                wanted.set(cols.clamp(200, 8192), rows.clamp(200, 8192));
+                            }
+                        } else if !should_skip {
                             handle_connection_input(
                                 &vnc,
                                 &mut pointer,
@@ -697,15 +727,25 @@ async fn handle_vnc_event(
             cursor.last_rect = None;
             cursor.needs_cursor_sync_full_refresh = true;
 
-            let rgba = vec![0; screen.width as usize * screen.height as usize * 4];
             debug!("[VNC] resolution {}x{}", screen.width, screen.height);
             return Ok(VncEventEffect {
-                updates: vec![FrameUpdate::Full {
-                    width: screen.width,
-                    height: screen.height,
-                    rgba,
-                }],
+                updates: framebuffer.as_full_update().into_iter().collect(),
                 request_sync_refresh: false,
+                cursor_dirty: true,
+            });
+        }
+        // 크기가 같은 알림은 화면 구성만 알려 주므로 그린 것을 지우지 않습니다.
+        VncEvent::DesktopUpdate(update) => {
+            let size = update.layout.map(|layout| (layout.width, layout.height));
+            let Some((width, height)) = size.filter(|size| *size != (framebuffer.width, framebuffer.height)) else {
+                return Ok(VncEventEffect::default());
+            };
+            framebuffer.resize(width, height);
+            cursor.last_rect = None;
+            info!("[VNC] 화면 크기가 {width}x{height}(으)로 바뀌었습니다.");
+            return Ok(VncEventEffect {
+                updates: framebuffer.as_full_update().into_iter().collect(),
+                request_sync_refresh: true,
                 cursor_dirty: true,
             });
         }
@@ -849,12 +889,6 @@ async fn handle_connection_input(
             }
             Ok(())
         }
-        ConnectionInput::Resize { cols, rows } => {
-            debug!("[VNC] resize hint received: {}x{} (requesting full refresh)", cols, rows);
-            vnc.input(X11Event::FullRefresh)
-                .await
-                .map_err(|e| format!("VNC full refresh on resize failed: {}", e))
-        }
         ConnectionInput::SyncKeyboardIndicators(indicators) => {
             info!(
                 "[VNC][LOCK] sync request local num={} caps={} scroll={}",
@@ -871,7 +905,8 @@ async fn handle_connection_input(
             }
             Ok(())
         }
-        ConnectionInput::Shutdown => Ok(()),
+        // 연결을 돌보는 쪽에서 처리합니다.
+        ConnectionInput::Resize { .. } | ConnectionInput::Shutdown => Ok(()),
     }
 }
 

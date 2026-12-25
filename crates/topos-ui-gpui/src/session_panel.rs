@@ -444,7 +444,10 @@ impl SessionPanel {
             self.paint_terminal(bounds, focused, window, cx);
             window.handle_input(&self.focus, ElementInputHandler::new(bounds, cx.entity()), cx);
         } else {
+            let device = |v: Pixels| (f32::from(v) * window.scale_factor()).round().clamp(1., 8192.) as u16;
+            let (width, height) = (device(bounds.size.width), device(bounds.size.height));
             self.live.update(cx, |live, cx| {
+                live.fit(width, height);
                 let Screen::Remote { display, .. } = live.session.screen() else { return };
                 let fit = Fit::new(bounds, display.width as usize, display.height as usize);
                 live.tiles.paint(display, fit, window, cx);
@@ -524,8 +527,8 @@ impl SessionPanel {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(Icon::new(theme::protocol_icon(protocol)).small().text_color(theme::protocol_color(protocol, cx)))
-            .child(div().text_sm().child(live.target.address()))
-            .child(div().flex_1().text_xs().text_color(cx.theme().muted_foreground).child(size))
+            .child(div().min_w_0().truncate().text_sm().child(live.target.address()))
+            .child(div().flex_1().min_w_0().truncate().text_xs().text_color(cx.theme().muted_foreground).child(size))
             .when(connected, |bar| {
                 bar.child(Button::new("cad").small().ghost().icon(IconName::Keyboard).label("Ctrl+Alt+Del").on_click(
                     cx.listener(|this, _, window, cx| {
