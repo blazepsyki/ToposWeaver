@@ -27,7 +27,8 @@ use topos_core::display::FrameUpdate;
 const VNC_REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 const VNC_AUTH_PASSWORD_LIMIT: usize = 8;
 const VNC_CONSERVATIVE_FULL_UPLOAD: bool = false;
-const VNC_HEAL_FULL_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+/// 풀지 못한 영역이 있을 때 화면 전체를 다시 요청하는 간격입니다. 계속 풀지 못해도 이보다 자주 요청하지 않습니다.
+const VNC_HEAL_INTERVAL: Duration = Duration::from_secs(2);
 const VNC_RECT_ONLY_STREAK_FORCE_THRESHOLD: u32 = 6;
 const VNC_RECT_COLLAPSE_THRESHOLD_DEFAULT: usize = 96;
 const VNC_RECT_COLLAPSE_THRESHOLD_CURSOR: usize = 24;
@@ -99,7 +100,6 @@ struct VncCursorState {
     height: u16,
     rgba: Vec<u8>,
     last_rect: Option<CursorRect>,
-    needs_cursor_sync_full_refresh: bool,
 }
 
 impl VncCursorState {
@@ -350,10 +350,8 @@ async fn run_vnc_worker_inner(
     );
     let _ = tx_from_worker.send(ConnectionEvent::Data(summary.into_bytes()));
 
-    // Force the first full framebuffer so UI starts from a known consistent image.
-    vnc.input(X11Event::FullRefresh)
-        .await
-        .map_err(|e| format!("VNC initial full refresh failed: {}", e))?;
+    // 화면 전체는 vnc-rs가 접속할 때 한 번 요청하며, 그 뒤로는 바뀐 곳만 요청합니다. 느린 네트워크에서는 전체를
+    // 한 번 받는 데 몇 초가 걸리므로 크기가 바뀌거나 풀지 못한 영역이 있을 때만 다시 요청합니다.
 
     let mut pointer = PointerState::default();
     let mut framebuffer = VncFramebuffer::default();
@@ -362,10 +360,10 @@ async fn run_vnc_worker_inner(
     let mut key_state = VncKeyState::default();
     let mut pointer_move_pending = false;
     let mut refresh = tokio::time::interval(VNC_REFRESH_INTERVAL);
+    let mut broken = false;
     let mut last_full_refresh = tokio::time::Instant::now();
     let mut last_metrics_log = tokio::time::Instant::now();
     let mut rect_only_streak = 0u32;
-    let mut bootstrap_full_refresh_retries = 2u8;
     let mut cursor_motion_dirty = false;
     let mut metrics_ticks = 0usize;
     let mut metrics_events = 0usize;
@@ -428,6 +426,7 @@ async fn run_vnc_worker_inner(
                 let effect = handle_vnc_event(&mut framebuffer, &mut cursor, &pointer, event).await?;
                 received.updates.extend(effect.updates);
                 received.request_sync_refresh |= effect.request_sync_refresh;
+                broken |= effect.broken;
                 received.cursor_dirty |= effect.cursor_dirty;
                 if let Some(text) = effect.clipboard.filter(|_| options.clipboard) {
                     let _ = tx_from_worker.send(ConnectionEvent::Clipboard(text));
@@ -477,7 +476,8 @@ async fn run_vnc_worker_inner(
                     pointer_move_pending = false;
                 }
 
-                let use_full_refresh = last_full_refresh.elapsed() >= VNC_HEAL_FULL_REFRESH_INTERVAL;
+                let resized = std::mem::take(&mut received.request_sync_refresh);
+                let use_full_refresh = resized || broken && last_full_refresh.elapsed() >= VNC_HEAL_INTERVAL;
                 let req = if use_full_refresh {
                     X11Event::FullRefresh
                 } else {
@@ -489,12 +489,12 @@ async fn run_vnc_worker_inner(
                     .map_err(|e| format!("VNC refresh request failed: {}", e))?;
 
                 if use_full_refresh {
+                    broken = false;
                     last_full_refresh = tokio::time::Instant::now();
                 }
 
                 // 직전 갱신 뒤로 받은 조각을 한 번에 넘깁니다.
                 let mut pending_updates = std::mem::take(&mut received.updates);
-                let request_sync_refresh = std::mem::take(&mut received.request_sync_refresh);
                 let cursor_dirty = std::mem::take(&mut received.cursor_dirty);
                 let jpeg_event_count = std::mem::take(&mut jpeg_events_this_tick);
                 let event_budget_hit =
@@ -544,20 +544,6 @@ async fn run_vnc_worker_inner(
                 }
 
                 metrics_ticks += 1;
-                let has_full_update = pending_updates
-                    .iter()
-                    .any(|u| matches!(u, FrameUpdate::Full { .. }));
-
-                if has_full_update {
-                    bootstrap_full_refresh_retries = 0;
-                } else if bootstrap_full_refresh_retries > 0 && !pending_updates.is_empty() {
-                    vnc.input(X11Event::FullRefresh)
-                        .await
-                        .map_err(|e| format!("VNC bootstrap full refresh retry failed: {}", e))?;
-                    bootstrap_full_refresh_retries = bootstrap_full_refresh_retries.saturating_sub(1);
-                    last_full_refresh = tokio::time::Instant::now();
-                }
-
                 if forced_promotion {
                     metrics_forced_full_batches += 1;
                 }
@@ -600,13 +586,6 @@ async fn run_vnc_worker_inner(
 
                 if !pending_updates.is_empty() {
                     let _ = tx_from_worker.send(ConnectionEvent::Frames(pending_updates));
-                }
-
-                if request_sync_refresh {
-                    vnc.input(X11Event::FullRefresh)
-                        .await
-                        .map_err(|e| format!("VNC cursor sync full refresh failed: {}", e))?;
-                    last_full_refresh = tokio::time::Instant::now();
                 }
             }
         }
@@ -653,7 +632,10 @@ impl VncKeyState {
 #[derive(Debug, Default)]
 struct VncEventEffect {
     updates: Vec<FrameUpdate>,
+    /// 화면 크기가 바뀌어 전체를 다시 받아야 합니다.
     request_sync_refresh: bool,
+    /// 풀지 못해 비어 있는 영역이 있습니다.
+    broken: bool,
     cursor_dirty: bool,
     /// 서버의 클립보드에 새로 들어온 글입니다.
     clipboard: Option<String>,
@@ -668,7 +650,7 @@ fn draw_rect(framebuffer: &mut VncFramebuffer, rect: vnc::Rect, rgba: Vec<u8>) -
         Some(full) => full.into_iter().collect(),
         None => vec![FrameUpdate::Rect { x, y, width, height, rgba }],
     };
-    VncEventEffect { updates, request_sync_refresh: false, cursor_dirty: true, clipboard: None }
+    VncEventEffect { updates, cursor_dirty: true, ..Default::default() }
 }
 
 /// Tight 인코딩의 JPEG 영역을 RGBA로 풉니다. 그림의 크기가 영역과 다르면 오류입니다.
@@ -694,16 +676,17 @@ async fn handle_vnc_event(
 ) -> Result<VncEventEffect, String> {
     match event {
         VncEvent::SetResolution(screen) => {
+            // 처음 알리는 크기면 화면 전체를 이미 요청했습니다.
+            let resized = framebuffer.width != 0;
             framebuffer.reset(screen.width, screen.height);
             cursor.last_rect = None;
-            cursor.needs_cursor_sync_full_refresh = true;
 
             debug!("[VNC] resolution {}x{}", screen.width, screen.height);
             return Ok(VncEventEffect {
                 updates: framebuffer.as_full_update().into_iter().collect(),
-                request_sync_refresh: false,
+                request_sync_refresh: resized,
                 cursor_dirty: true,
-                clipboard: None,
+                ..Default::default()
             });
         }
         // 크기가 같은 알림은 화면 구성만 알려 주므로 그린 것을 지우지 않습니다.
@@ -719,7 +702,7 @@ async fn handle_vnc_event(
                 updates: framebuffer.as_full_update().into_iter().collect(),
                 request_sync_refresh: true,
                 cursor_dirty: true,
-                clipboard: None,
+                ..Default::default()
             });
         }
         VncEvent::RawImage(rect, data) => {
@@ -768,15 +751,7 @@ async fn handle_vnc_event(
             cursor.height = rect.height;
             cursor.rgba = image;
 
-            let request_sync_refresh = cursor.needs_cursor_sync_full_refresh;
-            cursor.needs_cursor_sync_full_refresh = false;
-
-            return Ok(VncEventEffect {
-                updates: Vec::new(),
-                request_sync_refresh,
-                cursor_dirty: true,
-                clipboard: None,
-            });
+            return Ok(VncEventEffect { cursor_dirty: true, ..Default::default() });
         }
         VncEvent::Copy(dst, src) => {
             if let Some(copied) = copy_rect_in_framebuffer(
@@ -798,9 +773,8 @@ async fn handle_vnc_event(
                 };
                 return Ok(VncEventEffect {
                     updates,
-                    request_sync_refresh: false,
                     cursor_dirty: true,
-                    clipboard: None,
+                    ..Default::default()
                 });
             }
             return Ok(VncEventEffect::default());
@@ -809,9 +783,8 @@ async fn handle_vnc_event(
             return Ok(match decode_jpeg(rect.width, rect.height, &data) {
                 Ok(rgba) => draw_rect(framebuffer, rect, rgba),
                 Err(e) => {
-                    // 주기적으로 화면 전체를 다시 요청하므로 다음 갱신에서 채워집니다.
                     warn!("[VNC] JPEG 영역 {}x{}을 풀지 못했습니다: {e}", rect.width, rect.height);
-                    VncEventEffect::default()
+                    VncEventEffect { broken: true, ..Default::default() }
                 }
             });
         }

@@ -69,6 +69,18 @@ async fn closed(tcp: &mut TcpStream, limit: Duration) -> bool {
     timeout(limit, read).await.is_ok()
 }
 
+/// 클라이언트가 보낸 메시지 하나를 읽습니다. 화면을 요청한 것이면 바뀐 곳만인지 반환합니다.
+async fn vnc_request(tcp: &mut TcpStream) -> std::io::Result<Option<bool>> {
+    let kind = tcp.read_u8().await?;
+    let mut rest = vec![0; match kind { 0 => 19, 2 => 3, 3 => 9, 4 => 7, 5 => 5, 6 => 7, _ => panic!("모르는 메시지 {kind}") }];
+    tcp.read_exact(&mut rest).await?;
+    if kind == 2 {
+        let count = usize::from(u16::from_be_bytes([rest[1], rest[2]]));
+        tcp.read_exact(&mut vec![0; count * 4]).await?;
+    }
+    Ok((kind == 3).then(|| rest[0] == 1))
+}
+
 /// 인증이 없는 VNC 서버로 응답합니다. 화면의 가로와 세로는 255 이하입니다.
 async fn serve_vnc(tcp: &mut TcpStream, w: u8, h: u8) -> std::io::Result<()> {
     let mut buf = [0u8; 12];
@@ -225,7 +237,15 @@ async fn vnc_draws_jpeg_rectangles() {
             update.extend(jpeg);
         }
         tcp.write_all(&update).await.unwrap();
-        closed(&mut tcp, LONG).await
+        // 처음에 전체를 한 번 요청하고, 풀지 못한 영역이 있으면 한 번 더 요청합니다. 그 뒤로는 바뀐 곳만 요청합니다.
+        let mut full = Vec::new();
+        let start = tokio::time::Instant::now();
+        while let Ok(request) = timeout(Duration::from_secs(5).saturating_sub(start.elapsed()), vnc_request(&mut tcp)).await {
+            if request.unwrap() == Some(false) {
+                full.push(start.elapsed().as_secs());
+            }
+        }
+        full
     });
     let mut screen = vec![0; 32 * 48 * 4];
     let mut _input = None;
@@ -255,8 +275,9 @@ async fn vnc_draws_jpeg_rectangles() {
         let near = screen[at..at + 3].iter().zip(color).all(|(got, want)| got.abs_diff(want) <= 4);
         assert!(near, "({x}, {y}) {:?} != {color:?}", &screen[at..at + 4]);
     }
-    drop(stream);
-    assert!(server.await.unwrap());
+    let rest = async { while stream.next().await.is_some() {} };
+    let full = tokio::select! { full = server => full.unwrap(), _ = rest => panic!("연결이 끝났습니다.") };
+    assert_eq!(full, [0, 2], "화면 전체를 요청한 시각(초)");
 }
 
 #[cfg(windows)]
