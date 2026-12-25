@@ -43,7 +43,7 @@ use ironrdp_input::{
     synchronize_event, Database, MouseButton as IrdpMouseButton, MousePosition, Operation, Scancode,
     WheelRotations,
 };
-use ironrdp_rdpsnd::client::Rdpsnd;
+use ironrdp_rdpsnd::client::{NoopRdpsndBackend, Rdpsnd, RdpsndClientHandler};
 use ironrdp_rdpsnd_native::cpal::RdpsndBackend;
 use ironrdp_tokio::{
     connect_begin, connect_finalize, mark_as_upgraded, single_sequence_step,
@@ -1407,8 +1407,14 @@ async fn begin(
     if config.support_dyn_vc_gfx_protocol {
         dynamic_channels = dynamic_channels.with_dynamic_channel(graphics_pipeline_client(decoder));
     }
+    // xrdp는 재생하지 않는다고 알려도 소리를 보내고, 채널이 없으면 클립보드까지 맡는 chansrv가 죽습니다.
+    // 그래서 소리를 껐을 때도 채널은 열고, 받을 수 있는 형식이 없다고 알립니다.
+    let sound: Box<dyn RdpsndClientHandler> = match config.audio_playback_mode {
+        Some(AudioPlaybackMode::Client) => Box::new(RdpsndBackend::new()),
+        _ => Box::new(NoopRdpsndBackend),
+    };
     let mut connector = connector::ClientConnector::new(config, client_addr)
-        .with_static_channel(Rdpsnd::new(Box::new(RdpsndBackend::new())))
+        .with_static_channel(Rdpsnd::new(sound))
         .with_static_channel(dynamic_channels);
 
     if let Some(factory) = cliprdr_factory {

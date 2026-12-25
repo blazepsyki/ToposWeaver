@@ -287,6 +287,56 @@ async fn relay(port: u16, rate: Option<u64>) -> Relay {
     Relay { port: own, bytes, cut }
 }
 
+/// 이 프로세스가 지금 스피커로 내보내는 소리의 크기입니다(0~1).
+fn loudness() -> windows::core::Result<f32> {
+    use windows::Win32::Media::Audio::{Endpoints::IAudioMeterInformation, *};
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    use windows::core::Interface as _;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let speaker = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let sessions = speaker.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
+        let mut peak = 0f32;
+        for i in 0..sessions.GetCount()? {
+            let session: IAudioSessionControl2 = sessions.GetSession(i)?.cast()?;
+            if session.GetProcessId()? == std::process::id() {
+                peak = peak.max(session.cast::<IAudioMeterInformation>()?.GetPeakValue()?);
+            }
+        }
+        Ok(peak)
+    }
+}
+
+/// 서버에서 낸 작은 소리가 이 PC의 스피커까지 가야 합니다. 소리를 끄면 나지 않습니다.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 RDP와 SSH 서버가 필요합니다"]
+async fn rdp_plays_sound() {
+    const TONE: &str = "unset PULSE_SERVER; export XDG_RUNTIME_DIR=/run/user/$(id -u); \
+        python3 -c 'import math,sys; sys.stdout.buffer.write(b\"\".join(int(400*math.sin(i*440*2*math.pi/44100)).to_bytes(2,\"little\",signed=True)*2 for i in range(44100*3)))' \
+        | pacat --format=s16le --rate=44100 --channels=2; echo PLAYED-$((1+1))\n";
+    let password = std::env::var("TOPOS_TEST_PASSWORD").unwrap();
+    // 소리를 끈 접속 때문에 서버의 소리 프로그램이 죽지 않았는지도 봅니다.
+    for rdp_enable_audio in [true, false, true] {
+        let settings = SettingsData { rdp_enable_audio, ..Default::default() };
+        let mut c = rdp_with(port("TOPOS_TEST_RDP_PORT", "33890"), (1280, 720), &password, &settings, direct());
+        assert!(c.run_until(WAIT, |c| c.colors() > 4).await, "연결 실패: {:?}", c.ended);
+        c.run_until(Duration::from_secs(3), |_| false).await;
+        let mut shell = ssh(&env("TOPOS_TEST_USER", "tester"), &password);
+        assert!(shell.run_until(WAIT, |c| c.input.is_some()).await, "연결 실패: {:?}", shell.ended);
+        shell.send(ConnectionInput::Data(TONE.into()));
+        let mut levels = Vec::new();
+        for _ in 0..50 {
+            tokio::join!(c.run_until(Duration::from_millis(100), |_| false), shell.run_until(Duration::from_millis(100), |_| false));
+            levels.push(loudness().unwrap());
+        }
+        let heard = levels.iter().filter(|level| **level > 0.004).count();
+        println!("소리 {rdp_enable_audio}: 0.1초마다 잰 50번 가운데 {heard}번, 가장 큰 값 {:.4}", levels.iter().fold(0f32, |a, b| a.max(*b)));
+        assert!(shell.text.contains("PLAYED-2"), "{}", shell.text);
+        assert!(if rdp_enable_audio { heard > 20 } else { heard == 0 }, "{levels:?}");
+    }
+}
+
 /// 이 프로세스가 지금까지 쓴 CPU 시간(초)입니다.
 fn cpu_seconds() -> f64 {
     use windows::Win32::{Foundation::FILETIME, System::Threading::{GetCurrentProcess, GetProcessTimes}};

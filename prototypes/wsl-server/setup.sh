@@ -1,5 +1,6 @@
 #!/bin/bash
-# 시험 전용 WSL 배포판 안에서 root로 실행합니다. SSH(33822), xrdp(33890), TigerVNC(35920)를 127.0.0.1에만 엽니다.
+# 시험 전용 WSL 배포판 안에서 root로 실행합니다. SSH(33822), xrdp(33890), TigerVNC(35920)와 그 화면을 함께 보여 주는
+# x11vnc(35921)를 127.0.0.1에만 엽니다.
 set -e
 [ "$WSL_DISTRO_NAME" = topos-rdp-test ] || { echo "topos-rdp-test 배포판에서만 실행합니다."; exit 1; }
 cd "$(dirname "$0")"
@@ -7,7 +8,8 @@ export DEBIAN_FRONTEND=noninteractive
 # 설치 중 서비스가 기본 포트로 시작되지 않게 합니다.
 printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d; chmod +x /usr/sbin/policy-rc.d
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends openssh-server putty-tools xrdp xorgxrdp tigervnc-standalone-server tigervnc-tools openbox \
+apt-get install -y -qq --no-install-recommends openssh-server putty-tools xrdp xorgxrdp tigervnc-standalone-server tigervnc-tools x11vnc openbox \
+  pipewire pipewire-bin pipewire-pulse wireplumber pipewire-module-xrdp pulseaudio-utils \
   ibus ibus-hangul ibus-gtk3 fonts-nanum dbus-x11 x11-utils x11-xkb-utils x11-xserver-utils xauth \
   python3-gi gir1.2-gtk-3.0 locales tinyproxy-bin microsocks iproute2 >/tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; exit 1; }
 locale-gen ko_KR.UTF-8 >/dev/null
@@ -89,6 +91,18 @@ ExecStart=/bin/sh -c '/usr/bin/Xtigervnc :20 -geometry 1280x720 -depth 24 -local
 [Install]
 WantedBy=multi-user.target
 U
+cat > /etc/systemd/system/topos-x11vnc.service <<'U'
+[Unit]
+After=topos-vnc.service
+[Service]
+User=tester
+Environment=HOME=/home/tester
+ExecStart=/usr/bin/x11vnc -display :20 -rfbport 35921 -localhost -rfbauth /home/tester/.config/tigervnc/passwd -forever -shared -noxdamage
+Restart=on-failure
+RestartSec=2
+[Install]
+WantedBy=multi-user.target
+U
 # Windows에서 바로 닿지 않는 SSH 서버입니다. 이 배포판 안의 별도 네트워크에 있고 이름도 여기서만 찾을 수 있습니다.
 cat > /etc/systemd/system/topos-inner.service <<'U'
 [Unit]
@@ -124,6 +138,6 @@ WantedBy=multi-user.target
 U
 rm -f /usr/sbin/policy-rc.d
 systemctl daemon-reload
-systemctl enable -q ssh topos-x11 topos-vnc xrdp xrdp-sesman topos-inner topos-http-proxy topos-socks-proxy
-systemctl restart ssh topos-x11 xrdp-sesman xrdp topos-vnc topos-inner topos-http-proxy topos-socks-proxy
+systemctl enable -q ssh topos-x11 topos-vnc topos-x11vnc xrdp xrdp-sesman topos-inner topos-http-proxy topos-socks-proxy
+systemctl restart ssh topos-x11 xrdp-sesman xrdp topos-vnc topos-x11vnc topos-inner topos-http-proxy topos-socks-proxy
 echo 준비됐습니다.
