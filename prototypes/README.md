@@ -8,7 +8,7 @@
 | [gpui-shell/ui](gpui-shell/ui) | GPUI 화면, 배치, 테마, 원격 키 입력입니다. |
 | [gpui-shell/testserver](gpui-shell/testserver) | 127.0.0.1에서만 접속을 받는 RDP·VNC 시험 서버입니다. |
 | [gpui-shell/skins](gpui-shell/skins) | 테마와 배치 예시입니다. |
-| [wsl-server](wsl-server) | 시험 전용 WSL 배포판에 SSH, xrdp, TigerVNC를 구성합니다. |
+| [wsl-server](wsl-server) | 시험 전용 WSL 배포판에 SSH, xrdp, TigerVNC, x11vnc를 구성합니다. H.264를 쓰는 RDP 서버는 따로 추가합니다. |
 
 이전 `iced` 앱의 렌더러를 재던 `iced-bench`는 이전 앱과 함께 지웠습니다. 소스는 git 이력에 있습니다.
 
@@ -53,7 +53,16 @@ wsl --unregister topos-rdp-test   # 시험이 끝난 뒤 배포판 삭제
 pwsh -File live-tests.ps1 -Bin ..\gpui-shell\target\release
 ```
 
-SSH 대량 출력·붙여넣기·로그인 실패, 개인키 다섯 종류와 추가 질문, agent 전달, RDP·VNC의 화면과 입력, RDP 반복 접속, NLA 로그인과 실패를 확인합니다. SSH의 vim·less·top·tmux와 로컬 PowerShell 7·CMD의 한글 편집도 확인합니다. 파일 전송, 세 종류의 터널, 서버 상태 읽기, 처음 보는 서버 키 확인, 실제 프록시와 SSH 서버를 거친 접속도 포함합니다. 소리, 클립보드, Windows RDP 서버, 실제 SSH agent는 확인하지 않습니다. 2026-12-25 전에 만든 배포판에는 개인키 시험용 계정이나 프록시가 없으므로 `wsl -d topos-rdp-test -u root -- bash ./setup.sh`를 한 번 실행합니다. 컴퓨터에 부하가 크면 RDP 시험이 실패할 수 있으므로 빌드와 동시에 실행하지 않습니다. 시험 코드는 [live_tests.rs](../crates/topos-protocols/src/live_tests.rs), [terminal_live_tests.rs](../crates/topos-protocols/src/terminal_live_tests.rs), [service_live_tests.rs](../crates/topos-protocols/src/service_live_tests.rs)에 있습니다.
+SSH 대량 출력·붙여넣기·로그인 실패, 개인키 다섯 종류와 추가 질문, agent 전달, RDP·VNC의 화면과 입력, RDP 반복 접속, NLA 로그인과 실패를 확인합니다. SSH의 vim·less·top·tmux와 로컬 PowerShell 7·CMD의 한글 편집도 확인합니다. 파일 전송, 세 종류의 터널, 서버 상태 읽기, 처음 보는 서버 키 확인, 실제 프록시와 SSH 서버를 거친 접속도 포함합니다. RDP의 소리·크기 변경·자동 재접속, VNC의 클립보드와 크기 변경도 확인합니다. 소리 시험은 이 PC의 스피커로 작은 소리를 몇 초 냅니다. Windows RDP 서버와 실제 SSH agent는 확인하지 않습니다. 2026-12-25 전에 만든 배포판에는 개인키 시험용 계정, 프록시, 소리 모듈이 없으므로 `wsl -d topos-rdp-test -u root -- bash ./setup.sh`를 한 번 실행합니다. 컴퓨터에 부하가 크면 RDP 시험이 실패할 수 있으므로 빌드와 동시에 실행하지 않습니다.
+
+H.264 시험에는 서버가 더 필요합니다. 배포판에서 [h264.sh](wsl-server/h264.sh)를 한 번 실행하면 Debian(sid)의 FreeRDP와 xrdp를 `/srv/sid`에 따로 설치합니다. 만들지 않았으면 이 시험은 건너뜁니다. 속도는 이름을 지정했을 때만 잽니다.
+
+```powershell
+wsl -d topos-rdp-test -u root -- bash ./h264.sh
+pwsh -File live-tests.ps1 -Bin ..\gpui-shell\target\release -Filter rdp_speed
+```
+
+시험 코드는 [live_tests.rs](../crates/topos-protocols/src/live_tests.rs), [terminal_live_tests.rs](../crates/topos-protocols/src/terminal_live_tests.rs), [service_live_tests.rs](../crates/topos-protocols/src/service_live_tests.rs)에 있습니다.
 
 ### 다른 서버
 

@@ -15,7 +15,7 @@
 | [store.rs](../crates/topos-ui-gpui/src/store.rs) | 앱 전체 상태입니다. 설정, 화면 설정(`Prefs`), 저장 세션, 열린 세션 목록을 가집니다. |
 | [live.rs](../crates/topos-ui-gpui/src/live.rs) | 열린 세션 하나입니다. `Session`과 연결 작업을 소유하며, 탭·미리보기·별도 창이 함께 참조합니다. |
 | [session_panel.rs](../crates/topos-ui-gpui/src/session_panel.rs), [paint.rs](../crates/topos-ui-gpui/src/paint.rs) | 세션 탭의 입력·IME·선택과 terminal 그리기, 미리보기입니다. |
-| [remote.rs](../crates/topos-ui-gpui/src/remote.rs), [keyhook.rs](../crates/topos-ui-gpui/src/keyhook.rs) | 원격 화면을 조각 이미지로 그리는 부분과 scancode를 읽는 Windows 메시지 훅입니다. |
+| [remote.rs](../crates/topos-ui-gpui/src/remote.rs), [keyhook.rs](../crates/topos-ui-gpui/src/keyhook.rs) | 원격 화면을 조각 이미지로 그리는 부분과 scancode를 읽는 Windows 메시지 훅입니다. Windows 키와 Alt+Tab을 원격에 보내도록 설정한 세션에서는 저수준 키보드 훅도 씁니다. |
 | [find.rs](../crates/topos-ui-gpui/src/find.rs) | terminal의 이전 출력에서 글을 찾는 띠입니다. |
 | [workspace.rs](../crates/topos-ui-gpui/src/workspace.rs) | 양쪽 아이콘 줄, 탭·분할, 별도 창, 전체 보기, 동시 입력, 닫기·종료 확인입니다. |
 | [layouts.rs](../crates/topos-ui-gpui/src/layouts.rs) | 탭과 분할 배치, 창 위치를 기억하고 다시 엽니다. |
@@ -78,6 +78,7 @@ flowchart LR
 | [ssh_auth.rs](../crates/topos-protocols/src/ssh_auth.rs) | SSH 로그인입니다. 개인키 파일과 agent, 서버의 질문, 비밀번호를 차례로 쓰고 필요한 값을 화면에 묻습니다. |
 | [sftp.rs](../crates/topos-protocols/src/sftp.rs), [tunnel.rs](../crates/topos-protocols/src/tunnel.rs), [monitor.rs](../crates/topos-protocols/src/monitor.rs) | `ssh::Client` 위에서 동작하는 파일 전송과 이어받기, 터널과 재연결, Linux 상태 읽기입니다. |
 | [ssh.rs](../crates/topos-protocols/src/ssh.rs), [telnet.rs](../crates/topos-protocols/src/telnet.rs), [serial.rs](../crates/topos-protocols/src/serial.rs), [rdp.rs](../crates/topos-protocols/src/rdp.rs), [vnc.rs](../crates/topos-protocols/src/vnc.rs) | 프로토콜별 연결입니다. |
+| [h264.rs](../crates/topos-protocols/src/h264.rs) | Windows의 Media Foundation으로 RDP의 H.264 화면을 풉니다. `mfplat.dll`은 쓸 때 불러옵니다. |
 | [local.rs](../crates/topos-protocols/src/local.rs), [clipboard.rs](../crates/topos-protocols/src/clipboard.rs) | 로컬 PTY와 Windows RDP clipboard backend입니다. |
 
 | `topos-terminal` | 역할 |
@@ -92,7 +93,7 @@ flowchart LR
 
 `Session`은 ID, 이름, 화면(terminal 또는 원격 화면)과 입력 sender를 가지며, 없어질 때 연결에 Shutdown을 보냅니다. 앱은 저장 세션(`Profile`)과 연결 상태 `Link`(연결 중·연결됨·다시 연결 중·끝남)를 따로 둡니다.
 
-`ConnectionEvent`는 Connected·Data·Frames·Reconnecting·Disconnected·Error이고, `ConnectionInput`은 Data·Resize·RemoteInput·SyncKeyboardIndicators·ReleaseAllModifiers·Shutdown입니다. terminal은 바이트를, 원격 화면은 scancode·Unicode·mouse 입력을 주로 사용합니다. Resize의 cols/rows는 terminal에서 문자 수, 원격 화면에서 pixel 크기입니다.
+`ConnectionEvent`는 Connected·Data·Frames·Clipboard·Reconnecting·Disconnected·Error이고, `ConnectionInput`은 Data·Resize·RemoteInput·Clipboard·SyncKeyboardIndicators·ReleaseAllModifiers·Shutdown입니다. terminal은 바이트를, 원격 화면은 scancode·Unicode·mouse 입력을 주로 사용합니다. Resize의 cols/rows는 terminal에서 문자 수, 원격 화면에서 pixel 크기입니다.
 
 연결 이벤트는 stream으로 앱에 전달됩니다. 앱은 stream이 끝날 때까지 읽습니다. SSH는 unfold 기반 상태를, Telnet·Serial·PTY는 `task::events`를, RDP/VNC는 worker와 채널을 사용합니다. VNC worker는 앱의 Tokio runtime에서, RDP worker는 세션별 전용 스레드에서 실행합니다.
 
@@ -136,8 +137,8 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 | [Telnet](../crates/topos-protocols/src/telnet.rs) | TCP 송수신, 직접 만든 명령 해석, IAC escape, NAWS 전송입니다. | 옵션 협상에 답하지 않고 echo·line ending 설정이 없습니다. 평문 통신입니다. |
 | [Serial](../crates/topos-protocols/src/serial.rs) | 비동기 read/write split, data bits·stop bits·parity·hardware flow control, 포트 목록입니다. | 실물 검증, break·신호 제어가 남아 있습니다. |
 | 로컬 PTY | 탐지한 CMD·PowerShell·Bash 실행, 읽기·쓰기 스레드, 입력·resize, 종료 감지입니다. | WSL 배포판 선택과 자체 Unix runtime이 없습니다. |
-| [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 인증서 지문 확인·공개키 추출 → connect_finalize → ActiveStage입니다. | domain 입력과 접속 중 크기 변경이 없습니다. |
-| [VNC](../crates/topos-protocols/src/vnc.rs) | 접속 제한 시간, 인증, ZRLE·Tight(JPEG 포함)·Raw·DesktopSizePseudo, 선택적 CopyRect·CursorPseudo, view-only·shared·재시도입니다. | OS clipboard·SetDesktopSize와 서버별 검증이 남아 있습니다. |
+| [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 인증서 지문 확인·공개키 추출 → connect_finalize → ActiveStage입니다. 도메인, 접속 중 크기 변경, H.264, 소리, 선택적 자동 재접속이 있습니다. | Windows 서버에서 확인하지 않았습니다. |
+| [VNC](../crates/topos-protocols/src/vnc.rs) | 접속 제한 시간, 인증, ZRLE·Tight(JPEG 포함)·Raw·DesktopSizePseudo, 선택적 CopyRect·CursorPseudo, view-only·shared·재시도, 클립보드(확장 클립보드 포함), 선택적 크기 변경(ExtendedDesktopSize)입니다. | TightVNC·UltraVNC·RealVNC에서 확인하지 않았습니다. |
 
 ### 연결 경로
 
@@ -148,7 +149,8 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 ### 재연결과 이어받기
 
 - 터널은 SSH 연결이 끊기면 간격을 늘려 가며 다시 연결합니다. 다시 연결할 때는 아무것도 묻지 않고, 로그인을 3번 거절당하면 그만둡니다.
-- SSH terminal, Telnet, RDP는 스스로 다시 연결하지 않습니다.
+- RDP와 VNC는 설정(기본값 꺼짐)이 켜지고 한 번 연결된 뒤에만 다시 연결합니다. 1초, 2초, 4초, 8초, 8초를 기다리며 최대 5번 시도하고, 60초 넘게 유지한 연결이 끊기면 횟수를 처음부터 셉니다. 로그인하지 못했거나 서버가 세션을 끝냈으면 시도하지 않습니다.
+- SSH terminal과 Telnet은 스스로 다시 연결하지 않습니다.
 - 파일을 받는 중에는 `이름.식별값.topos-part`에 쓰고 끝나면 이름을 바꿉니다. 원본의 크기와 수정 시각이 같고 이미 옮긴 끝부분이 같을 때만 이어 갑니다.
 
 ### SSH 로그인
@@ -168,23 +170,26 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 
 ### RDP 상세
 
-- 세션에 저장한 해상도를 쓰고, 정하지 않았으면 패널 크기에 맞춥니다.
+- 세션에 저장한 해상도를 쓰고, 정하지 않았으면 패널 크기에 맞춥니다. 맞추는 세션은 접속 중에도 Display Control 채널로 크기를 바꿉니다.
 - FastPath·slow-path bitmap fallback, RDP6 32bpp·RLE 16/24bpp·비압축 pixel 변환과 RemoteFX 경로가 있습니다. NSCodec은 현재 협상하지 않습니다.
-- GFX는 `ironrdp-egfx`의 `GraphicsPipelineClient`가 처리하고 `ActiveStage`가 결과를 원격 화면에 합칩니다. ClearCodec·Planar·RemoteFX·RemoteFX Progressive·Alpha·비압축 영역과 surface 명령을 처리합니다. H.264 해독기가 없으므로 AVC를 쓰지 않겠다고 알립니다. 설정에서 끄면 서버에 GFX를 쓰지 않는다고 알리고 채널도 등록하지 않습니다.
+- GFX는 `ironrdp-egfx`의 `GraphicsPipelineClient`가 처리하고 `ActiveStage`가 결과를 원격 화면에 합칩니다. ClearCodec·Planar·RemoteFX·RemoteFX Progressive·Alpha·비압축 영역과 surface 명령을 처리합니다. RemoteFX Progressive의 타일은 여러 스레드에서 풉니다. 설정에서 끄면 서버에 GFX를 쓰지 않는다고 알리고 채널도 등록하지 않습니다.
+- H.264(AVC420·AVC444)는 `h264.rs`의 해독기로 풉니다. 설정에서 껐거나, 해독기가 없거나, 처음 화면이 4096×2304보다 크면 AVC를 쓰지 않겠다고 알립니다. 접속 중에는 AVC를 끌 수 없으므로 쓰는 동안에는 이 크기까지만 요청합니다. 3번 이어서 풀지 못하면 AVC 없이 다시 접속합니다.
 - GFX에서 풀지 못한 영역이 생기면 최대 2초 뒤에 화면 전체를 다시 요청합니다. 서버가 화면 크기를 다시 정하면 새 크기의 화면을 바로 넘깁니다.
-- NLA 옵션을 `enable_credssp`에 전달합니다. domain과 Kerberos config는 `None`이며 TLS 신뢰는 별개입니다.
+- NLA 옵션을 `enable_credssp`에 전달합니다. domain은 `도메인\사용자`에서 나눠 넣습니다. Kerberos config는 `None`이며 TLS 신뢰는 별개입니다.
 - Windows `WinClipboard`와 `CliprdrClient`가 연결됩니다. **기존 기록:** Windows 텍스트 양방향 복사·붙여넣기를 확인했습니다. 파일 복사는 양방향으로 켰습니다. xrdp가 파일 목록을 받는 것까지 확인했으며, 시험한 Ubuntu의 xrdp가 파일 내용 읽기를 지원하지 않아 실제 붙여넣기는 확인하지 못했습니다. Linux/macOS backend는 구현 대상입니다.
-- rdpsnd와 native audio backend 코드가 있으나 실제 재생 테스트 완료 기록은 없습니다.
+- 소리는 rdpsnd 채널로 받아 기본 출력 장치로 냅니다. xrdp의 소리가 스피커까지 오는 것을 시험합니다. 소리를 꺼도 채널은 열고 받을 수 있는 형식이 없다고 알립니다. 채널이 없으면 소리가 날 때 xrdp의 chansrv가 죽습니다.
 - Unicode commit·scancode·mouse·수직/수평 휠·Ctrl+Alt+End alias가 있습니다. NumPad/Navigation 충돌 키 직전에 lock state를 sync합니다.
 - **기존 기록:** XRDP/LXQt desktop 전환에서 lock-state PDU가 관측되지 않아 선행 sync를 적용했습니다. 이를 모든 서버의 동작으로 확대 해석하지 않습니다.
 
 ### VNC 상세
 
-원본 framebuffer에 RawImage·CopyRect를 반영하고 cursor overlay를 합성합니다. 주기 Refresh와 healing FullRefresh, rect 배치 병합·full-upload 승격, 성능 계측 경로가 있습니다. 튜닝값 일부는 전역 설정으로 변경할 수 있습니다.
+원본 framebuffer에 RawImage·CopyRect를 반영하고 cursor overlay를 합성합니다. 16ms마다 바뀐 곳을 요청하며, 화면 전체는 접속할 때와 크기가 바뀌거나 풀지 못한 영역이 있을 때만 요청합니다. rect 배치 병합·full-upload 승격, 성능 계측 경로가 있습니다. 튜닝값 일부는 전역 설정으로 변경할 수 있습니다.
 
 `vnc-rs`는 풀어 낸 조각을 두 개까지만 쌓아 두므로 도착하는 대로 받아야 합니다. 받은 조각은 16ms마다 한 번에 화면으로 넘기고, 그 사이에 정한 개수나 처리 시간을 넘으면 다음 갱신까지 받지 않습니다.
 
-자동 재시도는 설정(기본값 꺼짐)이 켜지고 한 번 연결된 뒤에만 합니다. 지수 backoff로 최대 5번 시도하며, 60초 넘게 유지한 연결이 끊기면 횟수를 처음부터 셉니다. 비밀번호 오류는 다시 시도하지 않습니다. 서버 크기 변경 수신과 클라이언트 SetDesktopSize 요청은 다른 기능입니다. 현재 Resize는 FullRefresh만 요청합니다.
+`vnc-rs`는 저장소의 [vendor/vnc-rs](../vendor/vnc-rs/TOPOS-CHANGES.md)에 있는 것을 고쳐 씁니다. `recv_event`가 잠금을 쥔 채 기다리므로 다른 작업에서 동시에 `input`을 부르면 멈춥니다. 한 `select!` 안에서만 부릅니다.
+
+클립보드는 이 PC의 클립보드 번호가 바뀌었을 때만 읽어 보내고, 받은 글은 세션을 보고 있을 때만 넣습니다. 크기 변경은 서버가 ExtendedDesktopSize를 지원하고 설정을 켰을 때만 요청합니다.
 
 ## 설정과 저장
 
@@ -206,8 +211,8 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 
 | 상태 | 설정 |
 |---|---|
-| 연결에 반영됩니다. | SSH 개인키 파일·agent 사용·agent 전달·keepalive·terminal type, Serial data/stop bits·parity·flow control, RDP NLA·audio·color depth·font smoothing·composition·GFX, VNC cursor·CopyRect·shared·view-only·접속 제한 시간·튜닝값입니다. |
-| VNC에만 반영됩니다. | 전역 AutoReconnect입니다. |
+| 연결에 반영됩니다. | SSH 개인키 파일·agent 사용·agent 전달·keepalive·terminal type, Serial data/stop bits·parity·flow control, RDP NLA·audio·color depth·font smoothing·composition·GFX·H.264, VNC cursor·CopyRect·shared·view-only·크기 맞춤·클립보드·접속 제한 시간·튜닝값입니다. |
+| RDP와 VNC에만 반영됩니다. | 자동 재접속, Windows 키와 Alt+Tab 보내기입니다. |
 
 ## 확인된 문제
 
@@ -217,7 +222,6 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 
 | ID | 확인한 사실 | 영향 | 작업 |
 |---|---|---|---|
-| RDP-01 | `encode_resize` 호출은 있으나 DisplayControlClient를 등록하지 않아 요청이 만들어지지 않습니다. | 접속 중에 창 크기를 바꿔도 원격 해상도가 그대로입니다. | K15 |
 | PERF-01 | RDP·VNC 작업이 화면 갱신을 넘기는 채널에는 크기 제한이 없습니다. Telnet·Serial·로컬 셸은 16개, 화면으로 넘기는 채널은 64개로 제한합니다. 설정은 바꿀 때마다 바로 씁니다. | 화면보다 빠르게 쏟아지는 갱신에서 메모리가 늘 수 있습니다. 측정하지 않았습니다. | K17 |
 
 위 항목은 소스에서 확인했습니다.
@@ -238,9 +242,13 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 | TELNET-01 | 출력의 줄바꿈과 255 바이트가 사라지고, 협상 메시지가 나뉘어 오면 panic하던 문제입니다. 해석기를 직접 만들었습니다. |
 | CFG-02 | 읽지 못한 설정 파일을 다음 저장 때 기본값으로 덮어쓰던 문제입니다. 손상된 파일은 다른 이름으로 남기고, 열지 못한 파일에는 저장하지 않습니다. |
 | CFG-03 | 진단 로그가 실행한 위치마다 흩어지던 문제입니다. 자료 폴더에 모읍니다. |
-| RDP-02 | GFX에서 비압축 영역만 그리던 문제입니다. 압축 해제와 화면 합치기를 `ironrdp-egfx`의 `GraphicsPipelineClient`에 맡깁니다. H.264는 쓰지 않는다고 서버에 알립니다. |
+| RDP-02 | GFX에서 비압축 영역만 그리던 문제입니다. 압축 해제와 화면 합치기를 `ironrdp-egfx`의 `GraphicsPipelineClient`에 맡깁니다. H.264는 K15에서 추가했습니다. |
+| RDP-01 | 접속 중에 창 크기를 바꿔도 원격 해상도가 그대로이던 문제입니다. Display Control 채널을 등록했습니다. |
+| RDP-03 | 소리를 꺼도 xrdp의 소리가 나던 문제입니다. 받을 수 있는 형식이 없다고 알립니다. |
 | VNC-01 | Tight 인코딩의 JPEG 영역을 버리던 문제입니다. RGBA로 풀어 다른 영역처럼 그립니다. |
 | VNC-02 | 첫 화면이 조각조각 천천히 나타나던 문제입니다. [측정값](development-log.md#2026-12-24-vnc-화면-속도-수정)이 있습니다. |
+| VNC-03 | 접속할 때 화면 전체를 두 번 받고, 그 뒤에도 2초마다 다시 받던 문제입니다. 한 번만 받습니다. |
+| KEY-01 | 원격 화면에서 Windows 키를 누르면 이 PC와 원격에서 함께 동작하던 문제입니다. 설정에 따라 한쪽에서만 동작합니다. |
 
 ### terminal 재현 결과
 
@@ -292,6 +300,7 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | ironrdp-cliprdr | 0.10.0 | MIT OR Apache-2.0 |
 | ironrdp-cliprdr-native | 0.10.0 | MIT OR Apache-2.0 |
 | ironrdp-core | 0.3.1 | MIT OR Apache-2.0 |
+| ironrdp-displaycontrol | 0.12.0 | MIT OR Apache-2.0 |
 | ironrdp-dvc | 0.11.0 | MIT OR Apache-2.0 |
 | ironrdp-egfx | 0.6.0 | MIT OR Apache-2.0 |
 | ironrdp-input | 0.10.0 | MIT OR Apache-2.0 |
@@ -311,12 +320,13 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | tokio | 1.55.0 | MIT |
 | tokio-serial | 5.5.0 | MIT |
 | tokio-util | 0.7.20 | MIT |
-| vnc-rs | 0.6.1 | MIT OR Apache-2.0 |
+| vnc-rs | 0.6.1([고친 사본](../vendor/vnc-rs/TOPOS-CHANGES.md)) | MIT OR Apache-2.0 |
+| windows | 0.62.2 | MIT OR Apache-2.0 |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 |
 | x509-cert | 0.3.2 | Apache-2.0 OR MIT |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib |
 
-역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. base64는 HTTP 프록시의 로그인에, encoding_rs는 terminal의 문자 인코딩과 MobaXterm 파일 읽기에, jiff는 이 컴퓨터의 시각 표시에 씁니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 GFX 화면 처리에, zune-jpeg는 VNC의 JPEG 해독에 씁니다. ironrdp-egfx의 OpenH264 feature는 켜지 않았습니다. picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 변경 내용은 [업그레이드 기록](development-log.md#의존성-업그레이드-기록)에 있습니다.
+역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. base64는 HTTP 프록시의 로그인에, encoding_rs는 terminal의 문자 인코딩과 MobaXterm 파일 읽기에, jiff는 이 컴퓨터의 시각 표시에 씁니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 GFX 화면 처리에, zune-jpeg는 VNC의 JPEG 해독에, ironrdp-displaycontrol은 접속 중 크기 변경에, windows는 H.264 해독(Media Foundation)에 씁니다. ironrdp-egfx의 OpenH264 feature는 켜지 않았습니다. vnc-rs의 원본 저장소는 2026-12-24에 라이선스를 MITNC-1.1로 바꿨으므로 0.6.1 뒤의 코드는 가져오지 않습니다([A7](decisions.md#앱-전체)). picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 변경 내용은 [업그레이드 기록](development-log.md#의존성-업그레이드-기록)에 있습니다.
 
 ### MPL-2.0과 간접 의존성
 
