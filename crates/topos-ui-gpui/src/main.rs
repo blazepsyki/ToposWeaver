@@ -3,7 +3,8 @@
 
 //! GPUI로 만든 ToposWeaver 화면입니다.
 //!
-//! - `--data-dir 폴더`: 설정과 세션 목록을 둘 폴더를 정합니다. 기본값은 실행 파일이 있는 폴더입니다.
+//! - `--data-dir 폴더`: 설정과 세션 목록을 둘 폴더를 정합니다. 기본값은 `topos_core::files::data_dir`에
+//!   있습니다.
 //! - `--background`: 창을 띄울 때 다른 프로그램의 포커스를 가져오지 않습니다.
 
 mod dialogs;

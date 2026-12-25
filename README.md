@@ -2,7 +2,7 @@
 
 ToposWeaver는 Windows에서 MobaXterm을 대체하는 것을 목표로 하는 Rust 데스크톱 클라이언트입니다. SSH·Telnet·Serial·로컬 셸의 terminal과 RDP·VNC의 원격 화면을 하나의 앱에서 다룹니다. 이전 프로젝트 이름은 kterm입니다. 화면은 GPUI로 만들며 실행 파일은 `topos-weaver-gpui`입니다. 이전 `iced` 앱은 2026-12-24에 지웠고, 소스는 git 이력과 `v0.1.1` 태그에 있습니다.
 
-현재 버전은 **0.1.2**입니다. 연결, 저장 세션, 파일 전송, SSH 터널, 서버 상태 화면이 있습니다. SSH는 비밀번호, 개인키, agent, 추가 질문(MFA)으로 로그인하고, 모든 원격 접속은 SSH 서버나 프록시를 거칠 수 있습니다. 0.1.2 이후에 추가한 기능은 아직 릴리즈하지 않았으므로 소스에서 빌드해야 합니다. X11과 Unix 도구 등은 없으며, 실제 키보드, Windows RDP 서버, Serial 장비에서는 아직 [확인하지 않았습니다](docs/development-plan.md#직접-확인할-항목).
+현재 버전은 **0.2.0-beta.1**(시험판)입니다. 연결, 저장 세션, 파일 전송, SSH 터널, 서버 상태 화면이 있습니다. SSH는 비밀번호, 개인키, agent, 추가 질문(MFA)으로 로그인하고, 모든 원격 접속은 SSH 서버나 프록시를 거칠 수 있습니다. 0.1.2 이후에 추가한 기능은 아직 릴리즈하지 않았으므로 소스에서 빌드해야 합니다. X11과 Unix 도구 등은 없으며, 실제 키보드, Windows RDP 서버, Serial 장비에서는 아직 [확인하지 않았습니다](docs/development-plan.md#직접-확인할-항목).
 
 ## 문서 안내
 
@@ -19,6 +19,17 @@ ToposWeaver는 Windows에서 MobaXterm을 대체하는 것을 목표로 하는 R
 | [오픈소스 재사용과 UI 구조 검토](docs/ui-and-oss-review.md) | 재사용 후보·라이선스, UI 라이브러리 비교, 프론트엔드·백엔드 분리, 스킨·배치 설계안과 GPUI 시제품 결과입니다. 확정한 화면 구성과 참고한 프로젝트도 있습니다. |
 
 2026-10-06 통합 이전 문서는 [docs/archived](docs/archived)에 원본 그대로 보관했습니다. 과거 기록은 백업에서, 현재 지원 여부는 위 문서에서 확인하시면 됩니다. 라이선스 원문은 [docs/license](docs/license)에 유지합니다.
+
+## 설치
+
+Windows 10 1809 이상, 64비트에서 씁니다. [릴리즈](https://github.com/blazepsyki/ToposWeaver/releases)에서 `ToposWeaver-버전-windows-x64-setup.exe`를 받아 실행합니다.
+
+- 관리자 권한 없이 지금 사용자에게만 설치합니다. 시작 메뉴에 추가되며, Windows 설정의 "설치된 앱"에서 지웁니다.
+- 설치 프로그램에 서명이 없어 "Windows의 PC 보호" 창이 뜰 수 있습니다. 받은 파일의 SHA-256을 릴리즈의 `SHA256SUMS.txt`와 비교한 뒤 "추가 정보" → "실행"을 누릅니다.
+- 새 버전은 그대로 설치하면 됩니다. 앱이 켜져 있으면 설치 프로그램이 닫을지 묻고, 닫으면 열린 연결도 끊깁니다. 설정과 세션은 유지됩니다.
+- 설정, 세션 목록, 로그는 `%LOCALAPPDATA%\ToposWeaver`에 있습니다. 앱의 설정 → 정보에서 열 수 있습니다. 앱을 지워도 이 폴더와 Windows 자격 증명 관리자에 보관한 비밀번호는 남습니다.
+
+v0.1.1까지의 릴리즈는 지금과 다른 이전 앱(`kterm.exe`)입니다.
 
 ## 실행과 빌드
 
@@ -98,7 +109,7 @@ cargo test --locked
 
 코드는 네 부분입니다. `crates/topos-ui-gpui`는 화면, `crates/topos-protocols`는 연결, `crates/topos-terminal`은 terminal 상태, `crates/topos-core`는 세션·저장·공통 타입·설정·로그입니다. 위 명령은 모두 시험합니다.
 
-2026-12-25 기준 결과는 **134 passed·0 failed·34 ignored**입니다. ignored는 [실서버·로컬 셸 시험](prototypes/README.md#제품-연결-코드-시험)이며 따로 실행합니다. 다른 검사 명령과 최근 결과, 직접 확인할 항목은 [검증](docs/development-plan.md#검증)에 있습니다.
+2026-12-25 기준 결과는 **135 passed·0 failed·34 ignored**입니다. ignored는 [실서버·로컬 셸 시험](prototypes/README.md#제품-연결-코드-시험)이며 따로 실행합니다. 다른 검사 명령과 최근 결과, 직접 확인할 항목은 [검증](docs/development-plan.md#검증)에 있습니다.
 
 ## 라이선스
 

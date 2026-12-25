@@ -10,6 +10,9 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+/// 설치 프로그램이 실행 파일 옆에 두는 파일입니다. 있으면 자료를 사용자 폴더에 둡니다.
+const INSTALLED: &str = "topos_weaver_installed.txt";
+
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 /// 읽지 못했고 따로 옮기지도 못한 설정 파일입니다. 기본값으로 덮어쓰지 않게 저장을 막습니다.
 static UNREAD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
@@ -19,10 +22,21 @@ pub fn set_data_dir(dir: PathBuf) {
     let _ = DATA_DIR.set(std::path::absolute(&dir).unwrap_or(dir));
 }
 
-/// 설정과 세션 목록을 두는 폴더입니다. 기본값은 실행 파일이 있는 폴더입니다.
+/// 설정과 세션 목록을 두는 폴더입니다. 설치한 앱은 `%LOCALAPPDATA%\ToposWeaver`, 설치하지 않은 앱은 실행 파일이
+/// 있는 폴더입니다.
 pub fn data_dir() -> PathBuf {
-    let exe_dir = || Some(std::env::current_exe().ok()?.parent()?.to_path_buf());
-    DATA_DIR.get().cloned().or_else(exe_dir).unwrap_or_default()
+    let default = || {
+        let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        Some(default_dir(exe_dir, std::env::var_os("LOCALAPPDATA").map(PathBuf::from)))
+    };
+    DATA_DIR.get_or_init(|| default().unwrap_or_default()).clone()
+}
+
+fn default_dir(exe_dir: PathBuf, local_app_data: Option<PathBuf>) -> PathBuf {
+    match local_app_data {
+        Some(user) if exe_dir.join(INSTALLED).is_file() => user.join("ToposWeaver"),
+        _ => exe_dir,
+    }
 }
 
 enum Unread {
@@ -131,6 +145,17 @@ mod tests {
             std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn installed_app_keeps_data_in_the_user_folder() {
+        let dir = folder("installed");
+        let user = Some(PathBuf::from("user"));
+        assert_eq!(default_dir(dir.clone(), user.clone()), dir);
+        std::fs::write(dir.join(INSTALLED), "").unwrap();
+        assert_eq!(default_dir(dir.clone(), user), Path::new("user").join("ToposWeaver"));
+        assert_eq!(default_dir(dir.clone(), None), dir);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

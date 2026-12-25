@@ -11,6 +11,7 @@ use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Icon, IndexPath, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
+use topos_core::files::data_dir;
 use topos_core::profile::Protocol;
 use topos_core::settings::save_settings;
 use topos_core::vault::Entry;
@@ -36,10 +37,11 @@ enum Category {
     Passwords,
     Protocol(Protocol),
     VncTuning,
+    About,
 }
 
 impl Category {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Look,
         Self::Terminal,
         Self::Behavior,
@@ -49,6 +51,7 @@ impl Category {
         Self::Protocol(Protocol::Vnc),
         Self::Protocol(Protocol::Serial),
         Self::VncTuning,
+        Self::About,
     ];
 
     fn label(self) -> &'static str {
@@ -59,6 +62,7 @@ impl Category {
             Self::Passwords => "저장한 비밀번호",
             Self::Protocol(p) => p.label(),
             Self::VncTuning => "VNC 성능",
+            Self::About => "정보",
         }
     }
 
@@ -70,6 +74,7 @@ impl Category {
             Self::Passwords => IconName::KeyRound,
             Self::Protocol(p) => theme::protocol_icon(p),
             Self::VncTuning => IconName::Gauge,
+            Self::About => IconName::Info,
         }
     }
 }
@@ -324,6 +329,13 @@ impl SettingsView {
             };
             rows.push(row(category, f.label, &help, control));
         }
+        let version = div().text_sm().child(env!("CARGO_PKG_VERSION")).into_any_element();
+        rows.push(row(Category::About, "버전", "", version));
+        let folder = data_dir();
+        let help = format!("설정, 세션 목록, 로그, 출력 기록이 있습니다. {}", folder.display());
+        let open = Button::new("data-folder").small().icon(IconName::FolderOpen).label("열기");
+        let open = open.on_click(move |_, _, cx| cx.open_with_system(&folder)).into_any_element();
+        rows.push(row(Category::About, "자료 폴더", &help, open));
         rows
     }
 

@@ -2,3 +2,5 @@ include = [{ path = "dev-drive.local.toml", optional = true }]
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"
+# Visual C++ 재배포 패키지가 없는 PC에서도 실행되게 합니다.
+rustflags = ["-C", "target-feature=+crt-static"]
