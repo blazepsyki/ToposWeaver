@@ -564,7 +564,7 @@ impl Workspace {
             .child(strip_button("new", IconName::Plus, "새 세션 (Ctrl+Shift+N)", Placement::Right).on_click(
                 |_, window, cx| editor::open(None, window, cx),
             ))
-            .child(strip_button("import", IconName::FileInput, "세션 가져오기", Placement::Right).on_click(
+            .child(strip_button("import", IconName::FileInput, "세션 가져오기 (내보낸 .json, MobaXterm 파일)", Placement::Right).on_click(
                 |_, window, cx| dialogs::import_sessions(window, cx),
             ))
             .child(div().flex_1())

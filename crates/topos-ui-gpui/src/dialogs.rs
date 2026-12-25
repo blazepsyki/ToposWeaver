@@ -557,22 +557,33 @@ pub fn export_sessions(window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             let Ok(Ok(Some(mut path))) = chosen.await else { return };
-            if path.extension().is_none() {
+            // 파일 창은 적은 이름 그대로만 겹치는지 확인하므로, 확장자를 붙인 이름은 여기서 묻습니다.
+            let added = path.extension().is_none();
+            if added {
                 path.set_extension("json");
             }
             let _ = cx.update(|window, cx| {
-                let count = store(cx).profiles.list().len();
-                match store(cx).profiles.export(&path) {
-                    Ok(()) => {
-                        let text = format!("{}\n비밀번호와 개인키 파일은 들어 있지 않습니다.", path.display());
-                        let title = format!("세션 {count}개를 내보냈습니다");
-                        window.push_notification(Notification::success(text).title(title), cx);
-                    }
-                    Err(e) => window.push_notification(Notification::error(e).title("내보내지 못했습니다"), cx),
+                if !(added && path.exists()) {
+                    return write_export(&path, window, cx);
                 }
+                let title = "파일을 바꾸시겠습니까?".to_owned();
+                let detail = format!("{}\n이미 있는 파일입니다.", path.display());
+                confirm(title, detail, "바꾸기", true, window, cx, move |window, cx| write_export(&path, window, cx));
             });
         })
         .detach();
+}
+
+fn write_export(path: &std::path::Path, window: &mut Window, cx: &mut App) {
+    let count = store(cx).profiles.list().len();
+    match store(cx).profiles.export(path) {
+        Ok(()) => {
+            let text = format!("{}\n비밀번호와 개인키 파일은 들어 있지 않습니다.", path.display());
+            let title = format!("세션 {count}개를 내보냈습니다");
+            window.push_notification(Notification::success(text).title(title), cx);
+        }
+        Err(e) => window.push_notification(Notification::error(e).title("내보내지 못했습니다"), cx),
+    }
 }
 
 /// 이 앱에서 내보낸 파일과 MobaXterm 파일을 구분해 읽습니다.
@@ -592,7 +603,8 @@ pub fn import_sessions(window: &mut Window, cx: &mut App) {
         files: true,
         directories: false,
         multiple: false,
-        prompt: Some("내보낸 세션(.json)이나 MobaXterm 파일(.mxtsessions, .ini) 선택".into()),
+        // 이 글은 파일 창의 확인 단추 이름이 됩니다.
+        prompt: Some("가져올 파일 선택".into()),
     });
     window
         .spawn(cx, async move |cx| {
