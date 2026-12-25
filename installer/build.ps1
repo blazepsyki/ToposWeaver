@@ -28,5 +28,6 @@ if ($LASTEXITCODE -ne 0) { throw '설치 프로그램을 만들지 못했습니�
 
 $setup = Get-Item "$out/ToposWeaver-$version-windows-x64-setup.exe"
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
-"$hash  $($setup.Name)" | Set-Content "$out/SHA256SUMS.txt"
+# sha256sum -c로도 확인할 수 있게 줄바꿈을 LF로 씁니다.
+"$hash  $($setup.Name)`n" | Set-Content "$out/SHA256SUMS.txt" -NoNewline
 "$($setup.FullName) ($([math]::Round($setup.Length / 1MB, 1))MB)"

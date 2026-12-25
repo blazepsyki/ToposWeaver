@@ -175,7 +175,7 @@ M1의 마지막 작업입니다. 이전 앱은 먼저 지웠으므로([A1](decis
 - [x] K06의 원격 화면 누락을 고쳤습니다(2026-12-24).
 - [ ] 실제 키보드로 한글 입력, 단축키, Ctrl+C, 붙여넣기를 확인했습니다.
 - [ ] Windows RDP 서버에서 접속, 한/영 전환, 한자 변환, clipboard를 확인했습니다.
-- [x] [release.yml](../.github/workflows/release.yml)이 설치 프로그램을 만들어 올리게 했습니다(2026-12-25). GitHub에서 실행해 보지는 않았습니다.
+- [x] [release.yml](../.github/workflows/release.yml)이 설치 프로그램을 만들어 올리게 했습니다(2026-12-25). 같은 날 [v0.2.0-beta.1](https://github.com/blazepsyki/ToposWeaver/releases/tag/v0.2.0-beta.1)을 이 방식으로 올렸습니다.
 - [x] 설치 프로그램에 라이선스 고지를 넣었습니다(2026-12-25).
 - [ ] GitHub에서 내려받은 설치 프로그램을 다른 PC에 설치해 설정과 세션 저장을 확인했습니다.
 - [x] `src`의 `iced` 앱과 `iced` 의존성을 지우고 문서를 고쳤습니다(2026-12-24).
