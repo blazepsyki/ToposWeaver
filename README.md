@@ -58,7 +58,7 @@ cargo build --release --locked
 | 영역 | 구현된 기본 경로 | 남은 제약 |
 |---|---|---|
 | terminal | `alacritty_terminal` 기반의 화면·색상·마우스·전체 화면 프로그램 지원, 최대 10,000줄 history, 선택·복사·붙여넣기, IME, 출력 찾기, 주소 열기, 출력 기록, 글꼴 선택, 세션별 문자 인코딩, 여러 줄 붙여넣기 확인입니다. | 실제 키보드로 IME를 확인하는 일이 남아 있습니다. 프로그램이 clipboard를 바꾸는 것(OSC 52)은 기본으로 막습니다. |
-| SSH | 비밀번호·개인키(OpenSSH, PEM, PuTTY)·agent·MFA 로그인, agent 전달, 서버 키 확인, PTY, keepalive, 창 크기 전달, SFTP 파일 전송·이어받기·권한 변경, 자동으로 켜고 다시 연결하는 로컬·원격·SOCKS5 터널, Linux 서버 상태 읽기입니다. | OpenSSH 인증서와 SCP를 지원하지 않습니다. 실제 agent와 일회용 번호 서버에서 확인하지 않았습니다. |
+| SSH | 비밀번호·개인키(OpenSSH, PEM, PuTTY)·agent·MFA 로그인, agent 전달, 서버 키 확인, PTY, keepalive, 창 크기 전달, SFTP 파일 전송·이어받기·권한 변경, 자동으로 켜고 다시 연결하는 로컬·원격·SOCKS5 터널, Linux 서버 상태 읽기입니다. | OpenSSH 인증서와 SCP를 지원하지 않습니다. 실제 agent는 Bitwarden만 확인했고, 일회용 번호 서버에서는 확인하지 않았습니다. |
 | Telnet | 협상(터미널 종류, 화면 크기, echo), 줄 끝과 echo 설정, 한 줄 편집, Break입니다. | 평문 통신입니다. 네트워크 장비에서 확인하지 않았습니다. |
 | Serial | 송수신과 data bits·stop bits·parity·흐름 제어, 포트 목록, 줄 끝과 echo 설정, Break, DTR·RTS 제어와 신호 표시, 장치 분리 안내와 선택적 다시 연결입니다. | 실제 장비에서 확인하지 않았습니다. |
 | 로컬 셸 | CMD·PowerShell·Git Bash·WSL 배포판 탐지, 셸·인자 저장, PTY 입출력·resize입니다. | Unix 도구는 들어 있지 않습니다. |

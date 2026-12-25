@@ -125,7 +125,7 @@ ID는 다른 문서에서도 쓰므로 바꾸지 않습니다. 규모 S·M·L·X
 | ID | 상태 | 작업 | 된 것 | 남은 것과 완료 조건 | 선행 | 규모 |
 |---|---|---|---|---|---|---|
 | K08 | 완료 | 저장 세션·폴더·최근 접속 | 저장, 편집, 복제, 검색, 태그, 즐겨찾기, 최근 접속, 형식 버전 | 없습니다. | - | M |
-| K09 | 완료 | SSH 개인키·passphrase·agent·MFA | 암호화된 키 파일, agent, 여러 단계의 질문, 실패와 취소, 파일 전송과 터널, 따로 켜는 agent 전달. [구현 기록](development-log.md#2026-12-24-k09-ssh-개인키agentmfa) | 실제 agent와 일회용 번호 서버는 [직접 확인할 항목](#직접-확인할-항목)에 있습니다. OpenSSH 인증서는 지원하지 않습니다. | - | M~L |
+| K09 | 완료 | SSH 개인키·passphrase·agent·MFA | 암호화된 키 파일, agent, 여러 단계의 질문, 실패와 취소, 파일 전송과 터널, 따로 켜는 agent 전달. [구현 기록](development-log.md#2026-12-24-k09-ssh-개인키agentmfa) | 실제 agent는 Bitwarden으로 확인했습니다. 일회용 번호 서버는 [직접 확인할 항목](#직접-확인할-항목)에 있습니다. OpenSSH 인증서는 지원하지 않습니다. | - | M~L |
 | K10 | 완료 | 비밀번호 보관과 세션 이전 | MobaXterm 세션 가져오기, Windows 자격 증명 관리자에 저장·삭제·다시 입력, 비밀번호가 없는 세션 내보내기와 가져오기. [구현 기록](development-log.md#2026-12-25-k10-비밀번호-보관과-세션-이전) | 없습니다. | - | M |
 | K11 | 완료 | SFTP 파일 전송 | 파일 패널, 두 칸 전송 탭, 진행률, 취소, 겹치는 이름 확인, 삭제, 이어서 전송, 권한 변경, 전송 중 끊김 시험. [구현 기록](development-log.md#2026-12-25-k11-이어받기와-권한-변경) | 없습니다. | - | S~M |
 | K12 | 완료 | SSH gateway·proxy | SSH 세션과 SOCKS5·HTTP 프록시 경유, 거치는 서버마다 확인과 로그인, SSH·SFTP·Telnet·RDP·VNC·터널의 경유. [구현 기록](development-log.md#2026-12-25-k12-경유-서버와-프록시) | 없습니다. | K09 | L |
@@ -203,7 +203,7 @@ SSH, Telnet, RDP, VNC, 로컬 셸을 바꾸면 [실서버 시험](../prototypes/
 | 실서버 시험 | 2026-12-25, 33건 모두 통과했습니다. OpenSSH(경유 포함), Telnet 서버 두 종류(GNU inetutils, netkit), 이 컴퓨터에서 바로 닿지 않는 SSH 서버, 프록시(tinyproxy, microsocks), xrdp(GFX를 켠 경우와 끈 경우), FreeRDP(H.264), TigerVNC, NLA 시험 서버, 로컬 셸(WSL 포함)이 대상입니다. |
 | clippy·UI 의존성·license·릴리즈 빌드 | 2026-12-25에 통과했습니다. |
 | `cargo deny check advisories` | 2026-12-25에 통과했습니다. 관리되지 않는다는 권고 4건은 이유를 적고 제외했습니다([A6](decisions.md#앱-전체)). |
-| GitHub CI | 2026-12-24, `master`의 `756707a`에서 Windows CI와 License Check가 성공했습니다. M2와 K15·K16의 변경은 아직 올리지 않아 실행하지 않았습니다. |
+| GitHub CI | 2026-12-26, `master`의 `e994dba`에서 Windows CI와 License Check가 성공했습니다. |
 | `cargo fmt --check` | 통과하지 못합니다. 코드 전체의 서식을 맞춘 적이 없으며 CI에도 넣지 않았습니다. |
 
 연결의 시작과 끝은 [lifecycle_tests.rs](../crates/topos-protocols/src/lifecycle_tests.rs)가 127.0.0.1의 가짜 서버로 확인하며 `cargo test`에 포함됩니다. SSH 로그인은 [ssh_auth_tests.rs](../crates/topos-protocols/src/ssh_auth_tests.rs)가 시험 안에서 만든 서버와 agent로 확인합니다. Serial은 없는 포트를 여는 경우와, 가짜 포트로 송수신·신호·Break·장치 분리를 시험합니다. 이 PC에 포트가 없어 실제 장비로는 시험하지 않았습니다.
@@ -218,7 +218,8 @@ M1(2026-12-25에 뒤로 미뤘습니다):
 - [ ] Windows RDP 서버의 접속, 한/영 전환, 한자 변환
 - [ ] Windows RDP 서버의 화면에 비거나 깨진 곳이 없는지(GFX 켬)
 - [ ] Windows RDP 서버와 글·파일 주고받기(보내기, 원격에서 복사해 받기)
-- [ ] 평소에 쓰는 SSH agent(Bitwarden, Windows OpenSSH, Pageant 등)로 로그인
+- [x] 평소에 쓰는 SSH agent로 로그인(2026-12-26, Bitwarden으로 사용자가 직접)
+- [ ] Windows OpenSSH agent와 Pageant로 로그인(쓰는 경우에만)
 - [ ] 일회용 번호를 묻는 SSH 서버에 로그인(쓰는 서버가 있을 때)
 - [ ] 세션 편집 창의 "찾기"로 개인키 파일 선택
 - [x] 쓰기가 금지된 폴더에서 실행할 때의 안내(2026-12-24, 쓰기 권한을 뺀 시험 폴더)
@@ -341,7 +342,7 @@ installer/build.ps1
 | 14 | 설정 저장·복원 | 기본 구현 | 실행 파일 옆 JSON에 저장하고, 손상된 파일은 따로 남깁니다. | K07 |
 | 15 | SSH 비밀번호 접속 | 기본 구현 | 비밀번호를 보관할 수 있습니다. 끊기면 알리고 Enter로 다시 연결합니다. | K10 |
 | 16 | SSH 개인키·passphrase·MFA | 기본 구현 | OpenSSH, PEM, PuTTY 형식을 씁니다. OpenSSH 인증서는 지원하지 않습니다. | K09 |
-| 17 | SSH agent·forwarding | 부분 구현 | 시험용 agent로 로그인과 전달을 확인했습니다. 실제 agent 확인이 남았습니다. | K09 |
+| 17 | SSH agent·forwarding | 부분 구현 | 시험용 agent로 로그인과 전달을, Bitwarden으로 로그인을 확인했습니다. 실제 agent의 전달은 확인하지 않았습니다. | K09 |
 | 18 | 서버 키 확인·비밀번호 보관 | 기본 구현 | 비밀번호는 Windows 자격 증명 관리자에 보관합니다. | K10 |
 | 19 | SSH gateway·proxy | 기본 구현 | 모든 원격 프로토콜이 SSH 서버와 SOCKS5·HTTP 프록시를 거칩니다. | K12 |
 | 20 | SSH 터널 | 기본 구현 | 로컬, 원격, SOCKS5가 됩니다. 자동으로 켜고 다시 연결합니다. | K13 |

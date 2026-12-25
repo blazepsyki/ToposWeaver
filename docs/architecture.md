@@ -134,7 +134,7 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 
 | 프로토콜 | 현재 구현 | 누락·검증 상태 |
 |---|---|---|
-| [SSH](../crates/topos-protocols/src/ssh.rs) | `russh` 기반의 개인키·agent·keyboard-interactive·password 인증, 서버 키 확인, PTY/shell, keepalive, window change, agent 전달입니다. `Client` 하나를 여러 channel이 함께 쓰며 SFTP·터널·상태 읽기가 이를 사용합니다. | OpenSSH 인증서 지원이 없습니다. 실제 agent와 일회용 번호 서버에서 확인하지 않았습니다. |
+| [SSH](../crates/topos-protocols/src/ssh.rs) | `russh` 기반의 개인키·agent·keyboard-interactive·password 인증, 서버 키 확인, PTY/shell, keepalive, window change, agent 전달입니다. `Client` 하나를 여러 channel이 함께 쓰며 SFTP·터널·상태 읽기가 이를 사용합니다. | OpenSSH 인증서 지원이 없습니다. 실제 agent는 Bitwarden만 확인했고, 일회용 번호 서버에서는 확인하지 않았습니다. |
 | [Telnet](../crates/topos-protocols/src/telnet.rs) | TCP 송수신, 직접 만든 명령 해석과 협상(BINARY·ECHO·SGA·TTYPE·NAWS), 줄 끝과 echo 설정, SGA 전의 한 줄 편집, Break입니다. 나머지 옵션은 거절합니다. | 네트워크 장비에서 확인하지 않았습니다. 평문 통신입니다. |
 | [Serial](../crates/topos-protocols/src/serial.rs) | 비동기 송수신, data bits·stop bits·parity·흐름 제어(RTS/CTS, XON/XOFF), 줄 끝과 echo 설정, Break, DTR·RTS 제어, 0.25초마다 읽는 CTS·DSR·DCD·RI, 장치 분리 확인, 선택적 다시 연결, 설명이 붙은 포트 목록입니다. | 실제 장비에서 확인하지 않았습니다. 가짜 포트로만 시험했습니다. |
 | 로컬 PTY | 탐지한 CMD·PowerShell·Git Bash·WSL 배포판 실행, 읽기·쓰기 스레드, 입력·resize, 종료 감지입니다. | 자체 Unix runtime이 없습니다. |

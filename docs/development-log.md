@@ -6,6 +6,19 @@
 - 구현, 자동 시험, 실서버 시험, 직접 확인을 구분하고 확인하지 못한 것도 적습니다.
 - 비밀번호, 토큰, clipboard 본문은 적지 않습니다.
 
+## 2026-12-26 Bitwarden SSH agent 직접 확인
+
+사용자가 개발하는 PC에서 `e994dba`로 만든 앱과 Bitwarden의 SSH agent로 NAS에 접속해 확인했습니다.
+
+| 확인 | 결과 |
+|---|---|
+| 로그인 | 비밀번호 없이 셸이 열립니다. |
+| Bitwarden을 잠근 상태 | 잠금을 풀면 이어서 로그인합니다. |
+| 원격 파일 패널 | 비밀번호를 묻지 않고 목록을 보여 줍니다. |
+| "SSH agent 사용"을 끈 상태 | agent를 쓰지 않고 비밀번호를 묻습니다. |
+
+승인 거부는 Bitwarden이 항상 승인하도록 설정되어 있어 직접 확인하지 못했습니다. agent가 서명을 거절하는 경우는 [ssh_auth_tests.rs](../crates/topos-protocols/src/ssh_auth_tests.rs)의 시험용 agent로 자동 시험합니다. Windows OpenSSH agent, Pageant, 실제 agent의 전달은 확인하지 않았습니다.
+
 ## 2026-12-26 v0.2.0-beta.1 시험판 릴리즈
 
 - **릴리즈:** `0c7c5d2`에 태그를 붙여 [v0.2.0-beta.1](https://github.com/blazepsyki/ToposWeaver/releases/tag/v0.2.0-beta.1)을 시험판으로 올렸습니다(2026-12-25). 최신 정식 릴리즈는 v0.1.1 그대로입니다.
