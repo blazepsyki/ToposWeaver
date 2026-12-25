@@ -8549,6 +8549,7 @@ dependencies = [
  "topos-core",
  "topos-terminal",
  "vnc-rs",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "x509-cert",
  "zune-jpeg",

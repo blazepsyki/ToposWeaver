@@ -32,6 +32,7 @@ pub struct Field {
 const SSH: &[Protocol] = &[Protocol::Ssh];
 const RDP: &[Protocol] = &[Protocol::Rdp];
 const VNC: &[Protocol] = &[Protocol::Vnc];
+const DESKTOP: &[Protocol] = &[Protocol::Rdp, Protocol::Vnc];
 const SERIAL: &[Protocol] = &[Protocol::Serial];
 const REMOTE_TEXT: &[Protocol] = &[Protocol::Ssh, Protocol::Telnet, Protocol::Serial];
 const TEXT: &[Protocol] = &[Protocol::Ssh, Protocol::Telnet, Protocol::Serial, Protocol::Local];
@@ -61,6 +62,7 @@ pub const FIELDS: &[Field] = &[
     field(RDP, Kind::Toggle(Toggle::RdpFontSmoothing), "글꼴 다듬기", ""),
     field(RDP, Kind::Toggle(Toggle::RdpDesktopComposition), "창 효과", ""),
     field(RDP, Kind::Toggle(Toggle::RdpGraphicsPipeline), "그래픽 파이프라인(GFX) 사용", "최신 압축 방식으로 화면을 받습니다. 화면이 깨지거나 비어 보이면 끄십시오."),
+    field(RDP, Kind::Toggle(Toggle::RdpH264), "H.264 화면 받기", "그래픽 파이프라인을 켰을 때만 씁니다. 서버도 지원하면 움직임이 많은 화면을 적은 데이터로 받습니다. 화면이 4096×2304보다 크면 쓰지 않습니다."),
     field(VNC, Kind::Toggle(Toggle::VncViewOnly), "보기만 하기", "키와 마우스를 보내지 않습니다."),
     field(VNC, Kind::Toggle(Toggle::VncFollowSize), "원격 화면을 탭 크기에 맞추기", "탭 크기가 바뀌면 서버의 화면 크기도 바꿉니다. 함께 쓰는 사람의 화면도 바뀝니다. 지원하지 않는 서버에서는 늘이거나 줄여 보여 줍니다."),
     field(VNC, Kind::Toggle(Toggle::VncClipboard), "클립보드 공유", "원격 화면을 쓰는 동안 이 PC와 서버에서 복사한 글을 서로 붙여넣을 수 있습니다. 보기만 하기에서는 서버에서 복사한 글만 받습니다."),
@@ -68,7 +70,7 @@ pub const FIELDS: &[Field] = &[
     field(VNC, Kind::Toggle(Toggle::VncRemoteCursor), "마우스 커서를 PC에서 그리기", ""),
     field(VNC, Kind::Toggle(Toggle::VncUseCopyRect), "화면 복사 명령(CopyRect) 사용", ""),
     field(VNC, Kind::Number(Text::VncTimeout, 1, 600), "연결 제한 시간(초)", ""),
-    field(VNC, Kind::Toggle(Toggle::AutoReconnect), "끊기면 자동으로 다시 연결", ""),
+    field(DESKTOP, Kind::Toggle(Toggle::AutoReconnect), "끊기면 자동으로 다시 연결", "서버가 세션을 끝냈거나 로그인하지 못했으면 다시 연결하지 않습니다."),
     field(SERIAL, Kind::Choice(Text::SerialDataBits, &["5", "6", "7", "8"]), "데이터 비트", ""),
     field(SERIAL, Kind::Choice(Text::SerialStopBits, &["1", "2"]), "정지 비트", ""),
     field(SERIAL, Kind::Choice(Text::SerialParity, &["None", "Odd", "Even"]), "패리티", ""),

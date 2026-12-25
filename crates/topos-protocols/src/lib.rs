@@ -3,6 +3,16 @@
 //! SSH, Telnet, Serial, RDP, VNC, 로컬 셸 연결입니다. UI 라이브러리에 의존하지 않습니다.
 
 pub mod clipboard;
+#[cfg(windows)]
+mod h264;
+#[cfg(not(windows))]
+mod h264 {
+    pub const MAX_SIZE: (u16, u16) = (4096, 2304);
+
+    pub fn decoder(_: (u16, u16)) -> Option<Box<dyn ironrdp_egfx::decode::H264Decoder>> {
+        None
+    }
+}
 pub mod local;
 pub mod monitor;
 pub mod rdp;

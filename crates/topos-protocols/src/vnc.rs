@@ -16,7 +16,8 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
 use crate::Hooks;
-use crate::task::{WantedSize, while_wanted, within_unless};
+use crate::ssh::Failure;
+use crate::task::{CLOSED, Retry, WantedSize, lost, while_wanted, within_unless};
 
 use topos_core::connection::{
     ConnectionEvent, ConnectionInput, KeyboardIndicators, RemoteInput, RemoteMouseButton,
@@ -37,13 +38,6 @@ const VNC_EVENT_BUDGET_PER_TICK_DEFAULT: Duration = Duration::from_millis(8);
 const VNC_EVENT_BUDGET_PER_TICK_CURSOR: Duration = Duration::from_millis(8);
 const VNC_RECT_COLLAPSE_THRESHOLD_CURSOR_COPYRECT: usize = 24;
 const VNC_EVENT_BUDGET_PER_TICK_CURSOR_COPYRECT: Duration = Duration::from_millis(8);
-const VNC_RECONNECT_BASE_DELAY: Duration = Duration::from_secs(1);
-const VNC_RECONNECT_MAX_DELAY: Duration = Duration::from_secs(8);
-const VNC_RECONNECT_MAX_ATTEMPTS: u32 = 5;
-/// 이 시간 넘게 연결을 유지했으면 다시 연결한 횟수를 처음부터 셉니다.
-const VNC_RECONNECT_RESET: Duration = Duration::from_secs(60);
-/// 서버가 연결을 닫았을 때의 오류입니다. vnc-rs는 이때 이유를 알려 주지 않습니다.
-const VNC_CLOSED: &str = "서버와 연결이 끊겼습니다.";
 /// 이보다 긴 글은 서버의 클립보드에 보내지 않습니다. vnc-rs가 받는 한도와 같습니다.
 const VNC_CLIPBOARD_LIMIT: usize = 1024 * 1024;
 const VNC_METRICS_LOG_INTERVAL: Duration = Duration::from_secs(5);
@@ -231,7 +225,7 @@ async fn run_vnc_worker(
     options: Options,
     hooks: Hooks,
 ) {
-    let mut reconnect_attempt = 0u32;
+    let mut retry = Retry::default();
     let mut was_connected = false;
 
     loop {
@@ -248,52 +242,17 @@ async fn run_vnc_worker(
         )
         .await;
 
-        match run_result {
-            Ok(()) => break,
-            Err(err) => {
-                let connected_at: Option<tokio::time::Instant> = connected_at;
-                was_connected |= connected_at.is_some();
-                if connected_at.is_some_and(|at| at.elapsed() >= VNC_RECONNECT_RESET) {
-                    reconnect_attempt = 0;
-                }
-                let retryable = options.auto_reconnect && was_connected && !is_non_retryable_vnc_error(&err);
-                if !retryable {
-                    let message = if was_connected && err != VNC_CLOSED {
-                        format!("{VNC_CLOSED} ({err})")
-                    } else {
-                        err
-                    };
-                    let _ = tx_from_worker.send(ConnectionEvent::Error(message));
-                    break;
-                }
-
-                reconnect_attempt = reconnect_attempt.saturating_add(1);
-                if reconnect_attempt > VNC_RECONNECT_MAX_ATTEMPTS {
-                    let final_err = format!(
-                        "{}번 다시 연결했지만 실패했습니다. ({})",
-                        VNC_RECONNECT_MAX_ATTEMPTS, err
-                    );
-                    let _ = tx_from_worker.send(ConnectionEvent::Error(final_err));
-                    break;
-                }
-
-                let base = VNC_RECONNECT_BASE_DELAY.as_secs().max(1);
-                let exp = 1u64 << reconnect_attempt.saturating_sub(1);
-                let backoff_secs = base.saturating_mul(exp);
-                let delay = Duration::from_secs(backoff_secs.min(VNC_RECONNECT_MAX_DELAY.as_secs()));
-
-                let notice =
-                    format!("연결이 끊겨 다시 연결합니다. ({reconnect_attempt}/{VNC_RECONNECT_MAX_ATTEMPTS})");
-                let _ = tx_from_worker.send(ConnectionEvent::Reconnecting(notice));
-                warn!(
-                    "[VNC] reconnect attempt {}/{} in {}s: {}",
-                    reconnect_attempt,
-                    VNC_RECONNECT_MAX_ATTEMPTS,
-                    delay.as_secs(),
-                    err
-                );
-                tokio::time::sleep(delay).await;
-            }
+        let Err(Failure { text: err, refused }) = run_result else { break };
+        was_connected |= connected_at.is_some();
+        let retryable = options.auto_reconnect && was_connected && !refused && !is_non_retryable_vnc_error(&err);
+        let gave_up = if retryable {
+            retry.wait(connected_at, &tx_from_worker, &err).await
+        } else {
+            Err(if was_connected { lost(err) } else { err })
+        };
+        if let Err(message) = gave_up {
+            let _ = tx_from_worker.send(ConnectionEvent::Error(message));
+            break;
         }
     }
 }
@@ -313,7 +272,7 @@ async fn run_vnc_worker_inner(
     connected_at: &mut Option<tokio::time::Instant>,
     options: &Options,
     hooks: &Hooks,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     info!("[VNC] connecting to {}:{}", host, port);
 
     let Options { remote_cursor, copyrect: copyrect_enabled, view_only, tuning, .. } = *options;
@@ -365,7 +324,7 @@ async fn run_vnc_worker_inner(
             .await
             .map_err(|e| format!("VNC handshake/auth failed: {}", e))?
             .finish()
-            .map_err(|e| format!("VNC client finalize failed: {}", e))
+            .map_err(|e| Failure::from(format!("VNC client finalize failed: {}", e)))
     };
     let vnc = within_unless(connect_timeout, paused, handshake).await?;
 
@@ -432,7 +391,7 @@ async fn run_vnc_worker_inner(
     let mut jpeg_events_this_tick = 0usize;
     let mut events_this_tick = 0usize;
     let mut time_this_tick = Duration::ZERO;
-    let mut wanted = WantedSize::default();
+    let mut wanted = WantedSize::new((8192, 8192));
     let mut resizing = None;
 
     loop {
@@ -462,7 +421,7 @@ async fn run_vnc_worker_inner(
             event = vnc.recv_event(),
                 if events_this_tick < max_events_per_tick && time_this_tick < event_budget_per_tick =>
             {
-                let event = event.map_err(|_| VNC_CLOSED.to_owned())?;
+                let event = event.map_err(|_| CLOSED.to_owned())?;
                 let start = tokio::time::Instant::now();
                 events_this_tick += 1;
                 jpeg_events_this_tick += usize::from(matches!(&event, VncEvent::JpegImage(_, _)));
@@ -489,8 +448,7 @@ async fn run_vnc_worker_inner(
                         );
                         if let ConnectionInput::Resize { cols, rows } = input {
                             if options.follow_size {
-                                // 탭을 아주 좁게 줄여도 쓸 수 있는 크기는 남깁니다.
-                                wanted.set(cols.clamp(200, 8192), rows.clamp(200, 8192));
+                                wanted.set(cols, rows);
                             }
                         } else if !should_skip {
                             handle_connection_input(

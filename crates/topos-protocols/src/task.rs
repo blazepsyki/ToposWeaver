@@ -78,9 +78,53 @@ pub(crate) async fn within_unless<T, E: From<String>>(
     }
 }
 
-/// 원격 화면에 요청할 크기입니다. 창을 끄는 동안에는 크기가 계속 바뀌므로 잠시 멈춘 뒤의 크기만 요청합니다.
+/// 서버가 연결을 닫았을 때의 오류입니다.
+pub(crate) const CLOSED: &str = "서버와 연결이 끊겼습니다.";
+
+/// 끊긴 연결을 다시 잇는 횟수와 간격입니다.
 #[derive(Default)]
+pub(crate) struct Retry {
+    attempt: u32,
+}
+
+impl Retry {
+    const LIMIT: u32 = 5;
+    /// 이 시간 넘게 연결을 유지했으면 횟수를 처음부터 셉니다.
+    const RESET: Duration = Duration::from_secs(60);
+
+    /// 다시 연결할 때까지 기다립니다. 더 시도하지 않을 때는 화면에 보여 줄 오류를 반환합니다.
+    /// `connected_at`은 방금 끊긴 연결이 이어진 시각이며, 접속하지 못했으면 없습니다.
+    pub(crate) async fn wait(
+        &mut self,
+        connected_at: Option<Instant>,
+        events: &mpsc::UnboundedSender<ConnectionEvent>,
+        error: &str,
+    ) -> Result<(), String> {
+        const LIMIT: u32 = Retry::LIMIT;
+        if connected_at.is_some_and(|at| at.elapsed() >= Self::RESET) {
+            self.attempt = 0;
+        }
+        self.attempt += 1;
+        if self.attempt > LIMIT {
+            return Err(format!("{LIMIT}번 다시 연결했지만 실패했습니다. ({error})"));
+        }
+        let delay = Duration::from_secs((1 << (self.attempt - 1)).min(8));
+        let notice = format!("연결이 끊겨 다시 연결합니다. ({}/{LIMIT})", self.attempt);
+        log::warn!("{notice} {}초 뒤: {error}", delay.as_secs());
+        let _ = events.send(ConnectionEvent::Reconnecting(notice));
+        tokio::time::sleep(delay).await;
+        Ok(())
+    }
+}
+
+/// 이어진 적이 있는 연결이 끊겼을 때 보여 줄 글입니다.
+pub(crate) fn lost(error: String) -> String {
+    if error == CLOSED { error } else { format!("{CLOSED} ({error})") }
+}
+
+/// 원격 화면에 요청할 크기입니다. 창을 끄는 동안에는 크기가 계속 바뀌므로 잠시 멈춘 뒤의 크기만 요청합니다.
 pub(crate) struct WantedSize {
+    max: (u16, u16),
     next: Option<((u16, u16), Instant)>,
     asked: u8,
 }
@@ -91,8 +135,16 @@ impl WantedSize {
     /// 로그인하는 동안의 요청을 버리는 서버가 있어 몇 번 더 요청합니다.
     const LIMIT: u8 = 4;
 
+    /// 탭을 아주 좁게 줄여도 쓸 수 있는 크기는 남깁니다.
+    const MIN: u16 = 200;
+
+    pub(crate) fn new(max: (u16, u16)) -> Self {
+        Self { max, next: None, asked: 0 }
+    }
+
     pub(crate) fn set(&mut self, width: u16, height: u16) {
-        *self = Self { next: Some(((width, height), Instant::now() + Self::SETTLE)), asked: 0 };
+        let size = (width.clamp(Self::MIN, self.max.0), height.clamp(Self::MIN, self.max.1));
+        *self = Self { max: self.max, next: Some((size, Instant::now() + Self::SETTLE)), asked: 0 };
     }
 
     /// 요청할 때가 되면 크기를 반환합니다. 요청할 것이 없으면 끝나지 않습니다.
@@ -126,11 +178,11 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn only_the_last_size_is_requested() {
-        let mut wanted = WantedSize::default();
+        let mut wanted = WantedSize::new((1000, 600));
         let waits = async |wanted: &WantedSize, ms| tokio::time::timeout(Duration::from_millis(ms), wanted.settled()).await;
         assert!(waits(&wanted, 10_000).await.is_err());
         for width in 800..810 {
-            wanted.set(width, 600);
+            wanted.set(width, 900);
             assert!(waits(&wanted, 100).await.is_err());
         }
         assert_eq!(waits(&wanted, 400).await, Ok((809, 600)));
@@ -143,6 +195,22 @@ mod tests {
         }
         wanted.asked();
         assert!(waits(&wanted, 10_000).await.is_err());
+        wanted.set(3000, 1);
+        assert_eq!(waits(&wanted, 500).await, Ok((1000, 200)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_are_limited_and_start_over_after_a_long_connection() {
+        let (events, mut seen) = mpsc::unbounded_channel();
+        let mut retry = Retry::default();
+        let start = Instant::now();
+        for _ in 0..Retry::LIMIT {
+            assert_eq!(retry.wait(Some(Instant::now()), &events, "이유").await, Ok(()));
+        }
+        assert_eq!(start.elapsed().as_secs(), 1 + 2 + 4 + 8 + 8);
+        assert!(retry.wait(None, &events, "이유").await.unwrap_err().contains("이유"));
+        assert_eq!(retry.wait(Some(start - Retry::RESET), &events, "이유").await, Ok(()));
+        assert_eq!(std::iter::from_fn(|| seen.try_recv().ok()).count(), Retry::LIMIT as usize + 1);
     }
 
     #[tokio::test]

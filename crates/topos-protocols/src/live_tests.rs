@@ -189,8 +189,12 @@ fn rdp(port: u16, w: u16, h: u16, graphics_pipeline: bool, hooks: Hooks) -> Clie
     rdp_with(port, (w, h), &std::env::var("TOPOS_TEST_PASSWORD").unwrap_or_default(), &settings, hooks)
 }
 
-fn rdp_with(port: u16, (width, height): (u16, u16), password: &str, settings: &SettingsData, hooks: Hooks) -> Client {
-    let (host, user) = (env("TOPOS_TEST_HOST", "127.0.0.1"), env("TOPOS_TEST_USER", "tester"));
+fn rdp_with(port: u16, size: (u16, u16), password: &str, settings: &SettingsData, hooks: Hooks) -> Client {
+    rdp_as(&env("TOPOS_TEST_USER", "tester"), port, size, password, settings, hooks)
+}
+
+fn rdp_as(user: &str, port: u16, (width, height): (u16, u16), password: &str, settings: &SettingsData, hooks: Hooks) -> Client {
+    let (host, user) = (env("TOPOS_TEST_HOST", "127.0.0.1"), user.to_owned());
     let login = super::rdp::Login { host, port, user, password: password.to_owned(), width, height };
     let events = super::rdp::connect_and_subscribe(login, settings.into(), None, None, hooks);
     Client::new(events, width.into(), height.into())
@@ -236,6 +240,147 @@ async fn rdp_session(shot: &str, graphics_pipeline: bool, hooks: Hooks) {
     // 깜빡이는 커서는 글자보다 작습니다.
     let changed = c.screen.2.chunks_exact(4).zip(before.chunks_exact(4)).filter(|(a, b)| a != b).count();
     assert!(changed > 200, "입력 후 화면이 바뀌지 않음: {changed}픽셀");
+}
+
+/// 서버로 가는 연결을 이어 주면서 받은 양을 셉니다. `cut`으로 이어진 연결을 끊습니다.
+struct Relay {
+    port: u16,
+    bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    cut: std::sync::Arc<tokio::sync::Notify>,
+}
+
+/// `rate`가 있으면 1초에 그만큼(바이트)만 받습니다.
+async fn relay(port: u16, rate: Option<u64>) -> Relay {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let own = listener.local_addr().unwrap().port();
+    let (bytes, cut) = (std::sync::Arc::<std::sync::atomic::AtomicU64>::default(), std::sync::Arc::<tokio::sync::Notify>::default());
+    let (counted, cutting) = (bytes.clone(), cut.clone());
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let (counted, cutting) = (counted.clone(), cutting.clone());
+            tokio::spawn(async move {
+                let server = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                let (mut from_server, mut to_server) = server.into_split();
+                let (mut from_client, mut to_client) = client.into_split();
+                let down = async {
+                    let mut buffer = vec![0; rate.map_or(1 << 18, |rate| rate as usize / 50)];
+                    while let Ok(n @ 1..) = from_server.read(&mut buffer).await {
+                        let sent = tokio::time::Instant::now();
+                        counted.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                        if to_client.write_all(&buffer[..n]).await.is_err() {
+                            break;
+                        }
+                        if let Some(rate) = rate {
+                            tokio::time::sleep_until(sent + Duration::from_secs_f64(n as f64 / rate as f64)).await;
+                        }
+                    }
+                };
+                tokio::select! {
+                    _ = down => {}
+                    _ = tokio::io::copy(&mut from_client, &mut to_server) => {}
+                    _ = cutting.notified() => {}
+                }
+            });
+        }
+    });
+    Relay { port: own, bytes, cut }
+}
+
+/// 이 프로세스가 지금까지 쓴 CPU 시간(초)입니다.
+fn cpu_seconds() -> f64 {
+    use windows::Win32::{Foundation::FILETIME, System::Threading::{GetCurrentProcess, GetProcessTimes}};
+    let (mut kernel, mut user, mut unused) = (FILETIME::default(), FILETIME::default(), [FILETIME::default(); 2]);
+    let [created, ended] = &mut unused;
+    unsafe { GetProcessTimes(GetCurrentProcess(), created, ended, &mut kernel, &mut user).unwrap() };
+    let ticks = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
+    (ticks(kernel) + ticks(user)) as f64 / 1e7
+}
+
+/// FreeRDP 서버의 같은 화면을 H.264로 받을 때와 아닐 때 비슷해야 합니다. NLA에서 도메인도 확인합니다.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "prototypes/wsl-server/h264.sh로 만든 서버가 필요합니다"]
+async fn rdp_h264_shows_the_same_picture() {
+    use crate::h264::DECODED;
+    let password = std::env::var("TOPOS_TEST_PASSWORD").unwrap();
+    let mut screens = Vec::new();
+    for rdp_h264 in [false, true] {
+        let before = DECODED.load(std::sync::atomic::Ordering::Relaxed);
+        let settings = SettingsData { rdp_h264, ..Default::default() };
+        let mut c = rdp_as(r"CORP\tester", port("TOPOS_TEST_SHADOW_PORT", "33891"), (1280, 720), &password, &settings, direct());
+        assert!(c.run_until(WAIT, |c| c.colors() > 4).await, "연결 실패: {:?}", c.ended);
+        c.run_until(Duration::from_secs(4), |_| false).await;
+        c.shot(&format!("rdp-h264-{rdp_h264}"));
+        assert_eq!(c.ended, None);
+        let decoded = DECODED.load(std::sync::atomic::Ordering::Relaxed) - before;
+        assert_eq!(decoded > 0, rdp_h264, "H.264 {decoded}장");
+        screens.push(c.screen.clone());
+    }
+    let [(w, h, a), (w2, h2, b)] = &screens[..] else { unreachable!() };
+    assert_eq!((w, h), (w2, h2));
+    let difference: u64 = a.iter().zip(b).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+    let average = difference as f64 / (w * h * 3) as f64;
+    println!("평균 차이 {average:.2}");
+    assert!(average < 3., "평균 차이 {average}");
+}
+
+/// 끊긴 뒤 다시 접속해 화면과 입력이 이어져야 합니다. 설정을 끄면 오류로 끝납니다.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 RDP 서버가 필요합니다"]
+async fn rdp_reconnects_when_the_network_drops() {
+    let password = std::env::var("TOPOS_TEST_PASSWORD").unwrap_or_default();
+    let Relay { port, cut, .. } = relay(port("TOPOS_TEST_RDP_PORT", "33890"), None).await;
+    for auto_reconnect in [true, false] {
+        let settings = SettingsData { auto_reconnect, ..Default::default() };
+        let mut c = rdp_with(port, (1280, 720), &password, &settings, direct());
+        assert!(c.run_until(WAIT, |c| c.input.is_some() && c.colors() > 4).await, "연결 실패: {:?}", c.ended);
+        // 바꾼 크기는 다시 접속한 뒤에도 이어집니다.
+        c.send(ConnectionInput::Resize { cols: 1000, rows: 640 });
+        assert!(c.run_until(WAIT, |c| c.screen.0 == 1000).await, "크기가 바뀌지 않음: {:?}", c.ended);
+        c.run_until(Duration::from_secs(2), |_| false).await;
+        cut.notify_waiters();
+        if !auto_reconnect {
+            c.run_until(WAIT, |_| false).await;
+            assert!(c.ended.as_ref().is_some_and(|e| e.starts_with("서버와 연결이 끊겼습니다.")), "{:?}", c.ended);
+            break;
+        }
+        assert!(c.run_until(WAIT, |c| c.input.is_none()).await, "끊긴 것을 알리지 않음");
+        c.screen.2.fill(0);
+        assert!(c.run_until(WAIT, |c| c.input.is_some() && c.colors() > 4).await, "다시 연결 실패: {:?}", c.ended);
+        c.run_until(Duration::from_secs(2), |_| false).await;
+        c.shot("rdp-reconnected");
+        assert_eq!((c.screen.0, c.screen.1, &c.ended), (1000, 640, &None));
+        c.send(ConnectionInput::Resize { cols: 1280, rows: 720 });
+        assert!(c.run_until(WAIT, |c| c.screen.0 == 1280).await, "입력이 이어지지 않음: {:?}", c.ended);
+    }
+}
+
+/// 글이 계속 올라가는 화면을 받는 속도를 잽니다. `--release`로 실행합니다.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "prototypes/wsl-server/h264.sh로 만든 서버가 필요합니다"]
+async fn rdp_speed() {
+    let password = std::env::var("TOPOS_TEST_PASSWORD").unwrap();
+    for size in [(1920, 1080), (3840, 2160)] {
+        // 이 xrdp는 GFX로 쓰던 세션에 GFX 없이 다시 접속하면 연결을 끊으므로 GFX 안에서만 비교합니다.
+        for (name, rdp_h264) in [("H.264 켬", true), ("H.264 끔", false)] {
+            let settings = SettingsData { rdp_h264, ..Default::default() };
+            let Relay { port, bytes, .. } = relay(port("TOPOS_TEST_XRDP_H264_PORT", "33892"), None).await;
+            let mut c = rdp_with(port, size, &password, &settings, direct());
+            // H.264의 첫 그림을 보내지 않는 서버(xrdp 0.10의 4K)에서는 H.264 없이 다시 접속할 때까지 기다립니다.
+            assert!(c.run_until(WAIT * 3, |c| c.colors() > 4).await, "화면이 비어 있음: {:?}", c.ended);
+            c.run_until(Duration::from_secs(5), |_| false).await;
+            let count = |c: &Client| (c.frames, bytes.load(std::sync::atomic::Ordering::Relaxed), cpu_seconds());
+            let before = count(&c);
+            c.run_until(Duration::from_secs(10), |_| false).await;
+            let after = count(&c);
+            c.shot(&format!("rdp-speed-{}-{name}", size.0));
+            println!(
+                "{}x{} {name}: 초당 {:.1}번 갱신, {:.1} Mbit/s, CPU {:.0}% ({:?})",
+                size.0, size.1, (after.0 - before.0) as f64 / 10., (after.1 - before.1) as f64 * 8. / 1e7,
+                (after.2 - before.2) * 10., c.ended,
+            );
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

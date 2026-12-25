@@ -24,7 +24,9 @@ use ironrdp::pdu::rdp::capability_sets::{
 };
 use ironrdp::pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 use ironrdp::pdu::rdp::headers::{decode_io_channel, IoChannelPdu, ShareDataPdu};
+use ironrdp::graphics::progressive::{TileExecutor, TileJob};
 use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
+use ironrdp_egfx::decode::H264Decoder;
 use ironrdp_egfx::pdu::{
     CapabilitiesV10Flags, CapabilitiesV103Flags, CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitiesV8Flags,
     CapabilitiesV81Flags, CapabilitySet,
@@ -48,9 +50,10 @@ use ironrdp_tokio::{
     Framed, FramedWrite, MovableTokioStream,
 };
 
-use crate::Hooks;
+use crate::{Hooks, h264};
 use crate::route::Stream;
-use crate::task::{CONNECT_LIMIT, WantedSize, while_wanted, within, within_unless};
+use crate::ssh::Failure;
+use crate::task::{CLOSED, CONNECT_LIMIT, Retry, WantedSize, lost, while_wanted, within, within_unless};
 
 use topos_core::input::is_numlock_conflict_scancode;
 use topos_core::connection::{
@@ -62,6 +65,7 @@ use topos_core::settings::SettingsData;
 use crate::trust::{Kind, Recorded};
 
 /// 접속할 서버와 로그인 정보, 처음 화면의 크기입니다. 비밀번호가 있으므로 `Debug`를 구현하지 않습니다.
+#[derive(Clone)]
 pub struct Login {
     pub host: String,
     pub port: u16,
@@ -80,6 +84,10 @@ pub struct Options {
     pub font_smoothing: bool,
     pub desktop_composition: bool,
     pub graphics_pipeline: bool,
+    /// 그래픽 파이프라인에서 H.264도 받습니다. 이 컴퓨터에 해독기가 없으면 쓰지 않습니다.
+    pub h264: bool,
+    /// 네트워크 문제로 끊기면 다시 접속합니다. 서버가 세션을 끝냈을 때는 다시 접속하지 않습니다.
+    pub auto_reconnect: bool,
 }
 
 impl From<&SettingsData> for Options {
@@ -91,9 +99,14 @@ impl From<&SettingsData> for Options {
             font_smoothing: s.rdp_font_smoothing,
             desktop_composition: s.rdp_desktop_composition,
             graphics_pipeline: s.rdp_graphics_pipeline,
+            h264: s.rdp_h264,
+            auto_reconnect: s.auto_reconnect,
         }
     }
 }
+
+/// 2초마다 확인하며 이만큼 이어서 화면을 풀지 못했으면 H.264를 끄고 다시 접속합니다.
+const H264_FAILURES: u32 = 3;
 
 pub fn connect_and_subscribe(
     login: Login,
@@ -102,7 +115,6 @@ pub fn connect_and_subscribe(
     clipboard_rx: Option<mpsc::UnboundedReceiver<ClipboardMessage>>,
     hooks: Hooks,
 ) -> futures::stream::BoxStream<'static, ConnectionEvent> {
-    let (tx_to_rdp, rx_from_ui) = mpsc::unbounded_channel::<ConnectionInput>();
     let (tx_from_worker, rx_from_worker) = mpsc::unbounded_channel::<ConnectionEvent>();
 
     // `connect_finalize` is not provably `Send`, so `tokio::spawn` rejects the worker.
@@ -112,7 +124,7 @@ pub fn connect_and_subscribe(
         match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(runtime) => runtime.block_on(while_wanted(
                 tx_from_worker.clone(),
-                run_rdp_worker(login, options, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, hooks),
+                run_rdp_worker(login, options, tx_from_worker, cliprdr_factory, clipboard_rx, hooks),
             )),
             Err(e) => {
                 let _ = tx_from_worker.send(ConnectionEvent::Error(format!("RDP runtime failed: {}", e)));
@@ -162,32 +174,95 @@ pub fn connect_and_subscribe(
     .boxed()
 }
 
+/// 서버에 보내거나 받지 못했습니다.
+fn broken(e: std::io::Error) -> Stop {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    let closed = matches!(e.kind(), BrokenPipe | ConnectionAborted | ConnectionReset | UnexpectedEof);
+    Stop::Lost(if closed { CLOSED.to_owned() } else { e.to_string() })
+}
+
+/// 접속이나 세션이 정상으로 끝나지 않은 이유입니다.
+enum Stop {
+    /// 다시 접속해도 소용없거나, 되풀이하면 계정이 잠길 수 있는 오류입니다.
+    Fatal(String),
+    /// 네트워크 문제로 끊겼습니다.
+    Lost(String),
+    /// H.264로 받은 화면을 계속 풀지 못합니다.
+    H264,
+}
+
+impl From<Failure> for Stop {
+    fn from(Failure { text, refused }: Failure) -> Self {
+        if refused { Self::Fatal(text) } else { Self::Lost(text) }
+    }
+}
+
+impl From<String> for Stop {
+    fn from(e: String) -> Self {
+        Self::Fatal(e)
+    }
+}
+
 async fn run_rdp_worker(
-    login: Login,
-    options: Options,
-    rx_from_ui: mpsc::UnboundedReceiver<ConnectionInput>,
+    mut login: Login,
+    mut options: Options,
     tx_from_worker: mpsc::UnboundedSender<ConnectionEvent>,
-    tx_to_rdp: mpsc::UnboundedSender<ConnectionInput>,
     cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
-    clipboard_rx: Option<mpsc::UnboundedReceiver<ClipboardMessage>>,
+    mut clipboard_rx: Option<mpsc::UnboundedReceiver<ClipboardMessage>>,
     hooks: Hooks,
 ) {
-    let tx_err = tx_from_worker.clone();
-    if let Err(err) = run_rdp_worker_inner(login, options, rx_from_ui, tx_from_worker, tx_to_rdp, cliprdr_factory, clipboard_rx, hooks).await {
-        let _ = tx_err.send(ConnectionEvent::Error(err));
+    let mut retry = Retry::default();
+    let mut was_connected = false;
+    loop {
+        let mut connected_at = None;
+        let result = run_rdp_worker_inner(
+            &mut login,
+            &options,
+            tx_from_worker.clone(),
+            &mut connected_at,
+            cliprdr_factory.as_deref(),
+            &mut clipboard_rx,
+            &hooks,
+        )
+        .await;
+        // 처음 접속하지 못했으면 다시 시도하지 않고 바로 알립니다.
+        was_connected |= connected_at.is_some();
+        let gave_up = match result {
+            Ok(()) => return,
+            Err(Stop::H264) => {
+                warn!("[RDP] H.264 화면을 계속 풀지 못해 H.264 없이 다시 접속합니다.");
+                options.h264 = false;
+                let notice = "H.264 화면을 풀지 못해 다른 방식으로 다시 연결합니다.".to_owned();
+                let _ = tx_from_worker.send(ConnectionEvent::Reconnecting(notice));
+                Ok(())
+            }
+            Err(Stop::Lost(e)) if was_connected && options.auto_reconnect => {
+                retry.wait(connected_at, &tx_from_worker, &e).await
+            }
+            Err(Stop::Lost(e)) if was_connected => Err(lost(e)),
+            Err(Stop::Lost(e) | Stop::Fatal(e)) => Err(e),
+        };
+        if let Err(message) = gave_up {
+            let _ = tx_from_worker.send(ConnectionEvent::Error(message));
+            return;
+        }
+        // 끊긴 세션에 보내려던 클립보드 요청은 새 세션에 맞지 않습니다.
+        if let Some(rx) = &mut clipboard_rx {
+            while rx.try_recv().is_ok() {}
+        }
     }
 }
 
 async fn run_rdp_worker_inner(
-    login: Login,
-    options: Options,
-    mut rx_from_ui: mpsc::UnboundedReceiver<ConnectionInput>,
+    login: &mut Login,
+    options: &Options,
     tx_from_worker: mpsc::UnboundedSender<ConnectionEvent>,
-    tx_to_rdp: mpsc::UnboundedSender<ConnectionInput>,
-    cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
-    mut clipboard_rx: Option<mpsc::UnboundedReceiver<ClipboardMessage>>,
-    hooks: Hooks,
-) -> Result<(), String> {
+    connected_at: &mut Option<tokio::time::Instant>,
+    cliprdr_factory: Option<&(dyn CliprdrBackendFactory + Send)>,
+    clipboard_rx: &mut Option<mpsc::UnboundedReceiver<ClipboardMessage>>,
+    hooks: &Hooks,
+) -> Result<(), Stop> {
+    let (tx_to_rdp, mut rx_from_ui) = mpsc::unbounded_channel::<ConnectionInput>();
     let trace_enabled = topos_core::logging::rdp_trace_enabled();
     let (host, port) = (login.host.clone(), login.port);
 
@@ -207,8 +282,13 @@ async fn run_rdp_worker_inner(
         None
     };
 
-    let config = build_config(login, &options);
-    let (connection_result, mut framed) = connect(config, host.clone(), port, cliprdr_factory, hooks).await?;
+    let config = build_config(login.clone(), options);
+    let size = (config.desktop_size.width, config.desktop_size.height);
+    let decoder = (options.graphics_pipeline && options.h264).then(|| h264::decoder(size)).flatten();
+    // 접속 중에는 H.264를 끌 수 없으므로 해독기가 풀 수 있는 크기까지만 요청합니다. 끈 때는 프로토콜의 한도입니다.
+    let size_limit = if decoder.is_some() { h264::MAX_SIZE } else { (8192, 8192) };
+    let uses_h264 = decoder.is_some();
+    let (connection_result, mut framed) = connect(config, host.clone(), port, cliprdr_factory, decoder, hooks).await?;
 
     let width = connection_result.desktop_size.width;
     let height = connection_result.desktop_size.height;
@@ -216,9 +296,10 @@ async fn run_rdp_worker_inner(
     let mut image = DecodedImage::new(PixelFormat::RgbA32, width, height);
     // 화면에 마지막으로 알린 원격 화면의 크기입니다.
     let mut desktop = (width, height);
-    let mut wanted = WantedSize::default();
+    let mut wanted = WantedSize::new(size_limit);
     let refresh_support = (connection_result.refresh_rect_support, connection_result.suppress_output_support);
     let mut dropped_updates = 0;
+    let mut dropped_in_a_row = 0;
     let activation_factory = connection_result.activation_factory;
     let mut active_stage = ActiveStageBuilder {
         static_channels: connection_result.static_channels,
@@ -232,6 +313,7 @@ async fn run_rdp_worker_inner(
     }.build();
 
     // Emit Connected only AFTER handshake succeeds
+    *connected_at = Some(tokio::time::Instant::now());
     let _ = tx_from_worker.send(ConnectionEvent::Connected(tx_to_rdp));
 
     let mut graphics_updates = 0usize;
@@ -295,12 +377,19 @@ async fn run_rdp_worker_inner(
                 if dropped > dropped_updates {
                     warn!("[RDP] 풀지 못한 화면 영역이 {}개 있어 화면 전체를 다시 요청합니다.", dropped - dropped_updates);
                     dropped_updates = dropped;
+                    // 첫 그림을 보내지 않는 서버(xrdp 0.10)는 다시 요청해도 끝까지 풀 수 없는 그림만 보냅니다.
+                    dropped_in_a_row += 1;
+                    if uses_h264 && dropped_in_a_row >= H264_FAILURES {
+                        return Err(Stop::H264);
+                    }
                     let frames = active_stage
                         .request_full_redraw(desktop.0, desktop.1, refresh_support.0, refresh_support.1)
                         .map_err(|e| format!("redraw request failed: {e}"))?;
                     for frame in frames {
-                        framed.write_all(&frame).await.map_err(|e| format!("redraw request failed: {e}"))?;
+                        framed.write_all(&frame).await.map_err(broken)?;
                     }
+                } else {
+                    dropped_in_a_row = 0;
                 }
 
                 if trace_enabled {
@@ -341,7 +430,7 @@ async fn run_rdp_worker_inner(
             }
 
             maybe_clipboard_msg = async {
-                if let Some(ref mut rx) = clipboard_rx {
+                if let Some(rx) = clipboard_rx {
                     rx.recv().await
                 } else {
                     futures::future::pending().await
@@ -395,7 +484,7 @@ async fn run_rdp_worker_inner(
                                     framed
                                         .write_all(&frame)
                                         .await
-                                        .map_err(|e| format!("clipboard frame write failed: {}", e))?;
+                                        .map_err(broken)?;
                                 }
                             }
                             Err(e) => {
@@ -414,7 +503,7 @@ async fn run_rdp_worker_inner(
                     && let Ok(frame) = active_stage.process_svc_processor_messages(messages)
                     && !frame.is_empty()
                 {
-                    framed.write_all(&frame).await.map_err(|e| format!("clipboard frame write failed: {e}"))?;
+                    framed.write_all(&frame).await.map_err(broken)?;
                 }
             }
 
@@ -425,8 +514,9 @@ async fn run_rdp_worker_inner(
                     match active_stage.encode_resize(size.0.into(), size.1.into(), None, None) {
                         Some(Ok(frame)) => {
                             wanted.asked();
+                            (login.width, login.height) = size;
                             info!("[RDP] 화면 크기 요청: {}x{}", size.0, size.1);
-                            framed.write_all(&frame).await.map_err(|e| format!("resize write failed: {e}"))?;
+                            framed.write_all(&frame).await.map_err(broken)?;
                         }
                         Some(Err(e)) => {
                             wanted.done();
@@ -501,7 +591,7 @@ async fn run_rdp_worker_inner(
 
             pdu_result = framed.read_pdu() => {
                 let (action, payload) = pdu_result
-                    .map_err(|e| format!("active stage read failed: {}", e))?;
+                    .map_err(broken)?;
 
                 processed_pdus += 1;
 
@@ -565,7 +655,7 @@ async fn run_rdp_worker_inner(
                             framed
                                 .write_all(&frame)
                                 .await
-                                .map_err(|e| format!("active stage write failed: {}", e))?;
+                                .map_err(broken)?;
                             response_frames += 1;
                         }
                         ActiveStageOutput::GraphicsUpdate(rect) => {
@@ -609,7 +699,7 @@ async fn run_rdp_worker_inner(
                                     ) {
                                         return Err(format!(
                                             "reactivation failed: invalid channel chunk size {static_channel_chunk_size}"
-                                        ));
+                                        ).into());
                                     }
                                     image = DecodedImage::new(
                                         PixelFormat::RgbA32, desktop_size.width, desktop_size.height,
@@ -642,7 +732,7 @@ async fn run_rdp_worker_inner(
                             }
                         }
                         ActiveStageOutput::ServerRedirection(_) => {
-                            return Err("server requested a redirection, which is not supported".to_owned());
+                            return Err("server requested a redirection, which is not supported".to_owned().into());
                         }
                         _ => {}
                     }
@@ -728,7 +818,7 @@ async fn process_fastpath_events(
     image: &mut DecodedImage,
     pending_rect: &mut Option<InclusiveRectangle>,
     events: &[ironrdp::pdu::input::fast_path::FastPathInputEvent],
-) -> Result<(), String> {
+) -> Result<(), Stop> {
     if events.is_empty() {
         return Ok(());
     }
@@ -740,7 +830,7 @@ async fn process_fastpath_events(
                     framed
                         .write_all(&frame)
                         .await
-                        .map_err(|e| format!("fastpath write failed: {}", e))?;
+                        .map_err(broken)?;
                 }
                 ActiveStageOutput::GraphicsUpdate(rect) => {
                     *pending_rect = Some(match pending_rect.take() {
@@ -765,11 +855,11 @@ async fn handle_rdp_input(
     db: &mut Database,
     pending_rect: &mut Option<InclusiveRectangle>,
     wanted: &mut WantedSize,
-) -> Result<(), String> {
+) -> Result<(), Stop> {
     match input {
         ConnectionInput::Resize { cols, rows } => {
-            // 프로토콜에서 정한 범위이며 폭은 짝수여야 합니다.
-            wanted.set(cols.clamp(200, 8192) & !1, rows.clamp(200, 8192));
+            // 폭은 짝수여야 합니다.
+            wanted.set(cols & !1, rows);
         }
         ConnectionInput::SyncKeyboardIndicators(indicators) => {
             sync_keyboard_indicators(framed, active_stage, image, pending_rect, indicators, "user-sync").await;
@@ -1185,20 +1275,31 @@ type UpgradedFramed = Framed<MovableTokioStream<TlsStream>>;
 /// 서버에 알릴 GFX 기능입니다. 압축을 풀고 화면을 합치는 일은 [`GraphicsPipelineClient`]가 하며,
 /// 결과는 `ActiveStage`가 원격 화면에 반영합니다.
 ///
-/// H.264 해독기가 없으므로 모든 버전에서 AVC를 쓰지 않겠다고 알립니다. AVC를 끌 수 없는 10.1은 넣지 않습니다.
-struct GfxCapabilities;
+/// H.264 해독기가 없으면 모든 버전에서 AVC를 쓰지 않겠다고 알립니다. AVC를 끌 수 없는 10.1은 넣지 않습니다.
+struct GfxCapabilities {
+    avc: bool,
+}
 
 impl GraphicsPipelineHandler for GfxCapabilities {
     fn capabilities(&self) -> Vec<CapabilitySet> {
+        let off = !self.avc;
+        let (mut v107, mut v104) = (CapabilitiesV107Flags::empty(), CapabilitiesV104Flags::empty());
+        let (mut v103, mut v10) = (CapabilitiesV103Flags::empty(), CapabilitiesV10Flags::empty());
+        let mut v81 = CapabilitiesV81Flags::empty();
+        v107.set(CapabilitiesV107Flags::AVC_DISABLED, off);
+        v104.set(CapabilitiesV104Flags::AVC_DISABLED, off);
+        v103.set(CapabilitiesV103Flags::AVC_DISABLED, off);
+        v10.set(CapabilitiesV10Flags::AVC_DISABLED, off);
+        v81.set(CapabilitiesV81Flags::AVC420_ENABLED, self.avc);
         vec![
-            CapabilitySet::V10_7 { flags: CapabilitiesV107Flags::AVC_DISABLED },
-            CapabilitySet::V10_6 { flags: CapabilitiesV104Flags::AVC_DISABLED },
-            CapabilitySet::V10_5 { flags: CapabilitiesV104Flags::AVC_DISABLED },
-            CapabilitySet::V10_4 { flags: CapabilitiesV104Flags::AVC_DISABLED },
-            CapabilitySet::V10_3 { flags: CapabilitiesV103Flags::AVC_DISABLED },
-            CapabilitySet::V10_2 { flags: CapabilitiesV10Flags::AVC_DISABLED },
-            CapabilitySet::V10 { flags: CapabilitiesV10Flags::AVC_DISABLED },
-            CapabilitySet::V8_1 { flags: CapabilitiesV81Flags::empty() },
+            CapabilitySet::V10_7 { flags: v107 },
+            CapabilitySet::V10_6 { flags: v104 },
+            CapabilitySet::V10_5 { flags: v104 },
+            CapabilitySet::V10_4 { flags: v104 },
+            CapabilitySet::V10_3 { flags: v103 },
+            CapabilitySet::V10_2 { flags: v10 },
+            CapabilitySet::V10 { flags: v10 },
+            CapabilitySet::V8_1 { flags: v81 },
             CapabilitySet::V8 { flags: CapabilitiesV8Flags::empty() },
         ]
     }
@@ -1208,8 +1309,32 @@ impl GraphicsPipelineHandler for GfxCapabilities {
     }
 }
 
-fn graphics_pipeline_client() -> GraphicsPipelineClient {
-    GraphicsPipelineClient::new(Box::new(GfxCapabilities), None)
+/// RemoteFX Progressive의 타일을 여러 스레드에서 풉니다. 큰 화면에서는 이 일이 가장 오래 걸립니다.
+struct TileThreads(usize);
+
+impl TileExecutor for TileThreads {
+    fn run(&self, jobs: &mut [TileJob<'_>]) {
+        // 타일 하나는 64×64픽셀입니다. 적으면 스레드를 만드는 시간이 더 듭니다.
+        const FEWEST: usize = 16;
+        let size = jobs.len().div_ceil(self.0).max(FEWEST);
+        let mut parts = jobs.chunks_mut(size);
+        let first = parts.next();
+        std::thread::scope(|scope| {
+            for part in parts {
+                scope.spawn(|| part.iter_mut().for_each(TileJob::run));
+            }
+            first.into_iter().flatten().for_each(TileJob::run);
+        });
+    }
+}
+
+fn graphics_pipeline_client(decoder: Option<Box<dyn H264Decoder>>) -> GraphicsPipelineClient {
+    let capabilities = Box::new(GfxCapabilities { avc: decoder.is_some() });
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2)).min(8);
+    // 서버가 화면을 여러 장으로 나누면 장마다 따로 압축하므로 해독기도 따로 씁니다.
+    GraphicsPipelineClient::new(capabilities, decoder)
+        .with_h264_decoder_factory(Box::new(|| h264::decoder((0, 0))))
+        .with_progressive_tile_executor(Box::new(TileThreads(threads)))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1218,11 +1343,12 @@ async fn connect(
     config: connector::Config,
     server_name: String,
     port: u16,
-    cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
-    hooks: Hooks,
-) -> Result<(ConnectionResult, UpgradedFramed), String> {
+    cliprdr_factory: Option<&(dyn CliprdrBackendFactory + Send)>,
+    decoder: Option<Box<dyn H264Decoder>>,
+    hooks: &Hooks,
+) -> Result<(ConnectionResult, UpgradedFramed), Stop> {
     let (asking, paused) = watch::channel(false);
-    let started = begin(config, &server_name, port, cliprdr_factory, &hooks, &asking);
+    let started = begin(config, &server_name, port, cliprdr_factory, decoder, hooks, &asking);
     let started = within_unless(CONNECT_LIMIT, paused, started).await?;
     let (mut connector, should_upgrade, tls_stream, tls_cert) = started;
 
@@ -1267,10 +1393,11 @@ async fn begin(
     config: connector::Config,
     server_name: &str,
     port: u16,
-    cliprdr_factory: Option<Box<dyn CliprdrBackendFactory + Send>>,
+    cliprdr_factory: Option<&(dyn CliprdrBackendFactory + Send)>,
+    decoder: Option<Box<dyn H264Decoder>>,
     hooks: &Hooks,
     asking: &watch::Sender<bool>,
-) -> Result<(connector::ClientConnector, ironrdp_tokio::ShouldUpgrade, TlsStream, x509_cert::Certificate), String> {
+) -> Result<(connector::ClientConnector, ironrdp_tokio::ShouldUpgrade, TlsStream, x509_cert::Certificate), Failure> {
     let stream = hooks.route.open(server_name, port, &hooks.trust, &hooks.prompts, asking).await?;
     // 서버가 기록에만 쓰는 값입니다. 다른 서버를 거치면 이 컴퓨터의 주소가 뜻이 없으므로 알리지 않습니다.
     let client_addr = std::net::SocketAddr::from(([0, 0, 0, 0], 0));
@@ -1278,7 +1405,7 @@ async fn begin(
     let mut dynamic_channels =
         DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
     if config.support_dyn_vc_gfx_protocol {
-        dynamic_channels = dynamic_channels.with_dynamic_channel(graphics_pipeline_client());
+        dynamic_channels = dynamic_channels.with_dynamic_channel(graphics_pipeline_client(decoder));
     }
     let mut connector = connector::ClientConnector::new(config, client_addr)
         .with_static_channel(Rdpsnd::new(Box::new(RdpsndBackend::new())))
@@ -1452,16 +1579,25 @@ mod tests {
         assert_eq!(username, "kim");
     }
 
-    /// H.264를 쓰는 버전이 하나라도 남으면 서버가 앱이 풀 수 없는 화면을 보냅니다.
-    #[test]
-    fn gfx_is_offered_without_h264() {
-        let messages = graphics_pipeline_client().start(1).unwrap();
+    fn offered(decoder: Option<Box<dyn H264Decoder>>) -> Vec<CapabilitySet> {
+        let messages = graphics_pipeline_client(decoder).start(1).unwrap();
         assert_eq!(messages.len(), 1);
         let encoded = ironrdp_core::encode_vec(messages[0].as_ref()).unwrap();
         let GfxPdu::CapabilitiesAdvertise(offered) = ironrdp_core::decode(&encoded).unwrap() else {
             panic!("GFX 기능 알림이 아닙니다.");
         };
-        let offered: Vec<_> = offered.0.iter().map(|set| set.parsed().unwrap().unwrap()).collect();
-        assert_eq!(offered, GfxCapabilities.capabilities());
+        offered.0.iter().map(|set| set.parsed().unwrap().unwrap()).collect()
+    }
+
+    /// 해독기가 없는데 H.264를 쓰는 버전이 하나라도 남으면 서버가 앱이 풀 수 없는 화면을 보냅니다.
+    #[test]
+    fn h264_is_offered_only_with_a_decoder() {
+        assert_eq!(offered(None), GfxCapabilities { avc: false }.capabilities());
+        if let Some(decoder) = h264::decoder((1920, 1080)) {
+            let offered = offered(Some(decoder));
+            assert_eq!(offered, GfxCapabilities { avc: true }.capabilities());
+            assert_eq!(offered[0], CapabilitySet::V10_7 { flags: CapabilitiesV107Flags::empty() });
+        }
+        assert!(h264::decoder((5120, 1440)).is_none());
     }
 }

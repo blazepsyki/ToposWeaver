@@ -16,7 +16,14 @@ try {
             Start-Sleep -Milliseconds 500
         }
     }
-    cargo test --locked --manifest-path "$PSScriptRoot\..\..\Cargo.toml" -p topos-protocols $Filter -- --ignored --test-threads=1
+    # 속도 측정은 이름을 지정했을 때만 합니다. H.264 시험은 h264.sh로 서버를 만든 경우에만 합니다.
+    $skip = @()
+    if ($Filter -ne 'rdp_speed') { $skip += '--skip', 'rdp_speed' }
+    if (-not (Test-Connection 127.0.0.1 -TcpPort 33891 -TimeoutSeconds 2 -Quiet)) {
+        Write-Warning 'H.264 시험은 건너뜁니다. h264.sh로 서버를 만들지 않았습니다.'
+        $skip += '--skip', 'rdp_h264'
+    }
+    cargo test --locked --manifest-path "$PSScriptRoot\..\..\Cargo.toml" -p topos-protocols $Filter -- --ignored --test-threads=1 @skip
     $code = $LASTEXITCODE
 }
 finally {
