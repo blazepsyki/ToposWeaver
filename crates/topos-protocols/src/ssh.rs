@@ -450,6 +450,7 @@ async fn write_input(
             ConnectionInput::Shutdown => break,
             ConnectionInput::RemoteInput(_)
             | ConnectionInput::SyncKeyboardIndicators(_)
+            | ConnectionInput::Clipboard(_)
             | ConnectionInput::ReleaseAllModifiers => {}
         }
     }

@@ -69,11 +69,13 @@ pub struct Live {
     pub needs_login: bool,
     /// 연결할 때마다 출력을 기록할지입니다.
     recording: bool,
-    /// 사용자가 이 터미널을 보고 있는지와, 보지 않는 동안 벨이 울렸는지입니다.
+    /// 사용자가 이 세션을 보고 있는지와, 보지 않는 동안 벨이 울렸는지입니다.
     watched: bool,
     pub bell: bool,
     /// 클립보드에 넣으려는 것을 막았다고 이미 알렸는지입니다.
     copy_refused: bool,
+    /// 서버와 마지막으로 맞춘 이 PC 클립보드의 번호입니다. VNC에서만 씁니다.
+    clipboard: u32,
     viewport: (u16, u16),
     pressed: Vec<(u8, bool)>,
     rt: Handle,
@@ -93,6 +95,11 @@ pub struct Open {
     pub keep: Option<bool>,
     /// 사용자에게 묻지 않습니다. 물어야 하면 연결하지 않고 탭에 이유를 보여 줍니다.
     pub quiet: bool,
+}
+
+/// 이 PC의 클립보드가 바뀔 때마다 달라지는 번호입니다.
+fn clipboard_number() -> u32 {
+    unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() }
 }
 
 /// 연결을 시작하고 열린 세션 목록에 넣습니다. RDP 클립보드 때문에 화면 스레드에서 불러야 합니다.
@@ -131,6 +138,7 @@ pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> 
             watched: false,
             bell: false,
             copy_refused: false,
+            clipboard: 0,
             options: open.options,
             via: open.via,
             route: open.route,
@@ -479,7 +487,7 @@ impl Live {
         }
     }
 
-    /// 사용자가 이 터미널을 보기 시작하거나 그만 봅니다.
+    /// 사용자가 이 세션을 보기 시작하거나 그만 봅니다.
     pub fn watch(&mut self, watched: bool, cx: &mut Context<Self>) {
         self.watched = watched;
         if watched && std::mem::take(&mut self.bell) {
@@ -514,11 +522,18 @@ impl Live {
         match &event {
             ConnectionEvent::Connected(_) => {
                 self.link = Link::Connected;
+                self.clipboard = 0;
                 self.since = Instant::now();
                 self.ssh = self.shared.as_mut().and_then(|s| s.try_recv().ok());
                 if let (Some(keep), Some(entry)) = (self.keep.take(), entry(&self.target, &self.route)) {
                     store(cx).vault.keep(&entry, &self.secrets.get().password, keep);
                 }
+            }
+            // 쓰지 않는 세션의 서버가 이 PC의 클립보드를 바꾸지 못하게 합니다.
+            ConnectionEvent::Clipboard(text) if self.watched => {
+                let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.clipboard = clipboard_number();
             }
             ConnectionEvent::Reconnecting(text) => {
                 self.link = Link::Reconnecting(text.clone());
@@ -587,14 +602,28 @@ impl Live {
     fn forward_keys(mut keys: UnboundedReceiver<HookKey>, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             while let Some(key) = keys.next().await {
-                if this.update(cx, |live, _| live.hook_key(key)).is_err() {
+                if this.update(cx, |live, cx| live.hook_key(key, cx)).is_err() {
                     break;
                 }
             }
         })
     }
 
-    fn hook_key(&mut self, key: HookKey) {
+    /// 이 PC에서 새로 복사한 글이 있으면 서버에 알립니다. 서버에서 붙여넣기 전에 부릅니다.
+    fn share_clipboard(&mut self, cx: &mut Context<Self>) {
+        let vnc = self.protocol() == Protocol::Vnc && self.is_connected();
+        if !vnc || !self.options.vnc_clipboard || self.options.vnc_view_only {
+            return;
+        }
+        let number = clipboard_number();
+        if std::mem::replace(&mut self.clipboard, number) != number
+            && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+        {
+            self.session.send_clipboard(text);
+        }
+    }
+
+    fn hook_key(&mut self, key: HookKey, cx: &mut Context<Self>) {
         const VK_CAPITAL: u16 = 0x14;
         const VK_HANGUL: u16 = 0x15;
         const VK_HANJA: u16 = 0x19;
@@ -604,6 +633,9 @@ impl Live {
         let HookKey::Key { code, extended, vk, down } = key else {
             return self.release_keys();
         };
+        if down {
+            self.share_clipboard(cx);
+        }
         match vk {
             // 잠금 키는 누른 사실이 아니라 바뀐 상태를 서버에 맞춥니다.
             VK_CAPITAL | VK_NUMLOCK | VK_SCROLL => {
@@ -651,7 +683,10 @@ impl Live {
         }
     }
 
-    pub fn pointer(&mut self, x: u16, y: u16, button: Option<(RemoteMouseButton, bool)>) {
+    pub fn pointer(&mut self, x: u16, y: u16, button: Option<(RemoteMouseButton, bool)>, cx: &mut Context<Self>) {
+        if matches!(button, Some((_, true))) {
+            self.share_clipboard(cx);
+        }
         self.session.remote_input(RemoteInput::MouseMove { x, y });
         if let Some((button, down)) = button {
             self.session.remote_input(RemoteInput::MouseButton { button, down });

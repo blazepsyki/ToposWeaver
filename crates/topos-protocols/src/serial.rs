@@ -78,6 +78,7 @@ async fn run(port: tokio_serial::SerialPortBuilder, events: Events) -> Result<()
                 ConnectionInput::Resize { .. }
                 | ConnectionInput::RemoteInput(_)
                 | ConnectionInput::SyncKeyboardIndicators(_)
+                | ConnectionInput::Clipboard(_)
                 | ConnectionInput::ReleaseAllModifiers => {}
             }
         }

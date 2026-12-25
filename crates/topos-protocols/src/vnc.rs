@@ -44,6 +44,8 @@ const VNC_RECONNECT_MAX_ATTEMPTS: u32 = 5;
 const VNC_RECONNECT_RESET: Duration = Duration::from_secs(60);
 /// 서버가 연결을 닫았을 때의 오류입니다. vnc-rs는 이때 이유를 알려 주지 않습니다.
 const VNC_CLOSED: &str = "서버와 연결이 끊겼습니다.";
+/// 이보다 긴 글은 서버의 클립보드에 보내지 않습니다. vnc-rs가 받는 한도와 같습니다.
+const VNC_CLIPBOARD_LIMIT: usize = 1024 * 1024;
 const VNC_METRICS_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default)]
@@ -154,6 +156,8 @@ pub struct Options {
     pub view_only: bool,
     /// 원격 화면의 크기를 [`ConnectionInput::Resize`]로 받은 크기로 바꿉니다.
     pub follow_size: bool,
+    /// 클립보드의 글을 서로 알립니다.
+    pub clipboard: bool,
     pub timeout_secs: u64,
     pub tuning: VncRuntimeTuning,
     pub auto_reconnect: bool,
@@ -350,6 +354,10 @@ async fn run_vnc_worker_inner(
             vnc_builder = vnc_builder.add_encoding(VncEncoding::ExtendedDesktopSizePseudo);
         }
 
+        if options.clipboard {
+            vnc_builder = vnc_builder.add_encoding(VncEncoding::ExtendedClipboardPseudo);
+        }
+
         vnc_builder
             .build()
             .map_err(|e| format!("VNC connector build failed: {}", e))?
@@ -462,6 +470,9 @@ async fn run_vnc_worker_inner(
                 received.updates.extend(effect.updates);
                 received.request_sync_refresh |= effect.request_sync_refresh;
                 received.cursor_dirty |= effect.cursor_dirty;
+                if let Some(text) = effect.clipboard.filter(|_| options.clipboard) {
+                    let _ = tx_from_worker.send(ConnectionEvent::Clipboard(text));
+                }
                 time_this_tick += start.elapsed();
             }
             input = rx_from_ui.recv() => {
@@ -474,7 +485,7 @@ async fn run_vnc_worker_inner(
                         // In view-only mode, suppress keyboard/mouse input
                         let should_skip = view_only && matches!(
                             &input,
-                            ConnectionInput::RemoteInput(_) | ConnectionInput::Data(_)
+                            ConnectionInput::RemoteInput(_) | ConnectionInput::Data(_) | ConnectionInput::Clipboard(_)
                         );
                         if let ConnectionInput::Resize { cols, rows } = input {
                             if options.follow_size {
@@ -686,6 +697,8 @@ struct VncEventEffect {
     updates: Vec<FrameUpdate>,
     request_sync_refresh: bool,
     cursor_dirty: bool,
+    /// 서버의 클립보드에 새로 들어온 글입니다.
+    clipboard: Option<String>,
 }
 
 /// 받은 영역을 원격 화면에 그리고 화면에 넘길 갱신을 만듭니다. `rgba`의 크기는 영역과 같아야 합니다.
@@ -697,7 +710,7 @@ fn draw_rect(framebuffer: &mut VncFramebuffer, rect: vnc::Rect, rgba: Vec<u8>) -
         Some(full) => full.into_iter().collect(),
         None => vec![FrameUpdate::Rect { x, y, width, height, rgba }],
     };
-    VncEventEffect { updates, request_sync_refresh: false, cursor_dirty: true }
+    VncEventEffect { updates, request_sync_refresh: false, cursor_dirty: true, clipboard: None }
 }
 
 /// Tight 인코딩의 JPEG 영역을 RGBA로 풉니다. 그림의 크기가 영역과 다르면 오류입니다.
@@ -732,6 +745,7 @@ async fn handle_vnc_event(
                 updates: framebuffer.as_full_update().into_iter().collect(),
                 request_sync_refresh: false,
                 cursor_dirty: true,
+                clipboard: None,
             });
         }
         // 크기가 같은 알림은 화면 구성만 알려 주므로 그린 것을 지우지 않습니다.
@@ -747,6 +761,7 @@ async fn handle_vnc_event(
                 updates: framebuffer.as_full_update().into_iter().collect(),
                 request_sync_refresh: true,
                 cursor_dirty: true,
+                clipboard: None,
             });
         }
         VncEvent::RawImage(rect, data) => {
@@ -780,8 +795,9 @@ async fn handle_vnc_event(
             return Ok(VncEventEffect::default());
         }
         VncEvent::Text(text) => {
+            // 비밀번호일 수 있으므로 내용은 기록하지 않습니다.
             debug!("[VNC] clipboard text received: {} bytes", text.len());
-            return Ok(VncEventEffect::default());
+            return Ok(VncEventEffect { clipboard: Some(text), ..Default::default() });
         }
         VncEvent::Bell => {
             info!("[VNC] bell");
@@ -801,6 +817,7 @@ async fn handle_vnc_event(
                 updates: Vec::new(),
                 request_sync_refresh,
                 cursor_dirty: true,
+                clipboard: None,
             });
         }
         VncEvent::Copy(dst, src) => {
@@ -825,6 +842,7 @@ async fn handle_vnc_event(
                     updates,
                     request_sync_refresh: false,
                     cursor_dirty: true,
+                    clipboard: None,
                 });
             }
             return Ok(VncEventEffect::default());
@@ -903,6 +921,13 @@ async fn handle_connection_input(
             for key in [0xffe1_u32, 0xffe2, 0xffe3, 0xffe4, 0xffe9, 0xffea, 0xffeb, 0xffec] {
                 send_key(vnc, key, false).await?;
             }
+            Ok(())
+        }
+        ConnectionInput::Clipboard(text) if text.len() <= VNC_CLIPBOARD_LIMIT => {
+            vnc.input(X11Event::CopyText(text)).await.map_err(|e| format!("VNC clipboard failed: {e}"))
+        }
+        ConnectionInput::Clipboard(text) => {
+            info!("[VNC] 클립보드의 글이 길어 보내지 않습니다: {}바이트", text.len());
             Ok(())
         }
         // 연결을 돌보는 쪽에서 처리합니다.
@@ -1682,6 +1707,7 @@ mod tests {
         log::set_max_level(previous_level);
         assert!(effect.updates.is_empty());
         assert!(!effect.request_sync_refresh);
+        assert_eq!(effect.clipboard.as_deref(), Some(secret));
         let messages = LOGGER.0.lock().unwrap();
         assert!(messages.iter().any(|message| {
             message == &format!("[VNC] clipboard text received: {} bytes", secret.len())

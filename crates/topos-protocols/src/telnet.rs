@@ -104,6 +104,7 @@ async fn run(host: String, port: u16, hooks: Hooks, events: Events) -> Result<()
                 ConnectionInput::Shutdown => break,
                 ConnectionInput::RemoteInput(_)
                 | ConnectionInput::SyncKeyboardIndicators(_)
+                | ConnectionInput::Clipboard(_)
                 | ConnectionInput::ReleaseAllModifiers => continue,
             };
             writer.write_all(&bytes).await.map_err(|e| format!("Telnet 연결이 끊겼습니다: {e}"))?;

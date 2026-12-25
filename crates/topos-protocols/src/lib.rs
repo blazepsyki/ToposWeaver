@@ -93,6 +93,7 @@ fn vnc_options(s: &SettingsData) -> vnc::Options {
         shared: s.vnc_shared_session,
         view_only: s.vnc_view_only,
         follow_size: s.vnc_follow_size,
+        clipboard: s.vnc_clipboard,
         timeout_secs: s.vnc_timeout.parse().unwrap_or(10),
         tuning: vnc_tuning(s),
         auto_reconnect: s.auto_reconnect,

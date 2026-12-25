@@ -199,6 +199,8 @@ impl Session {
                     }
                 }
             }
+            // 이 컴퓨터의 클립보드에 넣을지는 화면이 정합니다.
+            ConnectionEvent::Clipboard(_) => {}
             ConnectionEvent::Reconnecting(text) => {
                 self.sender = None;
                 match &mut self.screen {
@@ -344,6 +346,13 @@ impl Session {
         }
     }
 
+    /// 이 컴퓨터의 클립보드에 있는 글을 서버에 알립니다.
+    pub fn send_clipboard(&self, text: String) {
+        if let Screen::Remote { .. } = self.screen {
+            self.send(ConnectionInput::Clipboard(text));
+        }
+    }
+
     pub fn sync_keyboard_indicators(&self) {
         if let Screen::Remote { .. } = self.screen {
             self.send(ConnectionInput::SyncKeyboardIndicators(current_keyboard_indicators()));
@@ -396,6 +405,7 @@ mod tests {
                     format!("{codepoint:x}{}", if down { "+" } else { "-" })
                 }
                 ConnectionInput::RemoteInput(_) => "remote".into(),
+                ConnectionInput::Clipboard(text) => format!("clipboard {text}"),
             });
         }
         out.join(" ")

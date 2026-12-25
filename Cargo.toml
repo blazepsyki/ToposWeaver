@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.2"
@@ -13,3 +14,7 @@ topos-protocols = { path = "crates/topos-protocols" }
 topos-terminal = { path = "crates/topos-terminal" }
 log = "0.4.34"
 tokio = { version = "1.53.2", features = ["full"] }
+
+# 0.6.1에 확장 클립보드를 추가한 것입니다. 고친 점과 라이선스는 vendor/vnc-rs/TOPOS-CHANGES.md에 있습니다.
+[patch.crates-io]
+vnc-rs = { path = "vendor/vnc-rs" }

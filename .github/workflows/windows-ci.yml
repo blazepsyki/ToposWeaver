@@ -35,3 +35,6 @@ jobs:
 
       - name: Run regression tests
         run: cargo test --locked
+
+      - name: Run tests of the vendored VNC library
+        run: cargo test --locked -p vnc-rs

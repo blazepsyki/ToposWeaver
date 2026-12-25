@@ -120,6 +120,8 @@ pub enum ConnectionEvent {
     Connected(mpsc::UnboundedSender<ConnectionInput>),
     Data(Vec<u8>),
     Frames(Vec<FrameUpdate>),
+    /// 서버의 클립보드에 새로 들어온 글입니다. RDP는 Windows 클립보드에 직접 연결하므로 쓰지 않습니다.
+    Clipboard(String),
     /// 끊긴 연결을 스스로 다시 맺는 중이며 안내할 글이 있습니다. 성공하면 `Connected`가 다시 옵니다.
     Reconnecting(String),
     Disconnected,
@@ -134,6 +136,8 @@ pub enum ConnectionInput {
     ReleaseAllModifiers,
     Shutdown,
     RemoteInput(RemoteInput),
+    /// 서버의 클립보드에 넣을 글입니다.
+    Clipboard(String),
 }
 
 impl std::fmt::Debug for ConnectionEvent {
@@ -142,6 +146,7 @@ impl std::fmt::Debug for ConnectionEvent {
             Self::Connected(_) => write!(f, "Connected"),
             Self::Data(d) => write!(f, "Data({} bytes)", d.len()),
             Self::Frames(frames) => write!(f, "Frames({})", frames.len()),
+            Self::Clipboard(text) => write!(f, "Clipboard({} bytes)", text.len()),
             Self::Reconnecting(text) => write!(f, "Reconnecting({text})"),
             Self::Disconnected => write!(f, "Disconnected"),
             Self::Error(e) => write!(f, "Error({})", e),
@@ -155,6 +160,7 @@ impl Clone for ConnectionEvent {
             Self::Connected(s) => Self::Connected(s.clone()),
             Self::Data(d) => Self::Data(d.clone()),
             Self::Frames(frames) => Self::Frames(frames.clone()),
+            Self::Clipboard(text) => Self::Clipboard(text.clone()),
             Self::Reconnecting(text) => Self::Reconnecting(text.clone()),
             Self::Disconnected => Self::Disconnected,
             Self::Error(e) => Self::Error(e.clone()),

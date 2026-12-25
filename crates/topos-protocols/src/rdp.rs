@@ -793,7 +793,8 @@ async fn handle_rdp_input(
         ConnectionInput::Shutdown => {
             return Ok(());
         }
-        ConnectionInput::Data(_) => {}
+        // 클립보드는 전용 채널이 맡습니다.
+        ConnectionInput::Data(_) | ConnectionInput::Clipboard(_) => {}
         ConnectionInput::RemoteInput(remote_input) => {
             let op_opt: Option<Operation> = match remote_input {
                 RemoteInput::KeyboardScancode { code, extended, down } => {

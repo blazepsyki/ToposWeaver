@@ -387,11 +387,11 @@ impl SessionPanel {
 
     fn remote_pointer(&mut self, at: Point<Pixels>, button: Option<(RemoteMouseButton, bool)>, cx: &mut Context<Self>) {
         let area = self.area;
-        self.live.update(cx, |live, _| {
+        self.live.update(cx, |live, cx| {
             let Screen::Remote { display, .. } = live.session.screen() else { return };
             let (width, height) = (display.width, display.height);
             let (x, y) = Fit::new(area, width as usize, height as usize).to_remote(at, width, height);
-            live.pointer(x, y, button);
+            live.pointer(x, y, button, cx);
         });
     }
 
@@ -437,10 +437,10 @@ impl SessionPanel {
         } else {
             keyhook::clear_target(self.hwnd, self.id);
         }
+        if focused && window.is_window_active() {
+            self.live.update(cx, |live, cx| live.watch(true, cx));
+        }
         if is_terminal {
-            if focused && window.is_window_active() {
-                self.live.update(cx, |live, cx| live.watch(true, cx));
-            }
             self.paint_terminal(bounds, focused, window, cx);
             window.handle_input(&self.focus, ElementInputHandler::new(bounds, cx.entity()), cx);
         } else {

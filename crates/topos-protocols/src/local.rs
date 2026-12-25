@@ -38,6 +38,7 @@ async fn run(program: String, args: Vec<String>, events: Events) -> Result<(), S
                 Some(
                     ConnectionInput::RemoteInput(_)
                     | ConnectionInput::SyncKeyboardIndicators(_)
+                    | ConnectionInput::Clipboard(_)
                     | ConnectionInput::ReleaseAllModifiers,
                 ) => {}
             },

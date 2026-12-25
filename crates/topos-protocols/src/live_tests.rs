@@ -30,13 +30,14 @@ struct Client {
     input: Option<UnboundedSender<ConnectionInput>>,
     text: String,
     frames: usize,
+    clipboard: Option<String>,
     screen: (usize, usize, Vec<u8>),
     ended: Option<String>,
 }
 
 impl Client {
     fn new(events: BoxStream<'static, ConnectionEvent>, w: usize, h: usize) -> Self {
-        Self { events, input: None, text: String::new(), frames: 0, screen: (w, h, vec![0; w * h * 4]), ended: None }
+        Self { events, input: None, text: String::new(), frames: 0, clipboard: None, screen: (w, h, vec![0; w * h * 4]), ended: None }
     }
 
     /// `done`이 참이 되거나 연결이 끝나거나 제한 시간이 지날 때까지 이벤트를 처리합니다.
@@ -48,6 +49,7 @@ impl Client {
                 Some(ConnectionEvent::Connected(tx)) => self.input = Some(tx),
                 Some(ConnectionEvent::Data(d)) => self.text.push_str(&String::from_utf8_lossy(&d)),
                 Some(ConnectionEvent::Frames(f)) => f.into_iter().for_each(|f| self.draw(f)),
+                Some(ConnectionEvent::Clipboard(text)) => self.clipboard = Some(text),
                 Some(ConnectionEvent::Error(e)) => self.ended = Some(e),
                 Some(ConnectionEvent::Reconnecting(_)) => self.input = None,
                 Some(ConnectionEvent::Disconnected) | None => self.ended = Some("disconnected".to_owned()),
@@ -281,6 +283,30 @@ async fn vnc_session(shot: &str, hooks: Hooks) {
     c.shot(&format!("{shot}-2"));
     assert_eq!(c.ended, None);
     assert!(c.screen.2 != before, "입력 후 화면이 바뀌지 않음");
+}
+
+/// 이쪽에서 보낸 글을 서버의 입력 창에 두 번 붙여넣고, 거기서 복사한 글을 받습니다.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 VNC 서버가 필요합니다"]
+async fn vnc_shares_the_clipboard() {
+    let mut c = vnc(SettingsData::default(), direct());
+    assert!(c.run_until(WAIT, |c| c.input.is_some() && c.colors() > 4).await, "연결 실패: {:?}", c.ended);
+    c.run_until(Duration::from_secs(2), |_| false).await;
+    c.click(300, 250);
+    for (round, text) in ["한글 é 😀 ", "두 번째 "].into_iter().enumerate() {
+        c.send(ConnectionInput::Clipboard(text.into()));
+        // Ctrl+A, V, V, A, C
+        for code in [0x1e, 0x2f, 0x2f, 0x1e, 0x2e] {
+            c.send(ConnectionInput::RemoteInput(RemoteInput::KeyboardScancode { code: 0x1d, extended: false, down: true }));
+            c.key(code, false);
+            c.send(ConnectionInput::RemoteInput(RemoteInput::KeyboardScancode { code: 0x1d, extended: false, down: false }));
+            c.run_until(Duration::from_millis(500), |_| false).await;
+        }
+        let expected = text.repeat(2);
+        c.run_until(Duration::from_secs(5), |c| c.clipboard.as_ref() == Some(&expected)).await;
+        c.shot(&format!("vnc-clipboard-{round}"));
+        assert_eq!(c.clipboard, Some(expected), "{:?}", c.ended);
+    }
 }
 
 /// 접속한 뒤 크기를 바꾸면 서버의 화면도 바뀌고 새 자리까지 그려져야 합니다. `last`는 다음 시험을 위한 크기입니다.
