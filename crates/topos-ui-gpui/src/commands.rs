@@ -80,7 +80,10 @@ impl Command {
     fn action(label: &'static str, action: impl Action) -> Self {
         let keys: Rc<dyn Action> = Rc::new(action);
         let run = keys.clone();
-        let this = Self::on_workspace(label, move |w, window, cx| w.focus.clone().dispatch_action(&*run, window, cx));
+        let this = Self::new(label, move |_, cx| {
+            let run = run.clone();
+            cx.defer(move |cx| workspace::dispatch(&*run, |w, _| Some(w.focus.clone()), cx));
+        });
         Self { keys: Some(keys), ..this }
     }
 
@@ -88,12 +91,16 @@ impl Command {
     fn on_terminal(label: &'static str, action: impl Action, cx: &App) -> Self {
         let keys: Rc<dyn Action> = Rc::new(action);
         let run = keys.clone();
-        let this = Self::on_workspace(label, move |w, window, cx| {
-            if let Some(panel) = w.active(cx) {
-                let focus = panel.focus_handle(cx);
-                window.focus(&focus, cx);
-                focus.dispatch_action(&*run, window, cx);
-            }
+        let this = Self::new(label, move |_, cx| {
+            let run = run.clone();
+            cx.defer(move |cx| {
+                workspace::with_workspace(cx, |w, window, cx| {
+                    if let Some(panel) = w.active(cx) {
+                        window.focus(&panel.focus_handle(cx), cx);
+                    }
+                });
+                workspace::dispatch(&*run, |w, cx| Some(w.active(cx)?.focus_handle(cx)), cx);
+            });
         });
         let terminal = active(cx).is_some_and(|live| live.read(cx).is_terminal());
         Self { keys: Some(keys), enabled: terminal, ..this }

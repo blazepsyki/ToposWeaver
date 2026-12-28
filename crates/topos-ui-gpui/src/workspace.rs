@@ -85,12 +85,24 @@ pub struct Workspace {
     pub focus: FocusHandle,
     overview: bool,
     _tick: Task<()>,
+    _focus_lost: Subscription,
 }
 
 /// 작업 공간의 창에서 `f`를 실행합니다. 별도 창에서 주 창을 바꿀 때 씁니다.
 pub fn with_workspace(cx: &mut App, f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)) {
     let Some((workspace, window)) = store(cx).workspace.clone() else { return };
     let _ = window.update(cx, |_, window, cx| workspace.update(cx, |workspace, cx| f(workspace, window, cx)));
+}
+
+/// `focus`가 고른 곳에서 단축키와 같은 동작을 실행합니다. 동작이 작업 공간을 다시 쓰므로 `with_workspace` 안에서 부르면
+/// 앱이 종료됩니다.
+pub fn dispatch(action: &dyn Action, focus: impl FnOnce(&Workspace, &App) -> Option<FocusHandle>, cx: &mut App) {
+    let Some((workspace, window)) = store(cx).workspace.clone() else { return };
+    let _ = window.update(cx, |_, window, cx| {
+        if let Some(focus) = workspace.upgrade().and_then(|w| focus(w.read(cx), cx)) {
+            focus.dispatch_action(action, window, cx);
+        }
+    });
 }
 
 /// 주 창에 알립니다. 세션을 처리하는 중에도 부를 수 있습니다.
@@ -361,6 +373,12 @@ impl Workspace {
             focus: cx.focus_handle(),
             overview: false,
             _tick: tick,
+            // 포커스를 가진 화면이 사라져도 단축키를 쓸 수 있게 합니다. 대화 상자의 포커스는 Root가 되돌립니다.
+            _focus_lost: cx.on_focus_lost(window, |this, window, cx| {
+                if !window.has_active_dialog(cx) {
+                    window.focus(&this.focus, cx);
+                }
+            }),
         };
         this.keep_home(window, cx);
         window.focus(&this.focus, cx);
@@ -439,7 +457,9 @@ impl Workspace {
     ) {
         let found = self.panels(cx).into_iter().find_map(|p| p.view().downcast::<P>().ok());
         let panel = found.unwrap_or_else(|| cx.new(|cx| create(window, cx)));
+        let focus = panel.read(cx).focus_handle(cx);
         self.put(panel, window, cx);
+        window.focus(&focus, cx);
     }
 
     /// 새 탭을 추가하고 앞으로 가져옵니다.
@@ -569,8 +589,8 @@ impl Workspace {
         let hover = cx.theme().secondary_hover;
         let arrow = |name, icon, tip| Button::new(name).small().compact().ghost().icon(icon).tooltip(tip).disabled(!several);
         h_flex()
-            // TitleBar의 자식은 내용보다 좁아지지 않아서, 메뉴와 창 단추가 쓰는 너비를 빼고 직접 정합니다.
-            .w((window.viewport_size().width - px(500.)).clamp(px(120.), px(440.)))
+            // TitleBar의 자식은 내용보다 좁아지지 않아서 너비를 직접 정합니다.
+            .w(menu_bar::fit(window).1)
             .gap_1()
             .child(arrow("previous", IconName::ArrowLeft, "이전 세션 (Ctrl+Shift+Tab)").on_click(
                 cx.listener(|this, _, _, cx| this.cycle(-1, cx)),
@@ -831,18 +851,24 @@ enum Side {
 
 const STRIP_WIDTH: f32 = 38.;
 const SIDE_WIDTHS: std::ops::RangeInclusive<f32> = 180.0..=480.0;
+/// 창이 좁으면 가운데에 이만큼 남도록 옆 패널을 잠시 줄입니다. 저장한 너비는 바꾸지 않습니다.
+const CENTER_WIDTH: f32 = 200.;
+const SIDE_LEAST: f32 = 120.;
 
 impl Workspace {
     /// 다른 패널을 여닫거나 창 크기를 바꿔도 너비가 그대로인 옆 패널입니다.
-    fn side(&self, side: Side, content: AnyView, cx: &App) -> Div {
+    fn side(&self, side: Side, content: AnyView, window: &Window, cx: &App) -> Div {
         let prefs = &store(cx).prefs;
+        let sides = prefs.left_panel.is_some() as u8 + prefs.right_side.is_some() as u8;
+        let room = f32::from(window.viewport_size().width) - STRIP_WIDTH * 2. - CENTER_WIDTH;
+        let most = (room / f32::from(sides.max(1))).max(SIDE_LEAST);
         let width = if side == Side::Left { prefs.left_width } else { prefs.right_width };
         let ring = cx.theme().ring;
         div()
             .relative()
             .flex_none()
             .h_full()
-            .w(px(width.clamp(*SIDE_WIDTHS.start(), *SIDE_WIDTHS.end())))
+            .w(px(width.clamp(*SIDE_WIDTHS.start(), *SIDE_WIDTHS.end()).min(most)))
             .border_color(cx.theme().border)
             .map(|d| if side == Side::Left { d.border_r_1() } else { d.border_l_1() })
             .child(content)
@@ -889,7 +915,8 @@ impl Render for Workspace {
             .key_context("Workspace")
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .on_action(cx.listener(|_, _: &QuickOpen, window, cx| quick_open::open("", window, cx)))
+            // 빠른 실행과 메뉴는 항목을 만들 때 작업 공간을 읽으므로 `cx.listener`를 쓰지 않습니다.
+            .on_action(|_: &QuickOpen, window, cx| quick_open::open("", window, cx))
             .on_action(cx.listener(|_, _: &NewSession, window, cx| editor::open(None, window, cx)))
             .on_action(cx.listener(|_, _: &CloseTab, window, cx| {
                 if let Some(id) = store(cx).active {
@@ -908,9 +935,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|_, _: &ToggleBroadcast, _, cx| toggle_broadcast(cx)))
             .on_action(cx.listener(|this, _: &ToggleOverview, window, cx| this.toggle_overview(window, cx)))
-            .on_action(cx.listener(|this, open: &menu_bar::Open, window, cx| {
-                this.menu.update(cx, |menu, cx| menu.show(open.0, window, cx));
-            }))
+            .on_action({
+                let menu = self.menu.clone();
+                move |open: &menu_bar::Open, window, cx| menu.update(cx, |menu, cx| menu.show(open.0, window, cx))
+            })
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.cycle(-1, cx)))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
@@ -947,9 +975,9 @@ impl Render for Workspace {
                         dialogs::report(result, window, cx);
                     }))
                     .child(self.left_strip(cx))
-                    .when(left, |row| row.child(self.side(Side::Left, self.sidebar.clone().into(), cx)))
+                    .when(left, |row| row.child(self.side(Side::Left, self.sidebar.clone().into(), window, cx)))
                     .child(div().flex_1().min_w_0().h_full().child(center))
-                    .when_some(right, |row, panel| row.child(self.side(Side::Right, panel, cx)))
+                    .when_some(right, |row, panel| row.child(self.side(Side::Right, panel, window, cx)))
                     .child(self.right_strip(cx)),
             )
     }

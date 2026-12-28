@@ -75,7 +75,7 @@ impl Home {
     fn address_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         v_flex()
             .gap_2()
-            .child(h_flex().gap_1().children(PROTOCOLS.map(|p| {
+            .child(h_flex().flex_wrap().gap_1().children(PROTOCOLS.map(|p| {
                 Button::new(p.label())
                     .small()
                     .ghost()

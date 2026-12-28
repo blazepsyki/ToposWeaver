@@ -166,6 +166,8 @@ RDP의 파일 붙여넣기는 서버가 지원해야 합니다. Ubuntu의 xrdp�
 | U11 | `Alt+F`, `Alt+E`, `Alt+S`, `Alt+V`, `Alt+L`, `Alt+H`로 메뉴를 엽니다. terminal이나 원격 화면을 쓰는 중에는 열지 않고 서버로 보냅니다. | 셸과 원격 프로그램이 `Alt` 조합을 씁니다. | 항상 메뉴 열기 | 작음, [menu_bar.rs](../crates/topos-ui-gpui/src/menu_bar.rs)의 `bind_keys` |
 | U12 | `Ctrl+Shift+P`는 세션과 명령을 함께 찾습니다. `>`로 시작하면 명령만 찾습니다. | 세션을 찾는 일이 더 잦습니다. | VS Code처럼 `>`를 채워서 열기 | 작음, [workspace.rs](../crates/topos-ui-gpui/src/workspace.rs) |
 | U13 | 빠른 실행에 저장하지 않은 주소를 넣으면 "새 연결"이 나오고 바로 접속합니다. 포트에 맞는 프로토콜을 앞에 두고, `rdp://`처럼 프로토콜을 쓰면 그것만 보여 줍니다. | 저장하지 않고도 한 번만 접속할 수 있습니다. | 저장한 세션만 찾기 | 작음, [quick_open.rs](../crates/topos-ui-gpui/src/quick_open.rs)의 `targets` |
+| U14 | 창을 좁히면 찾기 칸을 먼저 줄이고, 그다음에 뒤쪽 메뉴부터 `…`로 모읍니다. 모두 모이면 ☰ 하나만 남습니다(2026-12-28). | VS Code와 같은 방식을 원하셨습니다. | 메뉴를 먼저 접고 찾기 칸 남기기 | 작음, [menu_bar.rs](../crates/topos-ui-gpui/src/menu_bar.rs)의 `FINDER` |
+| U15 | 창은 너비 400까지 줄일 수 있습니다. 좁으면 옆 패널을 잠시 줄이고, 넓히면 저장한 너비로 돌아갑니다. | 저장한 너비를 잃지 않습니다. | 좁으면 옆 패널 숨기기 | 작음, [workspace.rs](../crates/topos-ui-gpui/src/workspace.rs)의 `CENTER_WIDTH` |
 
 ## 앱 전체
 

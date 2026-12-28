@@ -93,7 +93,7 @@ fn main() -> anyhow::Result<()> {
             .unwrap_or_else(|| WindowBounds::Windowed(Bounds::centered(None, size(px(1320.), px(840.)), cx)));
         let options = WindowOptions {
             window_bounds: Some(bounds),
-            window_min_size: Some(size(px(760.), px(480.))),
+            window_min_size: Some(size(px(400.), px(480.))),
             focus: !background,
             // 기본값은 비활성 창을 약 30fps로 제한해 옆에 띄워 둔 원격 화면이 끊깁니다.
             inactive_frame_interval: None,
