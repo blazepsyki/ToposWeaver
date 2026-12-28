@@ -40,6 +40,7 @@ Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
 ; 앱은 이 파일이 있으면 설정과 세션을 사용자 폴더에 저장합니다(topos-core의 files.rs).
 Source: "topos_weaver_installed.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Notices}"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "{#Repo}\LICENSE-*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#Repo}\docs\license\LICENSE*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#Repo}\assets\fonts\OFL-1.1.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#Repo}\assets\fonts\D2Coding-LICENSE-NOTICE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion

@@ -301,7 +301,7 @@ terminal을 바꾸면 SSH, Telnet, Serial, 로컬 셸을 모두 확인하고, �
 
 - [ ] [의존성 표](architecture.md#직접-의존성)를 `Cargo.lock`에 맞게 고쳤습니다.
 - [ ] `cargo deny check licenses`와 `cargo deny check advisories`의 결과를 기록했습니다.
-- [ ] [LICENSE](license/LICENSE), [MIT](license/LICENSE-MIT), [Apache-2.0](license/LICENSE-APACHE), [MPL-2.0](license/LICENSE-MPL-2.0) 원문을 배포본에 넣었습니다.
+- [ ] [LICENSE](license/LICENSE), [MIT](../LICENSE-MIT), [Apache-2.0](../LICENSE-APACHE), [MPL-2.0](license/LICENSE-MPL-2.0) 원문을 배포본에 넣었습니다.
 - [ ] [OFL](../assets/fonts/OFL-1.1.txt)과 [D2Coding 고지](../assets/fonts/D2Coding-LICENSE-NOTICE.txt)를 배포본에 넣었습니다.
 - [ ] `serialport` 등 MPL 구성요소의 소스 위치와 수정 여부를 안내했습니다.
 

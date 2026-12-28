@@ -4,7 +4,7 @@
 
 ToposWeaver는 Windows에서 MobaXterm을 대체하는 것을 목표로 하는 Rust 데스크톱 클라이언트입니다. SSH·Telnet·Serial·로컬 셸의 terminal과 RDP·VNC의 원격 화면을 하나의 앱에서 다룹니다. 이전 프로젝트 이름은 kterm입니다. 화면은 GPUI로 만들며 실행 파일은 `topos-weaver-gpui`입니다. 이전 `iced` 앱은 2026-12-24에 지웠고, 소스는 git 이력과 `v0.1.1` 태그에 있습니다.
 
-현재 버전은 **0.2.0-beta.4**(시험판)입니다. 연결, 저장 세션, 파일 전송, SSH 터널, 서버 상태 화면이 있습니다. SSH는 비밀번호, 개인키, agent, 추가 질문(MFA)으로 로그인하고, 모든 원격 접속은 SSH 서버나 프록시를 거칠 수 있습니다. 0.1.2 이후에 추가한 기능은 아직 릴리즈하지 않았으므로 소스에서 빌드해야 합니다. X11과 Unix 도구 등은 없으며, 실제 키보드와 Serial 장비, Windows RDP 서버의 세부 기능은 아직 [확인하지 않았습니다](docs/development-plan.md#직접-확인할-항목).
+현재 버전은 **0.2.0-beta.4**(시험판)입니다. 연결, 저장 세션, 파일 전송, SSH 터널, 서버 상태 화면이 있습니다. SSH는 비밀번호, 개인키, agent, 추가 질문(MFA)으로 로그인하고, 모든 원격 접속은 SSH 서버나 프록시를 거칠 수 있습니다. X11과 Unix 도구 등은 없으며, 실제 키보드와 Serial 장비, Windows RDP 서버의 세부 기능은 아직 [확인하지 않았습니다](docs/development-plan.md#직접-확인할-항목).
 
 ## 문서 안내
 
@@ -20,7 +20,7 @@ ToposWeaver는 Windows에서 MobaXterm을 대체하는 것을 목표로 하는 R
 | [Alacritty 구성요소 재사용 검토](docs/alacritty-integration-review.md) | Rust terminal 후보, 재사용 가능한 API·주변 crate, 교체 경계와 도입 검증 조건입니다. 2026-12-23에 적용했습니다. |
 | [오픈소스 재사용과 UI 구조 검토](docs/ui-and-oss-review.md) | 재사용 후보·라이선스, UI 라이브러리 비교, 프론트엔드·백엔드 분리, 스킨·배치 설계안과 GPUI 시제품 결과입니다. 확정한 화면 구성과 참고한 프로젝트도 있습니다. |
 
-2026-10-06 통합 이전 문서는 [docs/archived](docs/archived)에 원본 그대로 보관했습니다. 과거 기록은 백업에서, 현재 지원 여부는 위 문서에서 확인하시면 됩니다. 라이선스 원문은 [docs/license](docs/license)에 유지합니다.
+2026-10-06 통합 이전 문서는 [docs/archived](docs/archived)에 원본 그대로 보관했습니다. 과거 기록은 백업에서, 현재 지원 여부는 위 문서에서 확인하시면 됩니다. 라이선스는 [아래](#라이선스)에 있습니다.
 
 ## 설치
 
@@ -111,10 +111,27 @@ cargo test --locked
 
 코드는 네 부분입니다. `crates/topos-ui-gpui`는 화면, `crates/topos-protocols`는 연결, `crates/topos-terminal`은 terminal 상태, `crates/topos-core`는 세션·저장·공통 타입·설정·로그입니다. 위 명령은 모두 시험합니다.
 
-2026-12-25 기준 결과는 **135 passed·0 failed·34 ignored**입니다. ignored는 [실서버·로컬 셸 시험](prototypes/README.md#제품-연결-코드-시험)이며 따로 실행합니다. 다른 검사 명령과 최근 결과, 직접 확인할 항목은 [검증](docs/development-plan.md#검증)에 있습니다.
+2026-12-28 기준 결과는 **139 passed·0 failed·35 ignored**입니다. ignored는 [실서버·로컬 셸 시험](prototypes/README.md#제품-연결-코드-시험)이며 따로 실행합니다. 다른 검사 명령과 최근 결과, 직접 확인할 항목은 [검증](docs/development-plan.md#검증)에 있습니다.
+
+## 개인정보
+
+ToposWeaver는 사용자가 접속하도록 지정한 서버와 프록시에만 연결합니다. 사용 기록, 오류, 설정을 개발자나 다른 곳에 보내지 않으며, 광고와 자동 업데이트도 없습니다. 세션, 설정, 로그는 이 PC에만 저장합니다. 저장 위치와 내용은 [설정과 로그](#설정과-로그)에 있습니다.
+
+접속한 서버에는 로그인 정보, 입력한 내용, 주고받는 파일과 클립보드가 전달됩니다. RDP에 접속해 있는 동안에는 클립보드를 공유합니다. VNC의 클립보드 공유는 설정에서 끌 수 있습니다.
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+## 코드 서명 정책 (Code signing policy)
+
+지금 배포하는 파일에는 서명이 없습니다. 서명을 시작하면 이 절에 서명하는 곳과 인증서의 게시자를 적습니다.
+
+- **만드는 곳:** 릴리즈의 설치 프로그램은 이 저장소의 태그에서 [GitHub Actions](.github/workflows/release.yml)로만 만듭니다. 개인 PC에서 만든 파일은 올리지 않습니다.
+- **확인하는 법:** 릴리즈마다 SHA-256 목록(`SHA256SUMS.txt`)을 함께 올립니다.
+- **서명할 파일:** 이 프로젝트의 소스로 만든 실행 파일과 설치 프로그램에만 서명합니다.
+- **역할:** 작성(Author), 검토(Reviewer), 릴리즈 승인(Approver)은 모두 [blazepsyki](https://github.com/blazepsyki)가 맡습니다.
 
 ## 라이선스
 
-ToposWeaver 자체는 `MIT OR Apache-2.0`입니다. [MIT](docs/license/LICENSE-MIT) 또는 [Apache-2.0](docs/license/LICENSE-APACHE)을 선택하여 적용할 수 있으며 [안내 원문](docs/license/LICENSE)을 함께 제공합니다.
+ToposWeaver 자체는 `MIT OR Apache-2.0`입니다. [MIT](LICENSE-MIT)와 [Apache-2.0](LICENSE-APACHE) 중 하나를 골라 적용할 수 있습니다. 따로 밝히지 않고 이 저장소에 보낸 기여에도 같은 두 라이선스를 적용합니다.
 
 의존성·MPL-2.0 배포 점검과 폰트 고지는 [구조와 구현 현황의 라이선스 절](docs/architecture.md#의존성과-라이선스)에 통합했습니다. 포함된 폰트는 D2Coding 1.4.0 일반 Regular이며 [OFL 원문](assets/fonts/OFL-1.1.txt)과 [출처·폰트 고지](assets/fonts/D2Coding-LICENSE-NOTICE.txt)를 함께 제공합니다.
