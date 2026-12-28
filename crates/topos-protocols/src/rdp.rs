@@ -11,7 +11,8 @@ use x509_cert::der::Encode as _;
 use tokio::sync::{mpsc, watch};
 use tokio::sync::mpsc::error::TryRecvError;
 
-use ironrdp::connector::{self, AudioPlaybackMode, BitmapConfig, ConnectionResult, Credentials};
+use ironrdp::connector::{self, AudioPlaybackMode, BitmapConfig, ConnectionResult, ConnectorErrorKind, Credentials};
+use ironrdp::connector::sspi::credssp::NStatusCode;
 use ironrdp::connector::connection_activation::ConnectionActivationState;
 use ironrdp::graphics::image_processing::PixelFormat;
 use ironrdp::pdu::Action;
@@ -1351,6 +1352,7 @@ async fn connect(
     hooks: &Hooks,
 ) -> Result<(ConnectionResult, UpgradedFramed), Stop> {
     let (asking, paused) = watch::channel(false);
+    let domain = config.domain.clone();
     let started = begin(config, &server_name, port, cliprdr_factory, decoder, hooks, &asking);
     let started = within_unless(CONNECT_LIMIT, paused, started).await?;
     let (mut connector, should_upgrade, tls_stream, tls_cert) = started;
@@ -1382,13 +1384,59 @@ async fn connect(
             None,
         )
         .await
-        .map_err(|e| format!("connect_finalize failed: {:?}", e))?
+        .map_err(|e| {
+            warn!("[RDP] 로그인하지 못했습니다: {e:?}");
+            login_error(&e, domain.as_deref())
+        })?
         .into_connected()
         .map_err(|e| format!("connect_finalize failed: {}", e))
     };
     let connection_result = within(CONNECT_LIMIT, finalize).await?;
 
     Ok((connection_result, upgraded_framed))
+}
+
+/// 서버가 로그인을 거부한 이유를 사용자가 고칠 수 있는 말로 바꿉니다. 모르는 이유는 원래 오류를 붙여 알립니다.
+fn login_error(error: &connector::ConnectorError, domain: Option<&str>) -> String {
+    let status = match error.kind() {
+        // NLA를 통과한 뒤에 서버가 거부했습니다.
+        ConnectorErrorKind::AccessDenied => {
+            return "이 계정에는 원격 데스크톱으로 접속할 권한이 없습니다.".to_owned();
+        }
+        ConnectorErrorKind::Credssp(e) => e.nstatus,
+        _ => None,
+    };
+    let text = match status {
+        Some(
+            NStatusCode::LOGON_FAILURE
+            | NStatusCode::NO_SUCH_USER
+            | NStatusCode::WRONG_PASSWORD
+            | NStatusCode::INVALID_ACCOUNT_NAME,
+        ) => {
+            let wrong = "사용자 이름이나 비밀번호가 맞지 않습니다.";
+            // 회사 도메인으로 로그인할 때는 Microsoft 계정 안내가 맞지 않습니다.
+            if domain.is_some_and(|d| !d.eq_ignore_ascii_case("MicrosoftAccount")) {
+                return wrong.to_owned();
+            }
+            return format!(
+                "{wrong} Microsoft 계정이면 사용자 이름을 MicrosoftAccount\\이메일로 쓰고, PIN이 아닌 계정 비밀번호를 입력하세요."
+            );
+        }
+        Some(NStatusCode::PASSWORD_EXPIRED | NStatusCode::PASSWORD_MUST_CHANGE) => {
+            "비밀번호가 만료됐거나 바꿔야 합니다. 서버에서 비밀번호를 바꾼 뒤 다시 접속하세요."
+        }
+        Some(NStatusCode::ACCOUNT_DISABLED) => "사용이 중지된 계정입니다.",
+        Some(NStatusCode::ACCOUNT_LOCKED_OUT) => "로그인에 여러 번 실패해 계정이 잠겼습니다. 잠시 뒤에 다시 시도하세요.",
+        // 비밀번호가 없는 계정도 여기에 해당합니다.
+        Some(NStatusCode::ACCOUNT_RESTRICTION) => {
+            "서버의 계정 제한 때문에 로그인할 수 없습니다. 비밀번호가 없는 계정으로는 접속할 수 없습니다."
+        }
+        Some(NStatusCode::INVALID_LOGON_HOURS) => "지금은 이 계정으로 로그인할 수 없는 시간입니다.",
+        Some(NStatusCode::LOGON_TYPE_NOT_GRANTED) => "이 계정에는 원격 데스크톱으로 접속할 권한이 없습니다.",
+        Some(code) => return format!("서버가 로그인을 거부했습니다(오류 코드 0x{:08X}).", code.0),
+        None => return format!("RDP 로그인을 마치지 못했습니다: {}", error.report()),
+    };
+    text.to_owned()
 }
 
 /// 서버에 접속해 TLS를 시작합니다. 비밀번호는 아직 보내지 않습니다.
@@ -1586,6 +1634,30 @@ mod tests {
         assert_eq!(config.domain.as_deref(), Some("CORP"));
         let Credentials::UsernamePassword { username, .. } = config.credentials else { panic!() };
         assert_eq!(username, "kim");
+    }
+
+    #[test]
+    fn rejected_logins_are_explained() {
+        use connector::sspi::{self, ErrorKind};
+
+        let rejected = |code| {
+            let e = sspi::Error::new_with_nstatus(ErrorKind::InvalidToken, "CredSSP server returned an error status", code);
+            connector::ConnectorError::new("CredSSP", ConnectorErrorKind::Credssp(e))
+        };
+        let wrong = "사용자 이름이나 비밀번호가 맞지 않습니다.";
+        let failure = rejected(NStatusCode::LOGON_FAILURE);
+        assert_eq!(login_error(&failure, Some("CORP")), wrong);
+        for domain in [None, Some("microsoftaccount")] {
+            let text = login_error(&failure, domain);
+            assert!(text.starts_with(wrong) && text.contains(r"MicrosoftAccount\이메일") && text.contains("PIN"), "{text}");
+        }
+        assert!(login_error(&rejected(NStatusCode::ACCOUNT_LOCKED_OUT), None).contains("잠겼습니다"));
+        assert!(login_error(&rejected(NStatusCode::NO_LOGON_SERVERS), None).contains("0xC000005E"));
+        let denied = connector::ConnectorError::new("CredSSP", ConnectorErrorKind::AccessDenied);
+        assert!(login_error(&denied, None).contains("권한이 없습니다"));
+        // 모르는 오류는 원래 내용을 남깁니다.
+        let other = connector::ConnectorError::new("CredSSP", ConnectorErrorKind::Reason("뜻밖의 응답".into()));
+        assert!(login_error(&other, None).contains("뜻밖의 응답"));
     }
 
     fn offered(decoder: Option<Box<dyn H264Decoder>>) -> Vec<CapabilitySet> {

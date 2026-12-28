@@ -13,7 +13,7 @@ GPUI로 만든 새 앱 `topos-weaver-gpui`에서 [확정한 화면 구성](ui-an
 
 | 영역 | 지금 할 수 있는 것 | 아직 할 수 없는 것 |
 |---|---|---|
-| 접속 | SSH, RDP, VNC, Telnet, Serial, 로컬 셸 접속과 서버 지문 확인, SSH 개인키·agent·MFA 로그인, 비밀번호 보관, SSH 세션이나 프록시 경유, Telnet 협상, Serial의 Break·신호 제어, WSL 배포판 선택, RDP의 도메인·H.264·소리·자동 재접속, RDP와 VNC의 클립보드와 접속 중 크기 변경 | Windows RDP 서버와 Serial 장비에서 확인하지 않음, 여러 모니터 |
+| 접속 | SSH, RDP, VNC, Telnet, Serial, 로컬 셸 접속과 서버 지문 확인, SSH 개인키·agent·MFA 로그인, 비밀번호 보관, SSH 세션이나 프록시 경유, Telnet 협상, Serial의 Break·신호 제어, WSL 배포판 선택, RDP의 도메인·H.264·소리·자동 재접속, RDP와 VNC의 클립보드와 접속 중 크기 변경 | Windows RDP 서버는 접속만 확인, Serial 장비에서 확인하지 않음, 여러 모니터 |
 | 화면 | 탭, 분할, 별도 창, 바둑판 배치, 배치 저장과 복원, 동시 입력, 두 테마, 출력 찾기와 기록, 글꼴과 인코딩 선택 | 단축키 설정, 강조 규칙 |
 | 세션 | 저장, 폴더, 태그, 검색, MobaXterm 세션 가져오기, 내보내기 | 공유, 명령줄로 열기 |
 | 서버 작업 | 파일 전송과 이어받기, 권한 변경, 스스로 다시 연결하는 SSH 터널, Linux 서버 상태 | 원격 파일 편집, SCP |
@@ -199,8 +199,8 @@ SSH, Telnet, RDP, VNC, 로컬 셸을 바꾸면 [실서버 시험](../prototypes/
 
 | 검사 | 최근 결과 |
 |---|---|
-| `cargo test --locked` | 2026-12-28, 138 passed·0 failed·34 ignored입니다. ignored는 실서버 시험입니다. |
-| 실서버 시험 | 2026-12-28, 33건 모두 통과했습니다. OpenSSH(경유 포함), Telnet 서버 두 종류(GNU inetutils, netkit), 이 컴퓨터에서 바로 닿지 않는 SSH 서버, 프록시(tinyproxy, microsocks), xrdp(GFX를 켠 경우와 끈 경우), FreeRDP(H.264), TigerVNC, NLA 시험 서버, 로컬 셸(WSL 포함)이 대상입니다. |
+| `cargo test --locked` | 2026-12-28, 139 passed·0 failed·35 ignored입니다. ignored는 실서버 시험입니다. |
+| 실서버 시험 | 2026-12-28, 34건 모두 통과했습니다. OpenSSH(경유 포함), Telnet 서버 두 종류(GNU inetutils, netkit), 이 컴퓨터에서 바로 닿지 않는 SSH 서버, 프록시(tinyproxy, microsocks), xrdp(GFX를 켠 경우와 끈 경우), FreeRDP(H.264), TigerVNC, NLA 시험 서버, 로컬 셸(WSL 포함)이 대상입니다. |
 | clippy·UI 의존성·license·릴리즈 빌드 | 2026-12-28에 통과했습니다. clippy 경고는 없습니다. |
 | `cargo deny check advisories` | 2026-12-28에 통과했습니다. 관리되지 않는다는 권고 4건은 이유를 적고 제외했습니다([A6](decisions.md#앱-전체)). |
 | GitHub CI | 2026-12-28, `master`의 `d2a72fe`에서 Windows CI와 License Check가 성공했습니다. |
@@ -216,7 +216,8 @@ M1(2026-12-25에 뒤로 미뤘습니다):
 
 - [ ] terminal의 한글 입력, Ctrl+C, 단축키, 붙여넣기
 - [ ] 실제 키보드의 `Alt` 단축키로 메뉴 열기(한글 입력 상태 포함), RDP·VNC 화면 위에서 메뉴 열기
-- [ ] Windows RDP 서버의 접속, 한/영 전환, 한자 변환
+- [x] Windows RDP 서버의 접속(2026-12-28, 다른 PC에서 Windows 11로 사용자가 직접)
+- [ ] Windows RDP 서버의 한/영 전환, 한자 변환
 - [ ] Windows RDP 서버의 화면에 비거나 깨진 곳이 없는지(GFX 켬)
 - [ ] Windows RDP 서버와 글·파일 주고받기(보내기, 원격에서 복사해 받기)
 - [x] 평소에 쓰는 SSH agent로 로그인(2026-12-26, Bitwarden으로 사용자가 직접)
@@ -261,7 +262,7 @@ M3:
 | FreeRDP shadow 3.34(Debian sid, WSL) | H.264 화면과 도메인을 넣은 NLA 로그인을 확인했습니다. | 확인하지 않았습니다. |
 | TigerVNC(Ubuntu, WSL) | 확인했습니다. 한/영 전환도 됩니다. | 클립보드(한글·이모지, 양방향)와 크기 변경을 확인했습니다. |
 | x11vnc 0.9.17(Ubuntu, WSL) | 확인했습니다. | 이 PC에서 복사한 한글을 붙여넣을 수 있습니다. 서버에서 복사한 한글은 서버가 기호로 바꿔 보냅니다. 크기 변경은 서버가 지원하지 않습니다. |
-| Windows RDP | 새 앱에서 확인하지 않았습니다. | 확인하지 않았습니다. |
+| Windows RDP(Windows 11) | NLA 로그인과 접속을 확인했습니다. 한/영 전환과 한자 변환, 화면이 비거나 깨지는지는 확인하지 않았습니다. | 확인하지 않았습니다. |
 | Windows의 OpenSSH | 확인하지 않았습니다. | 해당 없음 |
 | TightVNC·UltraVNC·RealVNC | 확인하지 않았습니다. | 확인하지 않았습니다. |
 
@@ -355,7 +356,7 @@ installer/build.ps1
 | 26 | 로컬 셸·외부 Unix 환경 | 기본 구현 | CMD, PowerShell, Git Bash, WSL 배포판을 고릅니다. | K16 |
 | 27 | Telnet | 기본 구현 | 협상, 줄 끝과 echo 설정, Break가 됩니다. 네트워크 장비에서 확인하지 않았습니다. | K16 |
 | 28 | Serial | 부분 구현 | 송수신, 흐름 제어, Break, 신호 제어, 장치 분리를 구현했습니다. 장비에서 확인하지 않았습니다. | K16 |
-| 29 | RDP 화면·키보드·마우스 | 부분 구현 | xrdp와 FreeRDP에서 확인했습니다. GFX는 RemoteFX Progressive와 H.264를 확인했습니다. Windows 서버에서 확인하지 않았습니다. | K15 |
+| 29 | RDP 화면·키보드·마우스 | 부분 구현 | xrdp와 FreeRDP에서 확인했습니다. GFX는 RemoteFX Progressive와 H.264를 확인했습니다. Windows 서버는 접속만 확인했습니다. | K15 |
 | 30 | RDP NLA·도메인·인증서 | 기본 구현 | NLA, 도메인, 인증서 지문 확인이 됩니다. | K15 |
 | 31 | RDP clipboard·소리 | 부분 구현 | 글과 파일, 소리를 지원합니다. 파일 붙여넣기는 확인하지 않았습니다. | K15 |
 | 32 | RDP 드라이브·프린터·포트·smartcard | 미구현 | | K27 |

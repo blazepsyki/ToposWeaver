@@ -609,5 +609,17 @@ async fn nla_login_and_wrong_password() {
     let mut c = connect("wrong-password".to_owned());
     c.run_until(WAIT, |_| false).await;
     assert!(c.input.is_none(), "틀린 비밀번호로 연결됨");
+    println!("NLA 시험 서버: {:?}", c.ended);
     assert!(c.ended.is_some_and(|e| e != "disconnected"), "실패 이유가 표시되지 않음");
+}
+
+/// Windows처럼 거부한 이유를 코드로 보내는 서버입니다. 화면에는 영문 오류 대신 안내가 나와야 합니다.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "prototypes/wsl-server/h264.sh로 만든 서버가 필요합니다"]
+async fn rdp_h264_server_rejects_a_wrong_password() {
+    let port = port("TOPOS_TEST_SHADOW_PORT", "33891");
+    let mut c = rdp_as(r"CORP\tester", port, (1280, 720), "wrong-password", &SettingsData::default(), direct());
+    c.run_until(WAIT, |_| false).await;
+    assert!(c.input.is_none(), "틀린 비밀번호로 연결됨");
+    assert_eq!(c.ended.as_deref(), Some("사용자 이름이나 비밀번호가 맞지 않습니다."));
 }

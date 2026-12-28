@@ -4,7 +4,7 @@
 
 ToposWeaver는 Windows에서 MobaXterm을 대체하는 것을 목표로 하는 Rust 데스크톱 클라이언트입니다. SSH·Telnet·Serial·로컬 셸의 terminal과 RDP·VNC의 원격 화면을 하나의 앱에서 다룹니다. 이전 프로젝트 이름은 kterm입니다. 화면은 GPUI로 만들며 실행 파일은 `topos-weaver-gpui`입니다. 이전 `iced` 앱은 2026-12-24에 지웠고, 소스는 git 이력과 `v0.1.1` 태그에 있습니다.
 
-현재 버전은 **0.2.0-beta.3**(시험판)입니다. 연결, 저장 세션, 파일 전송, SSH 터널, 서버 상태 화면이 있습니다. SSH는 비밀번호, 개인키, agent, 추가 질문(MFA)으로 로그인하고, 모든 원격 접속은 SSH 서버나 프록시를 거칠 수 있습니다. 0.1.2 이후에 추가한 기능은 아직 릴리즈하지 않았으므로 소스에서 빌드해야 합니다. X11과 Unix 도구 등은 없으며, 실제 키보드, Windows RDP 서버, Serial 장비에서는 아직 [확인하지 않았습니다](docs/development-plan.md#직접-확인할-항목).
+현재 버전은 **0.2.0-beta.3**(시험판)입니다. 연결, 저장 세션, 파일 전송, SSH 터널, 서버 상태 화면이 있습니다. SSH는 비밀번호, 개인키, agent, 추가 질문(MFA)으로 로그인하고, 모든 원격 접속은 SSH 서버나 프록시를 거칠 수 있습니다. 0.1.2 이후에 추가한 기능은 아직 릴리즈하지 않았으므로 소스에서 빌드해야 합니다. X11과 Unix 도구 등은 없으며, 실제 키보드와 Serial 장비, Windows RDP 서버의 세부 기능은 아직 [확인하지 않았습니다](docs/development-plan.md#직접-확인할-항목).
 
 ## 문서 안내
 
@@ -64,7 +64,7 @@ cargo build --release --locked
 | Telnet | 협상(터미널 종류, 화면 크기, echo), 줄 끝과 echo 설정, 한 줄 편집, Break입니다. | 평문 통신입니다. 네트워크 장비에서 확인하지 않았습니다. |
 | Serial | 송수신과 data bits·stop bits·parity·흐름 제어, 포트 목록, 줄 끝과 echo 설정, Break, DTR·RTS 제어와 신호 표시, 장치 분리 안내와 선택적 다시 연결입니다. | 실제 장비에서 확인하지 않았습니다. |
 | 로컬 셸 | CMD·PowerShell·Git Bash·WSL 배포판 탐지, 셸·인자 저장, PTY 입출력·resize입니다. | Unix 도구는 들어 있지 않습니다. |
-| RDP | TLS/CredSSP, 인증서 지문 확인, bitmap·RemoteFX·GFX(H.264 포함), 도메인 로그인, 화면·입력, 접속 중 크기 변경, 클립보드(글·파일), 소리, 선택적 자동 재접속입니다. | Windows 서버에서 확인하지 않았습니다. 여러 모니터와 드라이브·프린터 연결은 지원하지 않습니다. |
+| RDP | TLS/CredSSP, 인증서 지문 확인, bitmap·RemoteFX·GFX(H.264 포함), 도메인 로그인, 화면·입력, 접속 중 크기 변경, 클립보드(글·파일), 소리, 선택적 자동 재접속입니다. | Windows 서버는 접속만 확인했습니다. 여러 모니터와 드라이브·프린터 연결은 지원하지 않습니다. |
 | VNC | ZRLE·Tight(JPEG 포함)·Raw 협상, CopyRect·커서·view-only, 접속 제한 시간·자동 재시도, 글 클립보드, 크기 변경입니다. | TigerVNC와 x11vnc에서만 확인했습니다. |
 | 연결 경로 | 저장한 SSH 세션이나 SOCKS5·HTTP 프록시를 거쳐 SSH, SFTP, Telnet, RDP, VNC에 접속합니다. 거치는 서버마다 확인하고 로그인합니다. | SOCKS4, HTTPS 프록시, Windows 통합 인증은 지원하지 않습니다. |
 | 비밀번호 | 접속 창에서 저장을 고른 값만 Windows 자격 증명 관리자에 보관합니다. | 다른 PC로 옮길 수 없습니다. |
