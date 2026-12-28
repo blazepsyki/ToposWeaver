@@ -298,9 +298,10 @@ async fn telnet_negotiates_and_edits_korean() {
         s.wait("이름 묻기", |s| s.text().trim_end().ends_with("login:")).await;
         s.line("tester");
         s.wait("비밀번호 묻기", |s| s.text().trim_end().ends_with("Password:")).await;
+        // 로그인하면 환영 글이 길어 이 줄이 화면 밖으로 밀려날 수 있습니다.
+        assert!(s.text().contains("login: tester\n"), "{port}: 이름이 한 번만 보여야 합니다.\n{}", s.text());
         s.line(&password);
         s.wait("셸", |s| s.text().trim_end().ends_with('$')).await;
-        assert!(s.text().contains("login: tester\n"), "{port}: 이름이 한 번만 보여야 합니다.\n{}", s.text());
         assert!(!s.text().contains(&password), "{port}: 비밀번호가 보입니다.");
 
         s.session.resize_terminal(20, 90);
