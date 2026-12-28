@@ -17,6 +17,7 @@ use topos_core::tunnel::{Tunnel, TunnelKind};
 
 use crate::live_tests::{env, login, port, through_ssh, trust};
 use crate::Hooks;
+use crate::edit::Saved;
 use crate::route::{Hop, Proxy, Route};
 use crate::ssh_auth::Prompts;
 use crate::sftp::{CANCELLED, Progress, RemotePath, Sftp, join};
@@ -96,6 +97,108 @@ async fn sftp_goes_through_a_gateway() {
     sftp_session("gateway", client).await;
 }
 
+/// SFTP가 없는 서버입니다. BusyBox의 명령만 있는 쪽은 `busybox`입니다.
+async fn without_sftp(user: &str, busybox: bool) -> Client {
+    let password = std::env::var("TOPOS_TEST_PASSWORD").unwrap();
+    let login = Login { port: if busybox { 33826 } else { 33825 }, ..login(user, &password) };
+    Client::connect(login, Route::default(), trust(), Prompts::default()).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn scp_moves_folders_both_ways() {
+    sftp_session("scp", without_sftp("tester", false).await).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn scp_works_with_busybox() {
+    let client = without_sftp("tester", true).await;
+    assert!(client.exec("ls --help 2>&1").await.unwrap().contains("BusyBox"));
+    sftp_session("busybox", client).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn scp_ignores_the_greeting_of_another_shell() {
+    let client = without_sftp("noisy", false).await;
+    assert!(client.exec("true").await.unwrap().contains("Welcome"));
+    let sftp = Sftp::open(&client).await.unwrap();
+    assert!(sftp.is_scp());
+    let home = sftp.canonicalize(".".to_owned()).await.unwrap();
+    assert_eq!(home.to_string_lossy(), "/home/noisy");
+    let path = join(&home, "it's $HOME `ls` 한글!");
+    sftp.save(&path, None, b"1").await.unwrap();
+    assert_eq!(sftp.read(&path).await.unwrap(), b"1");
+    let entry = sftp.list(&home).await.unwrap().into_iter().find(|e| e.path == path).expect("파일이 목록에 없음");
+    sftp.remove(&entry).await.unwrap();
+    assert!(sftp.list(&home).await.unwrap().iter().all(|e| e.path != path));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn edited_files_are_saved() {
+    for (name, client) in
+        [("sftp", client().await), ("scp", without_sftp("tester", false).await), ("busybox", without_sftp("tester", true).await)]
+    {
+        println!("{name}");
+        edit_session(name, client).await;
+    }
+}
+
+async fn edit_session(name: &str, client: Client) {
+    let sftp = Sftp::open(&client).await.unwrap();
+    assert_eq!(sftp.is_scp(), name != "sftp");
+    let run = async |command: &str| client.exec(command).await.unwrap();
+    let base = format!("/home/tester/topos-edit-{name}-{}", std::process::id());
+    let at = |file: &str| RemotePath::from(format!("{base}/{file}"));
+    run(&format!("mkdir -p '{base}/닫힌 폴더'; cd '{base}'; printf old > '설정 파일'; chmod 4751 '설정 파일'; ln -s '설정 파일' link; \
+                  printf old > '닫힌 폴더/a'; chmod 555 '닫힌 폴더'")).await;
+
+    // 링크로 열어도 링크는 남고 가리키는 파일이 바뀝니다. 권한도 그대로입니다.
+    let old = sftp.read(&at("link")).await.unwrap();
+    assert_eq!(old, b"old");
+    assert_eq!(sftp.save(&at("link"), Some(&old), "새 내용\n".as_bytes()).await, Ok(Saved::Done));
+    let look = format!("cd '{base}'; cat '설정 파일'; stat -c '%a %U' '설정 파일'; readlink link; ls -A | wc -l");
+    // 그냥 쓰면 커널이 setuid를 지웁니다.
+    let mode = if sftp.is_scp() { "751" } else { "4751" };
+    assert_eq!(run(&look).await, format!("새 내용\n{mode} tester\n설정 파일\n3\n"));
+
+    // 새 파일을 만들 수 없는 폴더에 있는 파일도 고칩니다.
+    assert_eq!(sftp.save(&at("닫힌 폴더/a"), Some(b"old"), b"").await, Ok(Saved::Done));
+    assert_eq!(sftp.read(&at("닫힌 폴더/a")).await.unwrap(), b"");
+    // 소유자가 다른 파일은 소유자가 그대로 남습니다.
+    let shared = RemotePath::from("/srv/topos/shared".to_owned());
+    assert_eq!(sftp.save(&shared, None, name.as_bytes()).await, Ok(Saved::Done));
+    assert_eq!(run("cat /srv/topos/shared; stat -c ' %a %U' /srv/topos/shared; ls -A /srv/topos").await, format!("{name} 666 root\nshared\n"));
+
+    // 서버에서 바뀌었거나 없어졌으면 저장하지 않습니다.
+    run(&format!("printf theirs > '{base}/설정 파일'")).await;
+    assert_eq!(sftp.save(&at("설정 파일"), Some("새 내용\n".as_bytes()), b"mine").await, Ok(Saved::Changed));
+    assert_eq!(sftp.read(&at("설정 파일")).await.unwrap(), b"theirs");
+    assert_eq!(sftp.save(&at("없음"), Some(b"x"), b"y").await, Ok(Saved::Missing));
+    assert_eq!(sftp.save(&at("없음"), None, b"y").await, Ok(Saved::Done));
+    assert_eq!(sftp.read(&at("없음")).await.unwrap(), b"y");
+    let denied = sftp.save(&RemotePath::from("/etc/hostname".to_owned()), None, b"").await;
+    assert_eq!(denied.unwrap_err(), "권한이 없습니다.");
+    sftp.save(&at("닫힌 폴더"), None, b"").await.unwrap_err();
+    assert!(sftp.read(&RemotePath::from("/dev/zero".to_owned())).await.unwrap_err().contains("보통 파일"));
+
+    // 저장하는 도중에 끊겨도 원본이 남습니다.
+    let cut = Login { port: match name { "sftp" => account().port, "scp" => 33825, _ => 33826 }, ..account() };
+    let cut = Client::connect(cut, Route::default(), trust(), Prompts::default()).await.unwrap();
+    let other = Sftp::open(&cut).await.unwrap();
+    let (big, path) = (vec![b'x'; 200_000_000], at("설정 파일"));
+    let (saved, ()) = tokio::join!(other.save(&path, None, &big), async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        cut.close().await;
+    });
+    println!("저장하다가 끊김: {}", saved.unwrap_err());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(sftp.read(&path).await.unwrap(), b"theirs");
+    run(&format!("chmod 755 '{base}/닫힌 폴더'; rm -rf '{base}'")).await;
+}
+
 /// 이 컴퓨터에서 바로 닿지 않는 서버에 실제 프록시와 SSH 서버를 거쳐 접속합니다.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "실제 SSH 서버와 프록시가 필요합니다"]
@@ -131,6 +234,7 @@ async fn hidden_server_is_reached_through_real_proxies() {
 
 async fn sftp_session(name: &str, client: Client) {
     let sftp = Sftp::open(&client).await.unwrap();
+    assert_eq!(sftp.is_scp(), matches!(name, "scp" | "busybox"));
     let home = sftp.canonicalize(".".to_owned()).await.unwrap();
     let base = join(&home, format!("topos-live-{name}-{}", std::process::id()));
     client.exec(&format!("rm -rf '{base}'")).await.unwrap();

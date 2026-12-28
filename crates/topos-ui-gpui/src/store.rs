@@ -16,6 +16,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use topos_protocols::ssh_auth::{Prompt, Prompts};
 use topos_protocols::trust::{Question, Trust};
 
+use crate::edits::Edits;
 use crate::live::Live;
 use crate::theme;
 use crate::transfer::Transfers;
@@ -52,6 +53,8 @@ pub struct Prefs {
     /// 앱을 시작할 때 지난번 배치를 엽니다.
     pub restore_layout: bool,
     pub confirm_paste: bool,
+    /// 서버의 파일을 편집할 프로그램입니다. 없으면 메모장을 씁니다.
+    pub editor: Option<PathBuf>,
     pub left_panel: Option<LeftPanel>,
     pub right_side: Option<RightPanel>,
     pub left_width: f32,
@@ -69,6 +72,7 @@ impl Default for Prefs {
             confirm_close: true,
             restore_layout: false,
             confirm_paste: true,
+            editor: None,
             left_panel: Some(LeftPanel::Sessions),
             right_side: None,
             left_width: 260.,
@@ -93,6 +97,7 @@ pub struct Store {
     pub previous: Option<Layout>,
     pub tunnels: Entity<Tunnels>,
     pub transfers: Entity<Transfers>,
+    pub edits: Entity<Edits>,
     pub trust: Trust,
     /// 서버를 믿을지 묻는 요청입니다. 주 창이 가져가 처리합니다.
     pub questions: Option<UnboundedReceiver<Question>>,
@@ -154,6 +159,7 @@ impl Store {
             layouts,
             tunnels: cx.new(|_| Tunnels::new()),
             transfers: cx.new(|_| Transfers::default()),
+            edits: cx.new(|_| Edits::default()),
             trust: Trust::new(Some(ask)),
             questions: Some(questions),
             prompts: Prompts::new(prompt, Some(vault.clone())),

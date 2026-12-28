@@ -189,6 +189,17 @@ impl SettingsView {
             .detach();
     }
 
+    fn choose_editor(window: &mut Window, cx: &mut App) {
+        let options = PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("편집기 선택".into()) };
+        let chosen = cx.prompt_for_paths(options);
+        window
+            .spawn(cx, async move |cx| {
+                let Ok(Ok(Some(paths))) = chosen.await else { return };
+                let _ = cx.update(|window, cx| Self::change(window, cx, |p| p.editor = paths.into_iter().next()));
+            })
+            .detach();
+    }
+
     fn rows(&self, cx: &mut Context<Self>) -> Vec<Row> {
         let prefs = store(cx).prefs.clone();
         // 줄이기, 지금 값, 늘리기 순서로 둡니다.
@@ -307,6 +318,23 @@ impl SettingsView {
                     Self::change(window, cx, |p| p.confirm_paste = on);
                 })
                 .into_any_element(),
+        ));
+        let editor = h_flex()
+            .gap_1()
+            .child(Button::new("choose-editor").small().icon(IconName::SquarePen).label("프로그램 선택").on_click(
+                |_, window, cx| Self::choose_editor(window, cx),
+            ))
+            .when(prefs.editor.is_some(), |d| {
+                d.child(Button::new("default-editor").small().ghost().label("기본값").on_click(|_, window, cx| {
+                    Self::change(window, cx, |p| p.editor = None);
+                }))
+            });
+        let program = prefs.editor.as_ref().map_or("메모장".into(), |p| p.display().to_string());
+        rows.push(row(
+            Category::Behavior,
+            "원격 파일을 편집할 프로그램",
+            &format!("서버의 파일을 이 프로그램으로 열고, 저장하면 서버에 올립니다. 지금: {program}"),
+            editor.into_any_element(),
         ));
         for (i, entry) in self.kept.iter().enumerate() {
             let (kind, account) = entry.label();

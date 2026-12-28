@@ -1,5 +1,5 @@
 #!/bin/bash
-# 시험 전용 WSL 배포판 안에서 root로 실행합니다. SSH(33822), Telnet(33823과 33824), xrdp(33890),
+# 시험 전용 WSL 배포판 안에서 root로 실행합니다. SSH(33822), SFTP가 없는 SSH(33825와 33826), Telnet(33823과 33824), xrdp(33890),
 # TigerVNC(35920)와 그 화면을 함께 보여 주는 x11vnc(35921)를 127.0.0.1에만 엽니다.
 set -e
 [ "$WSL_DISTRO_NAME" = topos-rdp-test ] || { echo "topos-rdp-test 배포판에서만 실행합니다."; exit 1; }
@@ -11,7 +11,7 @@ apt-get update -qq
 apt-get install -y -qq --no-install-recommends openssh-server putty-tools xrdp xorgxrdp tigervnc-standalone-server tigervnc-tools x11vnc openbox \
   pipewire pipewire-bin pipewire-pulse wireplumber pipewire-module-xrdp pulseaudio-utils \
   ibus ibus-hangul ibus-gtk3 fonts-nanum dbus-x11 x11-utils x11-xkb-utils x11-xserver-utils xauth \
-  python3-gi gir1.2-gtk-3.0 locales tinyproxy-bin microsocks iproute2 inetutils-telnetd >/tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; exit 1; }
+  python3-gi gir1.2-gtk-3.0 locales tinyproxy-bin microsocks iproute2 inetutils-telnetd busybox-static tcsh >/tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; exit 1; }
 locale-gen ko_KR.UTF-8 >/dev/null
 
 id tester >/dev/null 2>&1 || useradd -m -s /bin/bash tester
@@ -117,6 +117,35 @@ ExecStopPost=-/usr/sbin/ip netns del inner
 [Install]
 WantedBy=multi-user.target
 U
+# SFTP가 없는 SSH 서버 두 개입니다. 33826은 공유기처럼 BusyBox의 명령만 씁니다.
+rm -rf /opt/busybox; install -d /opt/busybox
+for a in $(/bin/busybox --list); do ln -s /bin/busybox /opt/busybox/$a; done
+ln -sf /usr/bin/scp /opt/busybox/scp
+for n in 33825 33826; do cat > /etc/ssh/topos-$n.conf <<C
+Port $n
+ListenAddress 127.0.0.1
+PidFile none
+PermitRootLogin no
+UsePAM yes
+PasswordAuthentication yes
+C
+cat > /etc/systemd/system/topos-scp-$n.service <<U
+[Service]
+ExecStartPre=/bin/mkdir -p /run/sshd
+ExecStart=/usr/sbin/sshd -D -f /etc/ssh/topos-$n.conf
+[Install]
+WantedBy=multi-user.target
+U
+done
+echo 'SetEnv PATH=/opt/busybox' >> /etc/ssh/topos-33826.conf
+# 로그인 셸이 sh와 다르고, 명령만 실행할 때도 안내문을 출력하는 계정입니다.
+id noisy >/dev/null 2>&1 || useradd -m -s /bin/tcsh noisy
+echo "noisy:$PW" | chpasswd
+echo 'echo "Welcome (안내문)"' > /home/noisy/.cshrc
+chown noisy: /home/noisy/.cshrc
+# tester가 고칠 수 있지만 소유자는 root인 파일입니다.
+install -d -o tester -g tester /srv/topos
+install -m 666 -o root -g root /dev/null /srv/topos/shared
 # 만든 곳이 다른 Telnet 서버 두 가지입니다(inetutils, netkit). 패키지끼리 충돌해 netkit은 실행 파일만 씁니다.
 systemctl disable -q --now inetutils-inetd 2>/dev/null || true   # 모든 주소에 23번을 엽니다.
 (cd /tmp && rm -rf netkit && apt-get download -qq telnetd-ssl 2>/dev/null && dpkg -x telnetd-ssl_*.deb netkit && rm telnetd-ssl_*.deb)
@@ -157,6 +186,6 @@ WantedBy=multi-user.target
 U
 rm -f /usr/sbin/policy-rc.d
 systemctl daemon-reload
-systemctl enable -q ssh topos-x11 topos-vnc topos-x11vnc xrdp xrdp-sesman topos-inner topos-http-proxy topos-socks-proxy topos-telnet-33823.socket topos-telnet-33824.socket
-systemctl restart ssh topos-x11 xrdp-sesman xrdp topos-vnc topos-x11vnc topos-inner topos-http-proxy topos-socks-proxy topos-telnet-33823.socket topos-telnet-33824.socket
+systemctl enable -q ssh topos-x11 topos-vnc topos-x11vnc xrdp xrdp-sesman topos-inner topos-http-proxy topos-socks-proxy topos-scp-33825 topos-scp-33826 topos-telnet-33823.socket topos-telnet-33824.socket
+systemctl restart ssh topos-x11 xrdp-sesman xrdp topos-vnc topos-x11vnc topos-inner topos-http-proxy topos-socks-proxy topos-scp-33825 topos-scp-33826 topos-telnet-33823.socket topos-telnet-33824.socket
 echo 준비됐습니다.

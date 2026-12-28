@@ -16,7 +16,7 @@ use crate::live::{self, Place, Server};
 use crate::pane::{At, Fs, Pane, PaneEvent, spawn};
 use crate::store::{Store, store};
 use crate::transfer::{self, Finished, Work};
-use crate::{files_tab, paint};
+use crate::{edits, files_tab, paint};
 
 struct View {
     pane: Entity<Pane>,
@@ -35,9 +35,10 @@ pub struct Files {
 
 impl Files {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let transfers = store(cx).transfers.clone();
+        let (transfers, edits) = (store(cx).transfers.clone(), store(cx).edits.clone());
         let subs = vec![
             cx.observe_global::<Store>(|_, cx| cx.notify()),
+            cx.observe(&edits, |_, _, cx| cx.notify()),
             cx.observe(&transfers, |_, _, cx| cx.notify()),
             cx.subscribe_in(&transfers, window, |this, _, _: &Finished, window, cx| {
                 if let Some(view) = store(cx).active.and_then(|id| this.views.get(&id)) {
@@ -63,6 +64,12 @@ impl Files {
         let sub = cx.subscribe_in(&pane, window, |this, _, event: &PaneEvent, window, cx| match event {
             PaneEvent::Copy => this.download(window, cx),
             PaneEvent::DropFiles(paths) => this.upload(paths.clone(), window, cx),
+            PaneEvent::Edit(entry) => {
+                let Some((server, pane)) = this.pane(cx) else { return };
+                if let Some(fs) = pane.read(cx).fs().cloned() {
+                    edits::open(server, &fs, entry.clone(), window, cx);
+                }
+            }
             PaneEvent::Move | PaneEvent::Switch | PaneEvent::DropRows(_) => {}
         });
         let opened = spawn(cx, async move { Sftp::open(&client).await });
@@ -134,10 +141,13 @@ impl Render for Files {
         let muted = cx.theme().muted_foreground;
         let live = store(cx).active.and_then(|id| store(cx).live(id)).cloned();
         let page = v_flex().size_full().bg(cx.theme().sidebar);
-        let hint = |text: &'static str| div().p_3().text_sm().text_color(muted).child(text);
+        // 터미널을 닫아도 편집과 전송은 이어지므로 목록을 늘 보여 줍니다.
+        let lists = (edits::list(cx), transfer::list(cx));
+        let finish = move |page: Div| page.children(lists.0).children(lists.1);
+        let hint = |text: &'static str| div().flex_1().min_h_0().p_3().text_sm().text_color(muted).child(text);
         let title = div().text_sm().child("원격 파일");
         let Some(live) = live.filter(|l| l.read(cx).protocol() == Protocol::Ssh) else {
-            return page.child(h_flex().p_3().pb_0().child(title)).child(hint("SSH 세션을 고르면 서버의 파일을 보여 줍니다."));
+            return finish(page.child(h_flex().p_3().pb_0().child(title)).child(hint("SSH 세션을 고르면 서버의 파일을 보여 줍니다.")));
         };
         let live = live.read(cx);
         let (id, since) = (live.id, live.since);
@@ -150,20 +160,21 @@ impl Render for Files {
             .child(paint::status_dot(live, cx))
             .child(div().flex_1().min_w_0().truncate().text_xs().text_color(muted).child(live.name.clone()));
         if live.ssh.is_none() {
-            return page.child(head).child(hint("연결되면 서버의 파일을 보여 줍니다."));
+            return finish(page.child(head).child(hint("연결되면 서버의 파일을 보여 줍니다.")));
         }
         let Some(view) = self.views.get(&id).filter(|v| v.since == since) else {
             cx.defer_in(window, move |this, window, cx| this.open(id, window, cx));
-            return page.child(head);
+            return finish(page.child(head).child(div().flex_1()));
         };
         if let Some(e) = &view.error {
-            return page.child(head).child(div().p_3().text_sm().text_color(cx.theme().danger).child(e.clone()));
+            let error = div().flex_1().min_h_0().p_3().text_sm().text_color(cx.theme().danger).child(e.clone());
+            return finish(page.child(head).child(error));
         }
         let pane = view.pane.clone();
         let chosen = !pane.read(cx).selection().is_empty();
         let tool = |name: &'static str, icon, tip: &'static str| Button::new(name).xsmall().ghost().icon(icon).tooltip(tip);
         use gpui_component::Disableable as _;
-        page.child(
+        finish(page.child(
             head.child(tool("upload", IconName::Upload, "파일 보내기 (탐색기에서 끌어다 놓아도 됩니다)").on_click(
                 cx.listener(|this, _, window, cx| this.choose_upload(window, cx)),
             ))
@@ -180,7 +191,6 @@ impl Render for Files {
                 files_tab::open(Place::Live(id), window, cx)
             })),
         )
-        .child(div().flex_1().min_h_0().child(pane))
-        .children(transfer::list(cx))
+        .child(div().flex_1().min_h_0().child(pane)))
     }
 }

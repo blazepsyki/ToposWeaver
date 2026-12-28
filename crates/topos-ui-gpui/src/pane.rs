@@ -175,6 +175,8 @@ pub enum PaneEvent {
     /// 고른 항목을 다른 쪽으로 보냅니다.
     Copy,
     Move,
+    /// 서버의 파일을 편집기로 엽니다.
+    Edit(Entry),
     /// 다른 쪽 목록으로 옮겨 갑니다.
     Switch,
     /// 탐색기에서 끌어다 놓은 파일입니다.
@@ -375,9 +377,28 @@ impl Pane {
     }
 
     fn enter(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = self.rows.get(ix).filter(|r| r.dir) {
-            self.go(row.at.clone(), None, window, cx);
+        match self.rows.get(ix) {
+            Some(row) if row.dir => self.go(row.at.clone(), None, window, cx),
+            Some(row) => {
+                if let Some(entry) = row.entry() {
+                    cx.emit(PaneEvent::Edit(entry));
+                }
+            }
+            None => {}
         }
+    }
+
+    /// 고른 파일 하나를 편집합니다.
+    pub fn edit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.editable() {
+            cx.emit(PaneEvent::Edit(row));
+        }
+    }
+
+    /// 편집할 수 있는 항목 하나만 골랐으면 반환합니다. 이 컴퓨터의 파일은 다루지 않습니다.
+    fn editable(&self) -> Option<Entry> {
+        let one = self.selected.first().filter(|_| self.selected.len() == 1);
+        self.rows.get(*one?).filter(|r| !r.dir)?.entry()
     }
 
     // ── 바꾸기 ──────────────────────────────────────────────────────────
@@ -556,6 +577,7 @@ impl Pane {
             "enter" => self.enter(self.cursor, window, cx),
             "backspace" => self.up(window, cx),
             "f2" => self.rename(window, cx),
+            "f4" => self.edit(window, cx),
             "f5" => cx.emit(PaneEvent::Copy),
             "f6" => cx.emit(PaneEvent::Move),
             "f7" => self.create_dir(window, cx),
@@ -627,7 +649,8 @@ impl Pane {
         };
         let (copy, icon) = if remote { ("받기 (F5)", IconName::Download) } else { ("서버로 보내기 (F5)", IconName::Upload) };
         menu.when(count > 0, |menu| {
-            menu.item(item(copy, icon, |_, _, cx| cx.emit(PaneEvent::Copy)))
+            menu.when(pane.editable().is_some(), |menu| menu.item(item("편집 (F4)", IconName::SquarePen, Self::edit)))
+                .item(item(copy, icon, |_, _, cx| cx.emit(PaneEvent::Copy)))
                 .when(!pane.compact, |menu| {
                     menu.item(item("이동 (F6)", IconName::ArrowLeftRight, |_, _, cx| cx.emit(PaneEvent::Move)))
                 })
@@ -715,6 +738,8 @@ impl Render for Pane {
                 format!("{count}개 중 {n}개 선택 ({}){}", size_text(size), mode.unwrap_or_default())
             }
         };
+        // SCP에서는 멈춘 파일을 이어서 전송할 수 없습니다.
+        let scp = matches!(&self.fs, Some(Fs::Remote(sftp)) if sftp.is_scp());
         v_flex()
             .size_full()
             .min_w_0()
@@ -775,7 +800,8 @@ impl Render for Pane {
                     .text_xs()
                     .text_color(muted)
                     .when(self.busy.is_some(), |s| s.child(Spinner::new().xsmall()))
-                    .child(div().flex_1().min_w_0().truncate().child(status)),
+                    .child(div().flex_1().min_w_0().truncate().child(status))
+                    .when(scp, |s| s.child(div().flex_none().child("SCP로 연결"))),
             )
     }
 }

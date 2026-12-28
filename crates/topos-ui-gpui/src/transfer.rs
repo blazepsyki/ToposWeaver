@@ -116,6 +116,16 @@ impl Work {
     }
 }
 
+/// 연결이 끊겼으면 새로 연결합니다. 쓸 수 있으면 `None`입니다.
+pub async fn renew(server: Server, sftp: &Sftp, (trust, prompts): (Trust, Prompts)) -> Result<Option<(Client, Sftp)>, String> {
+    if sftp.is_alive().await {
+        return Ok(None);
+    }
+    let client = Client::connect(server.login, server.route, trust, prompts).await?;
+    let sftp = Sftp::open(&client).await?;
+    Ok(Some((client, sftp)))
+}
+
 enum Status {
     Running,
     Done,
@@ -222,18 +232,10 @@ impl Transfers {
             let mut sftp = sftp;
             // 새로 연결했으면 전송이 끝날 때까지 갖고 있어야 합니다.
             let mut _client = None;
-            if let Some((trust, prompts)) = again {
-                let opened = async {
-                    if sftp.is_alive().await {
-                        return Ok(None);
-                    }
-                    let client = Client::connect(server.login, server.route, trust, prompts).await?;
-                    let sftp = Sftp::open(&client).await?;
-                    Ok(Some((client, sftp)))
-                };
-                if let Some((client, new)) = progress.run(opened).await? {
-                    (_client, sftp) = (Some(client), new);
-                }
+            if let Some(keys) = again
+                && let Some((client, new)) = progress.run(renew(server, &sftp, keys)).await?
+            {
+                (_client, sftp) = (Some(client), new);
             }
             work.run(sftp, progress, remove_source).await
         });

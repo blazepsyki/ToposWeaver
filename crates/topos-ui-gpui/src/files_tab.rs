@@ -20,7 +20,7 @@ use crate::live::{self, Link, Place, Server};
 use crate::pane::{Fs, Pane, PaneEvent, spawn};
 use crate::store::{Store, store};
 use crate::transfer::{self, Finished, Work};
-use crate::{dialogs, theme, workspace};
+use crate::{dialogs, edits, theme, workspace};
 
 pub struct FilesTab {
     server: String,
@@ -61,9 +61,10 @@ impl FilesTab {
         let local = cx.new(|cx| Pane::new(false, window, cx));
         let remote = cx.new(|cx| Pane::new(false, window, cx));
         local.update(cx, |pane, cx| pane.attach(Fs::Local, window, cx));
-        let transfers = store(cx).transfers.clone();
+        let (transfers, edits) = (store(cx).transfers.clone(), store(cx).edits.clone());
         let subs = vec![
             cx.observe_global::<Store>(|_, cx| cx.notify()),
+            cx.observe(&edits, |_, _, cx| cx.notify()),
             cx.observe(&transfers, |_, _, cx| cx.notify()),
             cx.subscribe_in(&transfers, window, |this, _, _: &Finished, window, cx| {
                 for pane in [&this.local, &this.remote] {
@@ -131,6 +132,11 @@ impl FilesTab {
         match event {
             PaneEvent::Copy => self.send(remote, false, window, cx),
             PaneEvent::Move => self.send(remote, true, window, cx),
+            PaneEvent::Edit(entry) => {
+                if let Some(fs) = self.remote.read(cx).fs().cloned() {
+                    edits::open(self.access.clone(), &fs, entry.clone(), window, cx);
+                }
+            }
             PaneEvent::Switch => {
                 let other = if remote { &self.local } else { &self.remote };
                 window.focus(&other.focus_handle(cx), cx);
@@ -200,7 +206,7 @@ impl FilesTab {
     fn keys(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let key = |name: &'static str, label: &'static str| Button::new(name).small().ghost().label(label);
         let pane = if self.remote_active { self.remote.clone() } else { self.local.clone() };
-        let (rename, mkdir, remove) = (pane.clone(), pane.clone(), pane);
+        let (rename, edit, mkdir, remove) = (pane.clone(), pane.clone(), pane.clone(), pane);
         h_flex()
             .flex_none()
             .flex_wrap()
@@ -210,6 +216,9 @@ impl FilesTab {
             .border_t_1()
             .border_color(cx.theme().border)
             .child(key("f2", "F2 이름 바꾸기").on_click(move |_, window, cx| rename.update(cx, |p, cx| p.rename(window, cx))))
+            .when(self.remote_active, |keys| {
+                keys.child(key("f4", "F4 편집").on_click(move |_, window, cx| edit.update(cx, |p, cx| p.edit(window, cx))))
+            })
             .child(key("f5", "F5 복사").on_click(cx.listener(|this, _, window, cx| this.send(this.remote_active, false, window, cx))))
             .child(key("f6", "F6 이동").on_click(cx.listener(|this, _, window, cx| this.send(this.remote_active, true, window, cx))))
             .child(key("f7", "F7 새 폴더").on_click(move |_, window, cx| mkdir.update(cx, |p, cx| p.create_dir(window, cx))))
@@ -326,6 +335,7 @@ impl Render for FilesTab {
                             .child(div().flex_1().min_h_0().child(self.remote.clone())),
                     ),
             )
+            .children(edits::list(cx))
             .children(transfer::list(cx))
             .child(self.keys(cx))
     }

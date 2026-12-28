@@ -30,7 +30,7 @@ use crate::sidebar::Sidebar;
 use crate::status::Status;
 use crate::store::{LeftPanel, RightPanel, Store, change_prefs, store};
 use crate::tunnels::TunnelsPanel;
-use crate::{dialogs, editor, keyhook, layouts, paint, quick_open, theme};
+use crate::{dialogs, editor, edits, keyhook, layouts, paint, quick_open, theme};
 
 actions!(
     workspace,
@@ -395,6 +395,11 @@ impl Workspace {
                 let note = Notification::warning(text).title("설정을 읽거나 저장할 수 없습니다").autohide(false);
                 let _ = cx.update(|window, cx| window.push_notification(note, cx));
             }
+            let _ = cx.update(|window, cx| {
+                if let Some(left) = edits::clean() {
+                    window.push_notification(left, cx);
+                }
+            });
             while let Some(question) = async { questions.as_mut()?.recv().await }.await {
                 let _ = cx.update(|window, cx| dialogs::trust(question, window, cx));
             }
@@ -874,16 +879,27 @@ pub fn confirm_quit(window: &mut Window, cx: &mut App) -> bool {
     ];
     let open: Vec<_> = counts.iter().filter(|(_, n)| *n > 0).map(|(name, n)| format!("{name} {n}개")).collect();
     let open = open.join(", ");
-    if open.is_empty() || !store(cx).prefs.confirm_close {
+    // 저장하지 않은 편집은 확인을 꺼 두었어도 알립니다.
+    let unsent = store(cx).edits.read(cx).unsent();
+    if unsent == 0 && (open.is_empty() || !store(cx).prefs.confirm_close) {
         cx.quit();
         return true;
     }
     if !window.has_active_dialog(cx) {
+        let title = if open.is_empty() { "종료하겠습니까?".into() } else { format!("{open}를 끊고 종료하겠습니까?") };
+        let mut detail = Vec::new();
+        if unsent > 0 {
+            detail.push(format!("편집한 파일 {unsent}개를 서버에 올리지 못했습니다. 파일은 자료 폴더의 edit 폴더에 남습니다."));
+        }
+        if !open.is_empty() {
+            detail.push("실행 중인 프로그램이 종료될 수 있습니다.".into());
+        }
+        let detail = detail.join(" ");
         window.open_alert_dialog(cx, move |alert, _, _| {
             alert
                 .confirm()
-                .title(format!("{open}를 끊고 종료하겠습니까?"))
-                .description("실행 중인 프로그램이 종료될 수 있습니다.")
+                .title(title.clone())
+                .description(detail.clone())
                 .ok_text("종료")
                 .cancel_text("취소")
                 .on_ok(|_, _, cx| {

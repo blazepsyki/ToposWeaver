@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! 전송 도중 연결이 끊긴 뒤 이어서 옮기는지를 이 시험 안에서 띄운 SFTP 서버로 확인합니다.
+//! 전송 도중 연결이 끊긴 뒤 이어서 옮기는지와, 편집한 파일을 저장하다가 실패해도 원본이 남는지를 이 시험 안에서 띄운 SFTP 서버로 확인합니다.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use russh_sftp::protocol::{
-    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, Status, StatusCode,
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, SftpString, Status, StatusCode, Version,
 };
-use russh_sftp::server;
+use russh_sftp::{extensions, server};
 use tokio::io::{AsyncReadExt as _, DuplexStream, copy, duplex, split};
 
+use crate::edit::Saved;
 use crate::sftp::{CANCELLED, Entry, Progress, RemotePath, Sftp};
 
 const DIR: u32 = 0o040_000;
@@ -35,6 +36,10 @@ struct Disk {
     /// 주고받은 파일 내용의 크기입니다.
     read: u64,
     written: u64,
+    /// 원본과 바꿀 수 있는 서버입니다.
+    swaps: bool,
+    /// 새 파일을 만들 수 없습니다.
+    sealed: bool,
 }
 
 #[derive(Clone, Default)]
@@ -121,6 +126,10 @@ impl server::Handler for Server {
 
     async fn open(&mut self, id: u32, name: SftpString, flags: OpenFlags, _: FileAttributes) -> Result<Handle, StatusCode> {
         let path = name.to_string_lossy().into_owned();
+        let exists = self.node(name.as_bytes()).is_ok();
+        if exists && flags.contains(OpenFlags::EXCLUDE) || !exists && self.disk.lock().unwrap().sealed {
+            return Err(StatusCode::PermissionDenied);
+        }
         if flags.contains(OpenFlags::CREATE) {
             self.disk.lock().unwrap().nodes.entry(path.clone()).or_insert(Node { mode: FILE | 0o644, ..Default::default() });
         }
@@ -208,8 +217,35 @@ impl server::Handler for Server {
         Ok(Name { id, files: inside.collect() })
     }
 
-    async fn realpath(&mut self, id: u32, _: SftpString) -> Result<Name, StatusCode> {
-        Ok(Name { id, files: vec![File::dummy("/".to_owned())] })
+    async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
+        let path = path.to_string_lossy().into_owned();
+        Ok(Name { id, files: vec![File::dummy(if path.starts_with('/') { path } else { "/".into() })] })
+    }
+
+    async fn init(&mut self, _: u32, _: HashMap<String, String>) -> Result<Version, StatusCode> {
+        let mut version = Version::new();
+        if self.disk.lock().unwrap().swaps {
+            version.extensions.insert(extensions::POSIX_RENAME.into(), "1".into());
+        }
+        Ok(version)
+    }
+
+    async fn remove(&mut self, id: u32, path: SftpString) -> Result<Status, StatusCode> {
+        self.node(path.as_bytes())?;
+        self.disk.lock().unwrap().nodes.remove(&*path.to_string_lossy());
+        ok(id)
+    }
+
+    async fn extended(&mut self, id: u32, request: String, data: Vec<u8>) -> Result<Packet, StatusCode> {
+        assert_eq!(request, extensions::POSIX_RENAME);
+        // 길이와 이름이 차례로 두 번 들어 있습니다.
+        let (length, rest) = data.split_at(4);
+        let (from, to) = rest.split_at(u32::from_be_bytes(length.try_into().unwrap()) as usize);
+        let (from, to) = (std::str::from_utf8(from).unwrap(), std::str::from_utf8(&to[4..]).unwrap());
+        let mut disk = self.disk.lock().unwrap();
+        let node = disk.nodes.remove(from).ok_or(StatusCode::NoSuchFile)?;
+        disk.nodes.insert(to.into(), node);
+        Ok(Packet::Status(ok(id)?))
     }
 }
 
@@ -469,4 +505,77 @@ async fn modes_apply_inside_folders() {
     sftp.set_mode(&find(&sftp, "d").await, 0o400, true).await.unwrap();
     let modes = ["/d", "/d/in", "/d/in/text", "/d/run"].map(|p| server.mode(p));
     assert_eq!(modes, [0o2400, 0o400, 0o400, 0o400]);
+}
+
+/// 고칠 파일 하나가 있는 서버입니다.
+fn editable(swaps: bool) -> (Server, RemotePath) {
+    let server = Server::with(&[("/etc", DIR | 0o755, vec![]), ("/etc/conf", FILE | 0o640, bytes(1 << 20, 1))]);
+    server.disk.lock().unwrap().swaps = swaps;
+    (server, "/etc/conf".to_owned().into())
+}
+
+fn files(server: &Server) -> Vec<String> {
+    server.disk.lock().unwrap().nodes.iter().filter(|(_, n)| n.mode & DIR == 0).map(|(path, _)| path.clone()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edited_file_replaces_the_original() {
+    // 원본과 바꿀 수 없는 서버와 새 파일을 만들 수 없는 폴더에서는 원본에 바로 씁니다.
+    for (swaps, sealed) in [(true, false), (false, false), (true, true)] {
+        let (server, path) = editable(swaps);
+        server.disk.lock().unwrap().sealed = sealed;
+        let sftp = server.connect(WHOLE).await;
+        let (base, new) = (sftp.read(&path).await.unwrap(), bytes(700_000, 2));
+        assert_eq!(base, bytes(1 << 20, 1));
+        assert_eq!(sftp.save(&path, Some(&base), &new).await, Ok(Saved::Done));
+        assert!(server.data("/etc/conf") == new, "{swaps} {sealed}: 저장한 내용이 다름");
+        assert_eq!((server.mode("/etc/conf"), files(&server)), (0o640, vec!["/etc/conf".to_owned()]), "{swaps} {sealed}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_save_leaves_the_original() {
+    let (server, path) = editable(true);
+    let (base, new) = (bytes(1 << 20, 1), bytes(3 << 20, 2));
+    let sftp = server.connect(2 << 20).await;
+    soon(sftp.save(&path, Some(&base), &new)).await.unwrap_err();
+    assert!(server.data("/etc/conf") == base, "원본이 바뀜");
+    assert_eq!(files(&server).len(), 2);
+
+    // 다시 연결해 저장하면 남은 임시 파일도 없어집니다.
+    let sftp = server.connect(WHOLE).await;
+    assert_eq!(sftp.save(&path, Some(&base), &new).await, Ok(Saved::Done));
+    assert!(server.data("/etc/conf") == new);
+    assert_eq!(files(&server), ["/etc/conf"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_changed_on_the_server_is_not_overwritten() {
+    let (server, path) = editable(true);
+    let (base, new, theirs) = (bytes(1 << 20, 1), bytes(100, 2), bytes(1 << 20, 3));
+    let sftp = server.connect(WHOLE).await;
+    // 크기와 수정 시각이 같아도 알아채야 합니다.
+    server.put("/etc/conf", FILE | 0o640, theirs.clone());
+    assert_eq!(sftp.save(&path, Some(&base), &new).await, Ok(Saved::Changed));
+    assert!(server.data("/etc/conf") == theirs);
+    assert_eq!(sftp.save(&path, None, &new).await, Ok(Saved::Done));
+    assert!(server.data("/etc/conf") == new);
+    // 서버에 이미 같은 내용이 있으면 다시 쓰지 않습니다.
+    server.traffic();
+    assert_eq!(sftp.save(&path, Some(&base), &new).await, Ok(Saved::Done));
+    assert_eq!(server.traffic().1, 0);
+
+    server.disk.lock().unwrap().nodes.remove("/etc/conf");
+    assert_eq!(sftp.save(&path, Some(&new), &base).await, Ok(Saved::Missing));
+    assert_eq!(sftp.save(&path, None, &base).await, Ok(Saved::Done));
+    assert!(server.data("/etc/conf") == base);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn big_files_and_folders_are_not_edited() {
+    let server = Server::with(&[("/big", FILE | 0o644, vec![0; crate::edit::LIMIT as usize + 1]), ("/d", DIR | 0o755, vec![])]);
+    let sftp = server.connect(WHOLE).await;
+    assert!(sftp.read(&"/big".to_owned().into()).await.unwrap_err().contains("20 MB"));
+    assert!(sftp.read(&"/d".to_owned().into()).await.unwrap_err().contains("폴더"));
+    assert_eq!(server.traffic().0, 0);
 }

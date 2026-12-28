@@ -23,6 +23,7 @@
 | [commands.rs](../crates/topos-ui-gpui/src/commands.rs), [menu_bar.rs](../crates/topos-ui-gpui/src/menu_bar.rs), [quick_open.rs](../crates/topos-ui-gpui/src/quick_open.rs) | 명령 목록과 이를 함께 쓰는 메뉴바, 빠른 실행입니다. 새 명령은 `commands.rs`에 넣으면 양쪽에 나옵니다. |
 | [pane.rs](../crates/topos-ui-gpui/src/pane.rs), [local_files.rs](../crates/topos-ui-gpui/src/local_files.rs) | 파일 목록 부품입니다. 이 컴퓨터와 서버의 폴더를 같은 화면과 단축키로 다룹니다. |
 | [files.rs](../crates/topos-ui-gpui/src/files.rs), [files_tab.rs](../crates/topos-ui-gpui/src/files_tab.rs), [transfer.rs](../crates/topos-ui-gpui/src/transfer.rs) | 원격 파일 패널, 두 칸 전송 탭, 전송 목록과 겹치는 이름 확인입니다. |
+| [edits.rs](../crates/topos-ui-gpui/src/edits.rs) | 원격 파일 편집입니다. 받은 파일을 편집기로 열고, 저장하는지 지켜보다가 서버에 올립니다. |
 | [tunnels.rs](../crates/topos-ui-gpui/src/tunnels.rs), [status.rs](../crates/topos-ui-gpui/src/status.rs) | 터널 관리 패널과 서버 상태 패널입니다. |
 | [editor.rs](../crates/topos-ui-gpui/src/editor.rs), [options.rs](../crates/topos-ui-gpui/src/options.rs), [settings_view.rs](../crates/topos-ui-gpui/src/settings_view.rs), [dialogs.rs](../crates/topos-ui-gpui/src/dialogs.rs) | 세션 편집, 연결 설정 항목, 설정 탭, 로그인·서버 신뢰·가져오기·삭제 확인입니다. |
 
@@ -79,6 +80,8 @@ flowchart LR
 | [route.rs](../crates/topos-protocols/src/route.rs) | 서버까지 가는 길입니다. 바로 접속하거나 SSH 서버와 SOCKS5·HTTP 프록시를 차례로 거칩니다. SSH, Telnet, RDP, VNC가 함께 씁니다. |
 | [ssh_auth.rs](../crates/topos-protocols/src/ssh_auth.rs) | SSH 로그인입니다. 개인키 파일과 agent, 서버의 질문, 비밀번호를 차례로 쓰고 필요한 값을 화면에 묻습니다. |
 | [sftp.rs](../crates/topos-protocols/src/sftp.rs), [tunnel.rs](../crates/topos-protocols/src/tunnel.rs), [monitor.rs](../crates/topos-protocols/src/monitor.rs) | `ssh::Client` 위에서 동작하는 파일 전송과 이어받기, 터널과 재연결, Linux 상태 읽기입니다. |
+| [scp.rs](../crates/topos-protocols/src/scp.rs) | SFTP가 없는 서버에서 `Sftp`가 대신 쓰는 방법입니다. 내용은 `scp`로, 나머지는 `sh` 명령으로 처리합니다. 화면은 둘을 구분하지 않습니다. |
+| [edit.rs](../crates/topos-protocols/src/edit.rs) | 편집할 파일의 읽기와 저장입니다. 서버의 파일이 바뀌었는지 비교하고, 실패해도 원본이 남게 저장합니다. |
 | [ssh.rs](../crates/topos-protocols/src/ssh.rs), [telnet.rs](../crates/topos-protocols/src/telnet.rs), [serial.rs](../crates/topos-protocols/src/serial.rs), [rdp.rs](../crates/topos-protocols/src/rdp.rs), [vnc.rs](../crates/topos-protocols/src/vnc.rs) | 프로토콜별 연결입니다. |
 | [h264.rs](../crates/topos-protocols/src/h264.rs) | Windows의 Media Foundation으로 RDP의 H.264 화면을 풉니다. `mfplat.dll`은 쓸 때 불러옵니다. |
 | [local.rs](../crates/topos-protocols/src/local.rs), [clipboard.rs](../crates/topos-protocols/src/clipboard.rs) | 로컬 PTY와 Windows RDP clipboard backend입니다. |
@@ -205,6 +208,8 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 | `topos_weaver_sessions.json` | 저장 세션입니다. 형식 버전이 있습니다. | 저장을 막아 원래 파일을 보존합니다. |
 | `topos_weaver_tunnels.json`, `topos_weaver_trusted.json` | 터널과 승인한 서버의 지문입니다. | 오류를 표시하고 파일을 보존합니다. |
 | `topos_weaver_layouts.json` | 창의 위치, 지난번 배치, 이름을 붙인 배치입니다. | 설정 파일과 같습니다. |
+
+편집하려고 받은 원격 파일은 자료 폴더의 `edit`에 둡니다. 편집이나 앱을 끝내면 지우고, 서버에 올리지 못한 파일만 남깁니다.
 
 터미널의 출력 기록은 자료 폴더의 `recordings`에 연결할 때마다 새 파일로 남깁니다. 기본은 기록하지 않음입니다.
 
