@@ -203,7 +203,7 @@ SSH, Telnet, RDP, VNC, 로컬 셸을 바꾸면 [실서버 시험](../prototypes/
 | 실서버 시험 | 2026-12-28, 34건 모두 통과했습니다. OpenSSH(경유 포함), Telnet 서버 두 종류(GNU inetutils, netkit), 이 컴퓨터에서 바로 닿지 않는 SSH 서버, 프록시(tinyproxy, microsocks), xrdp(GFX를 켠 경우와 끈 경우), FreeRDP(H.264), TigerVNC, NLA 시험 서버, 로컬 셸(WSL 포함)이 대상입니다. |
 | clippy·UI 의존성·license·릴리즈 빌드 | 2026-12-28에 통과했습니다. clippy 경고는 없습니다. |
 | `cargo deny check advisories` | 2026-12-28에 통과했습니다. 관리되지 않는다는 권고 4건은 이유를 적고 제외했습니다([A6](decisions.md#앱-전체)). |
-| GitHub CI | 2026-12-28, `master`의 `d2a72fe`에서 Windows CI와 License Check가 성공했습니다. |
+| GitHub CI | 2026-12-28, `master`의 `ac15c50`에서 Windows CI와 License Check가 성공했습니다. |
 | `cargo fmt --check` | 통과하지 못합니다. 코드 전체의 서식을 맞춘 적이 없으며 CI에도 넣지 않았습니다. |
 
 연결의 시작과 끝은 [lifecycle_tests.rs](../crates/topos-protocols/src/lifecycle_tests.rs)가 127.0.0.1의 가짜 서버로 확인하며 `cargo test`에 포함됩니다. SSH 로그인은 [ssh_auth_tests.rs](../crates/topos-protocols/src/ssh_auth_tests.rs)가 시험 안에서 만든 서버와 agent로 확인합니다. Serial은 없는 포트를 여는 경우와, 가짜 포트로 송수신·신호·Break·장치 분리를 시험합니다. 이 PC에 포트가 없어 실제 장비로는 시험하지 않았습니다.
