@@ -16,6 +16,7 @@ use topos_core::profile::{ProfileStore, Target, Via};
 use topos_protocols::ssh_auth::{Answer, Field, Prompt};
 use topos_protocols::trust::{Kind, Question};
 
+use crate::commands::Run;
 use crate::live;
 use crate::store::{Store, store};
 
@@ -62,7 +63,7 @@ pub fn ask_name(
 ) {
     let input = cx.new(|cx| InputState::new(window, cx).default_value(initial.to_owned()));
     let error = Rc::new(Cell::new(None));
-    let accept: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new({
+    let accept: Run = Rc::new({
         let (input, error) = (input.clone(), error.clone());
         move |window, cx| {
             let name = input.read(cx).value().trim().to_owned();
@@ -125,7 +126,7 @@ pub fn ask_mode(
         let text = input.read(cx).value();
         (text.len() == 3).then(|| u32::from_str_radix(&text, 8).ok()).flatten()
     };
-    let accept: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new({
+    let accept: Run = Rc::new({
         let (input, inside) = (input.clone(), inside.clone());
         move |window, cx| {
             if let Some(mode) = read(&input, cx) {

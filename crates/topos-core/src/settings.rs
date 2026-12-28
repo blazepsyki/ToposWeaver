@@ -454,9 +454,7 @@ mod tests {
 
     #[test]
     fn only_changed_fields_appear() {
-        let mut data = SettingsData::default();
-        data.rdp_nla = false;
-        data.ssh_terminal_type = "vt100".to_string();
+        let data = SettingsData { rdp_nla: false, ssh_terminal_type: "vt100".to_string(), ..Default::default() };
         let json = serde_json::to_string_pretty(&data).unwrap();
         assert!(json.contains("rdp_nla"));
         assert!(json.contains("ssh_terminal_type"));
@@ -466,9 +464,7 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let mut data = SettingsData::default();
-        data.vnc_view_only = true;
-        data.serial_parity = "Even".to_string();
+        let data = SettingsData { vnc_view_only: true, serial_parity: "Even".to_string(), ..Default::default() };
         let json = serde_json::to_string(&data).unwrap();
         let loaded: SettingsData = serde_json::from_str(&json).unwrap();
         assert!(loaded.vnc_view_only);

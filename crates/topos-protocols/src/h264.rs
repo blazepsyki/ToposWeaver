@@ -31,13 +31,16 @@ pub fn decoder(size: (u16, u16)) -> Option<Box<dyn H264Decoder>> {
 /// 이 해독기가 풀 수 있는 가장 큰 화면입니다. Windows 문서에 있는 값입니다.
 pub const MAX_SIZE: (u16, u16) = (4096, 2304);
 
+type Found = unsafe extern "system" fn() -> isize;
+type Startup = unsafe extern "system" fn(u32, u32) -> HRESULT;
 type Create = unsafe extern "system" fn(*mut *mut core::ffi::c_void) -> HRESULT;
+type CreateSized = unsafe extern "system" fn(u32, *mut *mut core::ffi::c_void) -> HRESULT;
 
 /// `mfplat.dll`에서 쓰는 함수입니다.
 struct Platform {
     media_type: Create,
     sample: Create,
-    buffer: unsafe extern "system" fn(u32, *mut *mut core::ffi::c_void) -> HRESULT,
+    buffer: CreateSized,
 }
 
 impl Platform {
@@ -51,15 +54,14 @@ impl Platform {
         unsafe {
             let dll = LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
             let find = |name: PCSTR| GetProcAddress(dll, name).ok_or_else(windows::core::Error::from_thread);
-            let startup: unsafe extern "system" fn(u32, u32) -> HRESULT =
-                std::mem::transmute(find(s!("MFStartup"))?);
+            let startup = std::mem::transmute::<Found, Startup>(find(s!("MFStartup"))?);
             // 작업을 옮겨 다니는 tokio 스레드에서 COM을 쓸 수 있게 앱이 끝날 때까지 MTA를 유지합니다.
             CoIncrementMTAUsage()?;
             startup(MF_VERSION, MFSTARTUP_LITE).ok()?;
             Ok(Self {
-                media_type: std::mem::transmute::<_, Create>(find(s!("MFCreateMediaType"))?),
-                sample: std::mem::transmute::<_, Create>(find(s!("MFCreateSample"))?),
-                buffer: std::mem::transmute(find(s!("MFCreateMemoryBuffer"))?),
+                media_type: std::mem::transmute::<Found, Create>(find(s!("MFCreateMediaType"))?),
+                sample: std::mem::transmute::<Found, Create>(find(s!("MFCreateSample"))?),
+                buffer: std::mem::transmute::<Found, CreateSized>(find(s!("MFCreateMemoryBuffer"))?),
             })
         }
     }

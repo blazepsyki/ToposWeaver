@@ -682,12 +682,12 @@ async fn handle_vnc_event(
             cursor.last_rect = None;
 
             debug!("[VNC] resolution {}x{}", screen.width, screen.height);
-            return Ok(VncEventEffect {
+            Ok(VncEventEffect {
                 updates: framebuffer.as_full_update().into_iter().collect(),
                 request_sync_refresh: resized,
                 cursor_dirty: true,
                 ..Default::default()
-            });
+            })
         }
         // 크기가 같은 알림은 화면 구성만 알려 주므로 그린 것을 지우지 않습니다.
         VncEvent::DesktopUpdate(update) => {
@@ -698,12 +698,12 @@ async fn handle_vnc_event(
             framebuffer.resize(width, height);
             cursor.last_rect = None;
             info!("[VNC] 화면 크기가 {width}x{height}(으)로 바뀌었습니다.");
-            return Ok(VncEventEffect {
+            Ok(VncEventEffect {
                 updates: framebuffer.as_full_update().into_iter().collect(),
                 request_sync_refresh: true,
                 cursor_dirty: true,
                 ..Default::default()
-            });
+            })
         }
         VncEvent::RawImage(rect, data) => {
             let expected = rect.width as usize * rect.height as usize * 4;
@@ -722,7 +722,7 @@ async fn handle_vnc_event(
                 data[..expected].to_vec()
             };
 
-            return Ok(draw_rect(framebuffer, rect, rgba));
+            Ok(draw_rect(framebuffer, rect, rgba))
         }
         VncEvent::SetPixelFormat(format) => {
             info!(
@@ -733,16 +733,16 @@ async fn handle_vnc_event(
                 format.green_shift,
                 format.blue_shift
             );
-            return Ok(VncEventEffect::default());
+            Ok(VncEventEffect::default())
         }
         VncEvent::Text(text) => {
             // 비밀번호일 수 있으므로 내용은 기록하지 않습니다.
             debug!("[VNC] clipboard text received: {} bytes", text.len());
-            return Ok(VncEventEffect { clipboard: Some(text), ..Default::default() });
+            Ok(VncEventEffect { clipboard: Some(text), ..Default::default() })
         }
         VncEvent::Bell => {
             info!("[VNC] bell");
-            return Ok(VncEventEffect::default());
+            Ok(VncEventEffect::default())
         }
         VncEvent::SetCursor(rect, image) => {
             cursor.hot_x = rect.x;
@@ -751,7 +751,7 @@ async fn handle_vnc_event(
             cursor.height = rect.height;
             cursor.rgba = image;
 
-            return Ok(VncEventEffect { cursor_dirty: true, ..Default::default() });
+            Ok(VncEventEffect { cursor_dirty: true, ..Default::default() })
         }
         VncEvent::Copy(dst, src) => {
             if let Some(copied) = copy_rect_in_framebuffer(
@@ -767,7 +767,7 @@ async fn handle_vnc_event(
                     framebuffer
                         .as_full_update()
                         .map(|f| vec![f])
-                        .unwrap_or_else(Vec::new)
+                        .unwrap_or_default()
                 } else {
                     vec![copied]
                 };
@@ -777,16 +777,16 @@ async fn handle_vnc_event(
                     ..Default::default()
                 });
             }
-            return Ok(VncEventEffect::default());
+            Ok(VncEventEffect::default())
         }
         VncEvent::JpegImage(rect, data) => {
-            return Ok(match decode_jpeg(rect.width, rect.height, &data) {
+            Ok(match decode_jpeg(rect.width, rect.height, &data) {
                 Ok(rgba) => draw_rect(framebuffer, rect, rgba),
                 Err(e) => {
                     warn!("[VNC] JPEG 영역 {}x{}을 풀지 못했습니다: {e}", rect.width, rect.height);
                     VncEventEffect { broken: true, ..Default::default() }
                 }
-            });
+            })
         }
         VncEvent::Error(msg) => {
             if msg.to_ascii_lowercase().contains("password") {
@@ -795,11 +795,11 @@ async fn handle_vnc_event(
             if msg.to_ascii_lowercase().contains("security") {
                 return Err(format!("VNC security negotiation failed: {}", msg));
             }
-            return Err(format!("VNC engine error: {}", msg));
+            Err(format!("VNC engine error: {}", msg))
         }
         _ => {
             // vnc-rs marks VncEvent as non-exhaustive; ignore future events safely.
-            return Ok(VncEventEffect::default());
+            Ok(VncEventEffect::default())
         }
     }
 }
@@ -1585,12 +1585,11 @@ fn compose_cursor_overlay_for_tick(
         return;
     }
 
-    if moved {
-        if let Some(old) = previous {
-            if let Some(restore) = framebuffer_rect_update(framebuffer, old) {
-                updates.push(restore);
-            }
-        }
+    if moved
+        && let Some(old) = previous
+        && let Some(restore) = framebuffer_rect_update(framebuffer, old)
+    {
+        updates.push(restore);
     }
     if let Some(overlay) = draw_cursor_overlay_update(framebuffer, cursor, pointer) {
         updates.push(overlay);

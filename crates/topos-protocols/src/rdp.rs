@@ -273,7 +273,7 @@ async fn run_rdp_worker_inner(
         let mut log = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&pdu_log_path)
+            .open(pdu_log_path)
             .map_err(|e| format!("cannot open PDU log: {}", e))?;
         writeln!(log, "\n=== RDP session start  host={host} ===")
             .map_err(|e| format!("pdu_log write: {}", e))?;
@@ -359,13 +359,13 @@ async fn run_rdp_worker_inner(
     loop {
         tokio::select! {
             _ = frame_tick.tick() => {
-                if let Some(rect) = pending_rect.take() {
-                    if let Some(update) = rect_update_from_image(&image, rect) {
-                        ui_frame_batches += 1;
-                        ui_frame_updates += 1;
-                        ui_frame_bytes += frame_update_byte_len(&update);
-                        let _ = tx_from_worker.send(ConnectionEvent::Frames(vec![update]));
-                    }
+                if let Some(rect) = pending_rect.take()
+                    && let Some(update) = rect_update_from_image(&image, rect)
+                {
+                    ui_frame_batches += 1;
+                    ui_frame_updates += 1;
+                    ui_frame_bytes += frame_update_byte_len(&update);
+                    let _ = tx_from_worker.send(ConnectionEvent::Frames(vec![update]));
                 }
             }
 
@@ -637,16 +637,16 @@ async fn run_rdp_worker_inner(
                 };
 
                 // GFX로 그리는 서버는 접속 중에도 화면 크기를 다시 정합니다.
-                if let Some(size) = active_stage.take_graphics_output_reset() {
-                    if size != desktop {
-                        desktop = size;
-                        pending_rect = None;
-                        let update = FrameUpdate::Full { width: size.0, height: size.1, rgba: image.data().to_vec() };
-                        ui_frame_batches += 1;
-                        ui_frame_updates += 1;
-                        ui_frame_bytes += frame_update_byte_len(&update);
-                        let _ = tx_from_worker.send(ConnectionEvent::Frames(vec![update]));
-                    }
+                if let Some(size) = active_stage.take_graphics_output_reset()
+                    && size != desktop
+                {
+                    desktop = size;
+                    pending_rect = None;
+                    let update = FrameUpdate::Full { width: size.0, height: size.1, rgba: image.data().to_vec() };
+                    ui_frame_batches += 1;
+                    ui_frame_updates += 1;
+                    ui_frame_bytes += frame_update_byte_len(&update);
+                    let _ = tx_from_worker.send(ConnectionEvent::Frames(vec![update]));
                 }
 
                 for out in outputs {
@@ -1454,7 +1454,7 @@ fn pc_keyboard() -> (KeyboardType, u32, u32) {
             let subtype = if kind == 8 && (3..=6).contains(&subtype) { subtype as u32 } else { 3 };
             return (KeyboardType::KOREAN, subtype, KOREAN);
         }
-        return (KeyboardType::IBM_ENHANCED, 0, layout);
+        (KeyboardType::IBM_ENHANCED, 0, layout)
     }
     #[cfg(not(windows))]
     (KeyboardType::IBM_ENHANCED, 0, 0)
@@ -1479,7 +1479,7 @@ fn build_config(login: Login, options: &Options) -> connector::Config {
     let autologon = !password.is_empty();
 
     connector::Config {
-        credentials: Credentials::UsernamePassword { username, password: password.into() },
+        credentials: Credentials::UsernamePassword { username, password },
         domain,
         enable_tls: true,
         enable_credssp: options.nla,

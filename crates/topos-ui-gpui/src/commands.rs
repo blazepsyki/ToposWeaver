@@ -35,6 +35,8 @@ pub struct Command {
     pub checked: bool,
 }
 
+// 메뉴를 여는 동안만 쓰는 짧은 목록입니다.
+#[allow(clippy::large_enum_variant)]
 pub enum Entry {
     Command(Command),
     Separator,

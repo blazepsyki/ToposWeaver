@@ -23,6 +23,8 @@ pub enum RemoteDisplayProtocol {
     Vnc,
 }
 
+// 세션마다 하나뿐이라 크기 차이가 문제되지 않습니다.
+#[allow(clippy::large_enum_variant)]
 pub enum Screen {
     Terminal(Terminal),
     Remote { display: RemoteDisplayState, protocol: RemoteDisplayProtocol },

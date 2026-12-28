@@ -86,7 +86,7 @@ impl Client {
 
     /// 화면에 나타난 색의 수입니다. 빈 화면과 실제 화면을 구분합니다.
     fn colors(&self) -> usize {
-        self.screen.2.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()
+        self.screen.2.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()
     }
 
     /// `TOPOS_TEST_SHOTS` 폴더가 지정되면 화면을 저장합니다.
@@ -94,7 +94,7 @@ impl Client {
         let Ok(dir) = std::env::var("TOPOS_TEST_SHOTS") else { return };
         let (w, h, data) = &self.screen;
         let mut out = format!("P6 {w} {h} 255\n").into_bytes();
-        out.extend(data.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+        out.extend(data.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]));
         std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), out).unwrap();
     }
 
@@ -239,7 +239,7 @@ async fn rdp_session(shot: &str, graphics_pipeline: bool, hooks: Hooks) {
     c.shot(&format!("{shot}-2"));
     assert_eq!(c.ended, None);
     // 깜빡이는 커서는 글자보다 작습니다.
-    let changed = c.screen.2.chunks_exact(4).zip(before.chunks_exact(4)).filter(|(a, b)| a != b).count();
+    let changed = c.screen.2.as_chunks::<4>().0.iter().zip(before.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
     assert!(changed > 200, "입력 후 화면이 바뀌지 않음: {changed}픽셀");
 }
 

@@ -413,7 +413,7 @@ mod tests {
         far.write_all(b"ok").await.unwrap();
         assert!(matches!(seen.recv().await, Some(ConnectionEvent::Data(d)) if d == b"ok"));
 
-        let log: Vec<_> = pins.lock().unwrap().log.drain(..).collect();
+        let log: Vec<_> = std::mem::take(&mut pins.lock().unwrap().log);
         let names: Vec<_> = log.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["Dtr true", "Rts true", "Dtr false", "break true", "break false"]);
         assert_eq!(log[4].1 - log[3].1, BREAK);
