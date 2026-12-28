@@ -175,7 +175,7 @@ M1의 마지막 작업입니다. 이전 앱은 먼저 지웠으므로([A1](decis
 - [x] K06의 원격 화면 누락을 고쳤습니다(2026-12-24).
 - [ ] 실제 키보드로 한글 입력, 단축키, Ctrl+C, 붙여넣기를 확인했습니다.
 - [ ] Windows RDP 서버에서 접속, 한/영 전환, 한자 변환, clipboard를 확인했습니다.
-- [x] [release.yml](../.github/workflows/release.yml)이 설치 프로그램을 만들어 올리게 했습니다(2026-12-25). 같은 날 [v0.2.0-beta.1](https://github.com/blazepsyki/ToposWeaver/releases/tag/v0.2.0-beta.1)을 이 방식으로 올렸고, 2026-12-28에 [v0.2.0-beta.2](https://github.com/blazepsyki/ToposWeaver/releases/tag/v0.2.0-beta.2)와 [v0.2.0-beta.3](https://github.com/blazepsyki/ToposWeaver/releases/tag/v0.2.0-beta.3)을 올렸습니다.
+- [x] [release.yml](../.github/workflows/release.yml)이 설치 프로그램을 만들어 올리게 했습니다(2026-12-25). 같은 날 `v0.2.0-beta.1`을 이 방식으로 올렸고, 2026-12-28에 `v0.2.0-beta.2`와 `v0.2.0-beta.3`을 올렸습니다.
 - [x] 설치 프로그램에 라이선스 고지를 넣었습니다(2026-12-25).
 - [ ] GitHub에서 내려받은 설치 프로그램을 다른 PC에 설치해 설정과 세션 저장을 확인했습니다.
 - [x] `src`의 `iced` 앱과 `iced` 의존성을 지우고 문서를 고쳤습니다(2026-12-24).
@@ -310,6 +310,7 @@ terminal을 바꾸면 SSH, Telnet, Serial, 로컬 셸을 모두 확인하고, �
 - [ ] `Cargo.toml` 버전, 태그, 릴리즈 안내의 버전이 같습니다.
 - [ ] GitHub에서 내려받은 설치 프로그램으로 새로 설치하기, 이전 버전 위에 설치하기, 지우기를 확인했습니다.
 - [ ] README와 이 문서를 고쳤습니다.
+- [ ] 새 시험판을 확인한 뒤 GitHub에서 이전 시험판 릴리즈를 지웠습니다. 태그는 남깁니다.
 
 `v0.2.0` 같은 태그를 올리면 [release.yml](../.github/workflows/release.yml)이 설치 프로그램과 SHA-256 목록을 릴리즈에 올립니다. 태그에 `-`가 있으면 시험판으로 표시합니다. 태그와 `Cargo.toml`의 버전이 다르면 실패합니다. GitHub의 Actions에서 직접 실행하면 릴리즈 없이 만들기만 합니다. 서명과 자동 업데이트는 없습니다.
 
