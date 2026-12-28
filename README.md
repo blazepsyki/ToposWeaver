@@ -1,3 +1,5 @@
+<img src="assets/icons/ToposWeaver.svg" alt="" width="96" height="96">
+
 # ToposWeaver
 
 ToposWeaver는 Windows에서 MobaXterm을 대체하는 것을 목표로 하는 Rust 데스크톱 클라이언트입니다. SSH·Telnet·Serial·로컬 셸의 terminal과 RDP·VNC의 원격 화면을 하나의 앱에서 다룹니다. 이전 프로젝트 이름은 kterm입니다. 화면은 GPUI로 만들며 실행 파일은 `topos-weaver-gpui`입니다. 이전 `iced` 앱은 2026-12-24에 지웠고, 소스는 git 이력과 `v0.1.1` 태그에 있습니다.

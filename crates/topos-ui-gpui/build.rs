@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! 실행 파일에 이름과 버전을 넣습니다. 파일 속성과 작업 관리자에 표시됩니다.
+//! 실행 파일에 아이콘, 이름, 버전을 넣습니다. 탐색기, 작업 표시줄, 파일 속성, 작업 관리자에 표시됩니다.
 
 fn main() {
     let version = env!("CARGO_PKG_VERSION");
@@ -11,8 +11,13 @@ fn main() {
         part("CARGO_PKG_VERSION_MINOR"),
         part("CARGO_PKG_VERSION_PATCH")
     );
+    let icon = std::path::Path::new(&part("CARGO_MANIFEST_DIR")).join("../../assets/icons/ToposWeaver.ico");
+    println!("cargo::rerun-if-changed={}", icon.display());
+    let icon = icon.display().to_string().replace('\\', "/");
+    // GPUI는 1번 아이콘을 창 아이콘으로 씁니다. 번호를 바꾸지 마십시오.
     let rc = format!(
-        r#"1 VERSIONINFO
+        r#"1 ICON "{icon}"
+1 VERSIONINFO
 FILEVERSION {number}
 PRODUCTVERSION {number}
 FILEOS 0x40004

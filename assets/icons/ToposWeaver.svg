@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="552 515 500 500" width="512" height="512" role="img" aria-labelledby="title">
+  <title id="title">ToposWeaver</title>
+  <!-- Three isometric working spaces from the approved B concept. -->
+  <!-- Left lower space: front faces and top surface -->
+  <path fill="#3C94EC" d="M591 809 711 879 711 950 591 872Z"/>
+  <path fill="#3288DE" d="M711 879 787 835 787 902 711 950Z"/>
+  <path fill="#5CADFD" d="M591 809 697 744 787 796 787 835 711 879Z"/>
+  <!-- Right lower space: front faces and top surface -->
+  <path fill="#3C94EC" d="M812 835 894 881 894 951 812 902Z"/>
+  <path fill="#3288DE" d="M894 881 1012 803 1012 873 894 951Z"/>
+  <path fill="#5CADFD" d="M812 835 917 747 1012 803 894 881Z"/>
+  <!-- Upper space: projected faces, with a dark ribbon laid over the inner edge -->
+  <path fill="#3C94EC" d="M691 645 761 685 710 711 691 698Z"/>
+  <path fill="#3288DE" d="M808 710 925 645 925 706 808 775Z"/>
+  <path fill="#15509A" d="M766 736 809 710 809 763Z"/>
+  <path fill="#5CADFD" d="M691 645 811 578 925 645 808 713Z"/>
+  <!-- Vertical dark ribbon, continuously meeting the lower junction -->
+  <path fill="#1153A1" d="M710 710 805 645 865 680 767 737 767 784 710 818Z"/>
+  <!-- Lower dark ribbon crossing the faces, with crisp color-only edges -->
+  <path fill="#1153A1" d="M654 852 782 775 934 851 876 897 787 842 710 888Z"/>
+</svg>

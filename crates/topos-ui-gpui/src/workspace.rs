@@ -66,6 +66,8 @@ pub enum Arrange {
     Grid,
 }
 
+const LOGO: &[u8] = include_bytes!("../../../assets/icons/ToposWeaver.svg");
+
 pub struct Workspace {
     pub dock: Entity<DockArea>,
     _skin: Rc<DockSkin>,
@@ -74,6 +76,8 @@ pub struct Workspace {
     files: Entity<Files>,
     tunnels: Entity<TunnelsPanel>,
     status: Entity<Status>,
+    /// 제목 줄의 로고입니다.
+    logo: Arc<Image>,
     _questions: [Task<()>; 3],
     focus: FocusHandle,
     overview: bool,
@@ -348,6 +352,7 @@ impl Workspace {
             files: cx.new(|cx| Files::new(window, cx)),
             tunnels: cx.new(TunnelsPanel::new),
             status: cx.new(Status::new),
+            logo: Arc::new(Image::from_bytes(ImageFormat::Svg, LOGO.to_vec())),
             _questions: [questions, prompts, failures],
             focus: cx.focus_handle(),
             overview: false,
@@ -858,7 +863,12 @@ impl Render for Workspace {
                     h_flex()
                         .w_full()
                         .gap_4()
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("ToposWeaver"))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(img(self.logo.clone()).size_4())
+                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("ToposWeaver")),
+                        )
                         .child(
                             Button::new("quick-open")
                                 .small()
