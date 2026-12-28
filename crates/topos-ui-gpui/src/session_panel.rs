@@ -3,6 +3,7 @@
 //! 열린 세션 하나를 보여 주는 탭입니다. 연결은 [`Live`]가 갖습니다.
 
 use std::ops::Range;
+use std::time::Duration;
 
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -10,7 +11,7 @@ use gpui_component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use topos_core::connection::{RemoteMouseButton, SerialLine};
 use topos_core::profile::{Protocol, Target};
@@ -30,12 +31,19 @@ actions!(terminal, [Copy, Paste, FindText, Tab, BackTab, Interrupt]);
 
 const SCROLLBAR: Pixels = px(10.);
 
+/// 전체 화면에서 도구 띠를 부르는 화면 위쪽 가장자리입니다.
+const EDGE: Pixels = px(2.);
+/// 원격 화면의 맨 위에 있는 탭이나 단추를 쓸 때는 띠가 나오지 않게 잠깐 기다립니다.
+const EDGE_WAIT: Duration = Duration::from_millis(250);
+
 pub struct SessionPanel {
     pub live: Entity<Live>,
     pub id: u64,
     focus: FocusHandle,
     /// 별도 창에 있으면 창 분리 단추 대신 되돌리기 단추를 보여 줍니다.
     detached: bool,
+    full: bool,
+    bar: FullBar,
     /// 조합 중인 글자입니다. 완성되기 전에는 보내지 않습니다.
     marked: Option<String>,
     /// 터미널이나 원격 화면을 그린 자리입니다.
@@ -51,6 +59,17 @@ pub struct SessionPanel {
     find: Option<(Entity<Find>, Subscription)>,
     hwnd: isize,
     _subs: Vec<Subscription>,
+}
+
+/// 전체 화면의 위쪽에 나오는 도구 띠입니다.
+#[derive(Default)]
+struct FullBar {
+    shown: bool,
+    pinned: bool,
+    /// 마우스가 띠 위에 있습니다.
+    over: bool,
+    /// 띠를 보이거나 숨길 때까지 기다리는 일입니다.
+    wait: Option<Task<()>>,
 }
 
 impl Drop for SessionPanel {
@@ -133,7 +152,7 @@ impl SessionPanel {
                         }
                         live.session.set_focus(active);
                     });
-                    keyhook::capture_system_keys(hwnd(window), this.id, active && this.live.read(cx).wants_system_keys());
+                    keyhook::capture_system_keys(hwnd(window), this.id, active && this.live.read(cx).wants_system_keys(this.full));
                 }
             }),
         ];
@@ -142,6 +161,8 @@ impl SessionPanel {
             id,
             focus,
             detached,
+            full: false,
+            bar: FullBar::default(),
             marked: None,
             area: Bounds::default(),
             metrics: None,
@@ -358,7 +379,8 @@ impl SessionPanel {
         });
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.touch_edge(event, window, cx);
         if !self.live.read(cx).is_terminal() {
             return self.remote_pointer(event.position, None, cx);
         }
@@ -422,6 +444,15 @@ impl SessionPanel {
 
     // ── 그리기 ──────────────────────────────────────────────────────────
 
+    /// 이 창이 지금 쓰는 창인지입니다. 창마다 포커스가 따로 있어, 확인하지 않으면 두 창의 세션이 서로 자기를 지금 쓰는
+    /// 세션으로 바꾸며 끝없이 다시 그립니다. 앱이 뒤에 있으면 앞서 쓰던 창을 그대로 둡니다.
+    fn in_use(&self, window: &Window, cx: &App) -> bool {
+        let store = store(cx);
+        let same_window = |active| store.detached.get(&active) == store.detached.get(&self.id);
+        let last_used = store.active.filter(|active| store.live(*active).is_some()).is_none_or(same_window);
+        window.is_window_active() || cx.active_window().is_none() && last_used
+    }
+
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.area = bounds;
         self.hwnd = hwnd(window);
@@ -429,14 +460,14 @@ impl SessionPanel {
         let is_terminal = self.live.read(cx).is_terminal();
         // GPUI의 포커스 이벤트는 창이 활성일 때만 오므로, 그릴 때의 상태로 지금 쓰는 세션과 키를 받을
         // 세션을 정합니다.
-        if focused && store(cx).active != Some(self.id) {
+        if focused && store(cx).active != Some(self.id) && self.in_use(window, cx) {
             let id = self.id;
             cx.defer(move |cx| cx.global_mut::<Store>().active = Some(id));
         }
         if focused && !is_terminal && self.live.read(cx).is_connected() {
             let live = self.live.read(cx);
             keyhook::set_target(self.hwnd, self.id, &self.focus, &live.keys);
-            keyhook::capture_system_keys(self.hwnd, self.id, live.wants_system_keys() && window.is_window_active());
+            keyhook::capture_system_keys(self.hwnd, self.id, live.wants_system_keys(self.full) && window.is_window_active());
         } else {
             keyhook::clear_target(self.hwnd, self.id);
         }
@@ -512,11 +543,10 @@ impl SessionPanel {
 
     /// RDP와 VNC 화면 위에 고정된 도구 띠입니다.
     fn remote_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let send = self.send_button(cx);
+        let (send, ctrl_alt_del, link) = (self.send_button(cx), self.ctrl_alt_del_button(cx), self.link_buttons(cx));
         let live = self.live.read(cx);
         let protocol = live.protocol();
         let connected = live.is_connected();
-        let id = self.id;
         let size = match live.session.screen() {
             Screen::Remote { display, .. } if connected => format!("{}×{}", display.width, display.height),
             _ => String::new(),
@@ -532,32 +562,178 @@ impl SessionPanel {
             .child(Icon::new(theme::protocol_icon(protocol)).small().text_color(theme::protocol_color(protocol, cx)))
             .child(div().min_w_0().truncate().text_sm().child(live.target.address()))
             .child(div().flex_1().min_w_0().truncate().text_xs().text_color(cx.theme().muted_foreground).child(size))
-            .when(connected, |bar| {
-                bar.child(Button::new("cad").small().ghost().icon(IconName::Keyboard).label("Ctrl+Alt+Del").on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.live.update(cx, |live, _| live.ctrl_alt_del());
-                        window.focus(&this.focus, cx);
-                    }),
-                ))
-            })
+            .children(ctrl_alt_del)
             .children(send)
+            .child(self.full_button())
             .child(self.window_button().label(if self.detached { "탭으로 되돌리기" } else { "별도 창" }))
-            .map(|bar| {
-                if live.is_open() {
-                    bar.child(Button::new("stop").small().danger().icon(IconName::Unplug).label("끊기").on_click(
-                        cx.listener(|this, _, _, cx| this.live.update(cx, |live, cx| live.disconnect(cx))),
-                    ))
-                } else {
-                    bar.child(Button::new("again").small().primary().icon(IconName::RefreshCw).label("다시 연결").on_click(
-                        cx.listener(|this, _, window, cx| live::reconnect(&this.live, window, cx)),
-                    ))
-                    .child(
-                        Button::new("close").small().ghost().icon(IconName::X).label("닫기").on_click(
-                            move |_, window, cx| workspace::request_close(id, window, cx),
-                        ),
-                    )
+            .children(link)
+    }
+
+    fn ctrl_alt_del_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let live = self.live.read(cx);
+        (live.is_connected() && !live.is_terminal()).then(|| {
+            Button::new("cad").small().ghost().icon(IconName::Keyboard).label("Ctrl+Alt+Del").on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.live.update(cx, |live, _| live.ctrl_alt_del());
+                    window.focus(&this.focus, cx);
+                },
+            ))
+        })
+    }
+
+    fn link_buttons(&self, cx: &mut Context<Self>) -> Vec<Button> {
+        let id = self.id;
+        if self.live.read(cx).is_open() {
+            return vec![Button::new("stop").small().danger().icon(IconName::Unplug).label("끊기").on_click(
+                cx.listener(|this, _, _, cx| this.live.update(cx, |live, cx| live.disconnect(cx))),
+            )];
+        }
+        vec![
+            Button::new("again").small().primary().icon(IconName::RefreshCw).label("다시 연결").on_click(
+                cx.listener(|this, _, window, cx| live::reconnect(&this.live, window, cx)),
+            ),
+            Button::new("close")
+                .small()
+                .ghost()
+                .icon(IconName::X)
+                .label("닫기")
+                .on_click(move |_, window, cx| workspace::request_close(id, window, cx)),
+        ]
+    }
+
+    // ── 전체 화면 ───────────────────────────────────────────────────────
+
+    fn full_button(&self) -> Button {
+        let id = self.id;
+        Button::new("full")
+            .small()
+            .ghost()
+            .icon(IconName::Maximize)
+            .tooltip("전체 화면 (Ctrl+Alt+Break)")
+            .on_click(move |_, _, cx| cx.defer(move |cx| workspace::toggle_full(id, cx)))
+    }
+
+    /// 전체 화면이 켜지거나 꺼졌으면 띠를 맞춥니다. 켠 직후에는 띠가 있다는 것을 알 수 있게 잠시 보여 줍니다.
+    fn follow_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let full = self.detached && window.is_fullscreen();
+        if full != self.full {
+            self.full = full;
+            self.bar = FullBar::default();
+            if full {
+                self.show_bar(Duration::from_secs(3), window, cx);
+            }
+        }
+    }
+
+    /// 단추를 누르지 않고 화면 맨 위에 잠깐 머무르면 띠를 보여 줍니다.
+    fn touch_edge(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.full || self.bar.shown {
+            return;
+        }
+        if event.position.y >= EDGE || event.pressed_button.is_some() {
+            self.bar.wait = None;
+        } else if self.bar.wait.is_none() {
+            self.bar.wait = Some(cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(EDGE_WAIT).await;
+                let _ = this.update_in(cx, |this, window, cx| this.show_bar(Duration::from_secs(1), window, cx));
+            }));
+        }
+    }
+
+    /// 띠를 적어도 `least` 동안 보여 주고, 마우스가 떠나면 숨깁니다.
+    fn show_bar(&mut self, least: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        const STEP: Duration = Duration::from_millis(100);
+        const AWAY: u32 = 5;
+        self.bar.shown = true;
+        cx.notify();
+        self.bar.wait = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(least).await;
+            let mut away = 0;
+            while away < AWAY {
+                cx.background_executor().timer(STEP).await;
+                let near = this.update_in(cx, |this, window, _| {
+                    window.is_window_hovered() && (this.bar.over || window.mouse_position().y < EDGE)
+                });
+                match near {
+                    Ok(true) => away = 0,
+                    Ok(false) => away += 1,
+                    Err(_) => return,
                 }
-            })
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.bar = FullBar::default();
+                cx.notify();
+            });
+        }));
+    }
+
+    fn pin_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bar.pinned = !self.bar.pinned;
+        if self.bar.pinned {
+            self.bar.wait = None;
+        } else {
+            self.show_bar(Duration::ZERO, window, cx);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn full_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.full || !self.bar.shown {
+            return None;
+        }
+        // VNC의 파일 보내기는 뒤에 있는 주 창에 전송 탭을 열므로 넣지 않습니다.
+        let is_rdp = self.live.read(cx).protocol() == Protocol::Rdp;
+        let send = is_rdp.then(|| self.send_button(cx)).flatten();
+        let (ctrl_alt_del, link) = (self.ctrl_alt_del_button(cx), self.link_buttons(cx));
+        let live = self.live.read(cx);
+        let (id, protocol, pinned) = (self.id, live.protocol(), self.bar.pinned);
+        let bar = h_flex()
+            .id("full-bar")
+            .occlude()
+            .on_hover(cx.listener(|this, over: &bool, _, _| this.bar.over = *over))
+            .px_2()
+            .py_1()
+            .gap_1()
+            .rounded_b(cx.theme().radius_lg)
+            .border_1()
+            .border_t_0()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().sidebar)
+            .text_color(cx.theme().sidebar_foreground)
+            .shadow_lg()
+            .child(
+                Button::new("pin")
+                    .small()
+                    .ghost()
+                    .selected(pinned)
+                    .icon(if pinned { IconName::PinOff } else { IconName::Pin })
+                    .tooltip(if pinned { "고정 해제" } else { "항상 보이게 고정" })
+                    .on_click(cx.listener(|this, _, window, cx| this.pin_bar(window, cx))),
+            )
+            .child(Icon::new(theme::protocol_icon(protocol)).small().text_color(theme::protocol_color(protocol, cx)))
+            .child(div().max_w_80().px_1().truncate().text_sm().child(live.name.clone()))
+            .children(ctrl_alt_del)
+            .children(send)
+            .child(
+                Button::new("minimize")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Minus)
+                    .tooltip("최소화")
+                    .on_click(|_, window, _| window.minimize_window()),
+            )
+            .child(
+                Button::new("leave-full")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Minimize)
+                    .label("전체 화면 끝내기")
+                    .tooltip("Ctrl+Alt+Break")
+                    .on_click(move |_, _, cx| cx.defer(move |cx| workspace::toggle_full(id, cx))),
+            )
+            .children(link);
+        Some(h_flex().absolute().top_0().left_0().right_0().justify_center().child(bar))
     }
 
     /// RDP는 클립보드로, 화면만 다루는 VNC는 같은 주소의 SSH로 파일을 보냅니다.
@@ -890,12 +1066,13 @@ impl Panel for SessionPanel {
     }
 
     fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
-        self.live.read(cx).is_terminal().then(|| vec![self.window_button()])
+        self.live.read(cx).is_terminal().then(|| vec![self.full_button(), self.window_button()])
     }
 }
 
 impl Render for SessionPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_full(window, cx);
         let this = cx.entity();
         let is_terminal = self.live.read(cx).is_terminal();
         let wants_mouse = self.live.read(cx).session.terminal().is_some_and(|t| t.wants_mouse());
@@ -1038,10 +1215,12 @@ impl Render for SessionPanel {
             }))
             .on_key_down(cx.listener(Self::key_down))
             .bg(if is_terminal { cx.theme().background } else { black() })
-            .border_1()
-            .border_color(if focused { cx.theme().ring.opacity(0.5) } else { transparent_black() })
+            // 전체 화면에서는 원격 화면의 크기가 모니터와 같아야 하므로 테두리와 띠를 두지 않습니다.
+            .when(!self.full, |panel| {
+                panel.border_1().border_color(if focused { cx.theme().ring.opacity(0.5) } else { transparent_black() })
+            })
             .children(self.broadcast_band(cx))
-            .when(!is_terminal, |panel| panel.child(self.remote_bar(cx)))
+            .when(!is_terminal && !self.full, |panel| panel.child(self.remote_bar(cx)))
             .child(
                 div()
                     .flex_1()
@@ -1053,7 +1232,7 @@ impl Render for SessionPanel {
                     .children(self.notice(cx)),
             );
         // 찾기 띠의 키가 터미널로 가지 않도록 터미널 바깥에 둡니다.
-        div().size_full().relative().child(panel).children(find)
+        div().size_full().relative().child(panel).children(find).children(self.full_bar(cx))
     }
 }
 

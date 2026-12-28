@@ -191,6 +191,7 @@ pub fn request_close(id: u64, window: &mut Window, cx: &mut App) {
 
 pub fn close_now(id: u64, cx: &mut App) {
     let detached = cx.global_mut::<Store>().detached.remove(&id);
+    cx.global_mut::<Store>().full_from_tab.remove(&id);
     if let Some(window) = detached {
         let _ = window.update(cx, |_, window, _| window.remove_window());
     }
@@ -232,20 +233,71 @@ pub fn detach(id: u64, cx: &mut App) {
     if store(cx).detached.contains_key(&id) {
         return;
     }
-    let Some(live) = store(cx).live(id).cloned() else { return };
+    if let Some(live) = take_tab(id, cx) {
+        open_detached(live, None, cx);
+    }
+}
+
+/// 별도 창으로 옮길 세션의 탭을 치웁니다.
+fn take_tab(id: u64, cx: &mut App) -> Option<Entity<Live>> {
+    let live = store(cx).live(id).cloned()?;
     with_workspace(cx, |workspace, window, cx| {
         workspace.remove_session(id, window, cx);
         workspace.keep_home(window, cx);
     });
-    open_detached(live, None, cx);
+    Some(live)
+}
+
+/// 전체 화면을 켜거나 끕니다. 탭에서 켰으면 끌 때 탭으로 돌아가고, 별도 창에서 켰으면 그 창으로 돌아갑니다.
+pub fn toggle_full(id: u64, cx: &mut App) {
+    if let Some(window) = store(cx).detached.get(&id).copied() {
+        if !store(cx).full_from_tab.contains(&id) {
+            let _ = window.update(cx, |_, window, _| window.toggle_fullscreen());
+            return;
+        }
+        attach(id, cx);
+        if !store(cx).background {
+            with_workspace(cx, |_, window, _| window.activate_window());
+        }
+        return;
+    }
+    let mut display = None;
+    with_workspace(cx, |_, window, cx| display = window.display(cx).map(|d| d.id()));
+    if let Some(live) = take_tab(id, cx) {
+        cx.global_mut::<Store>().full_from_tab.insert(id);
+        let bounds = Bounds::centered(display, size(px(1000.), px(680.)), cx);
+        open_window(live, WindowBounds::Fullscreen(bounds), display, cx);
+    }
+}
+
+/// 이 창에서 쓰는 세션의 전체 화면을 켜거나 끕니다.
+pub fn toggle_full_in(target: isize, cx: &mut App) {
+    let windows: Vec<_> = store(cx).detached.iter().map(|(id, window)| (*id, *window)).collect();
+    let detached = windows.into_iter().find(|(_, window)| window.update(cx, |_, w, _| hwnd(w)).ok() == Some(target));
+    let mut id = detached.map(|(id, _)| id);
+    if id.is_none() {
+        with_workspace(cx, |workspace, window, cx| {
+            let focused = workspace.sessions(cx).into_iter().find(|p| p.read(cx).focus_handle(cx).is_focused(window));
+            id = focused.filter(|_| hwnd(window) == target).map(|p| p.read(cx).id);
+        });
+    }
+    if let Some(id) = id {
+        toggle_full(id, cx);
+    }
 }
 
 /// 세션을 별도 창에서 엽니다. `bounds`가 없으면 화면 가운데에 둡니다.
 pub fn open_detached(live: Entity<Live>, bounds: Option<WindowBounds>, cx: &mut App) {
-    let id = live.read(cx).id;
     let centered = || WindowBounds::Windowed(Bounds::centered(None, size(px(1000.), px(680.)), cx));
+    let bounds = bounds.unwrap_or_else(centered);
+    open_window(live, bounds, None, cx);
+}
+
+fn open_window(live: Entity<Live>, bounds: WindowBounds, display_id: Option<DisplayId>, cx: &mut App) {
+    let id = live.read(cx).id;
     let options = WindowOptions {
-        window_bounds: Some(bounds.unwrap_or_else(centered)),
+        window_bounds: Some(bounds),
+        display_id,
         titlebar: Some(TitlebarOptions {
             title: Some(format!("{} - ToposWeaver", live.read(cx).name).into()),
             ..Default::default()
@@ -271,6 +323,7 @@ pub fn open_detached(live: Entity<Live>, bounds: Option<WindowBounds>, cx: &mut 
 /// 별도 창의 세션을 탭으로 되돌립니다.
 pub fn attach(id: u64, cx: &mut App) {
     let Some(old) = cx.global_mut::<Store>().detached.remove(&id) else { return };
+    cx.global_mut::<Store>().full_from_tab.remove(&id);
     let _ = old.update(cx, |_, window, _| window.remove_window());
     let Some(live) = store(cx).live(id).cloned() else { return };
     with_workspace(cx, |workspace, window, cx| workspace.add_session(live, None, window, cx));

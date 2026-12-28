@@ -6,13 +6,13 @@
 //! 스레드의 메시지 큐에만 `WH_GETMESSAGE` 훅을 걸어 GPUI보다 먼저 읽고, 원격으로 보낸 메시지는
 //! `WM_NULL`로 바꿔 로컬에서 다시 처리되지 않게 합니다. 다른 프로그램의 입력에는 영향이 없습니다.
 //!
-//! Windows 키와 Alt+Tab은 메시지 큐에 오기 전에 Windows가 처리합니다. 원격에 보내도록 설정했으면
+//! Windows 키와 Alt+Tab은 메시지 큐에 오기 전에 Windows가 처리합니다. 전체 화면이거나 원격에 보내도록 설정했으면
 //! [`Capture`]가 그 키만 먼저 가져옵니다. 이 훅은 모든 키 입력을 거치므로 원격 화면을 쓰는 동안에만 둡니다.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use futures::channel::mpsc::UnboundedSender;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{FocusHandle, Window};
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -35,13 +35,18 @@ struct Target {
 
 thread_local! {
     static TARGETS: RefCell<HashMap<isize, Target>> = RefCell::default();
+    static FULL_SCREEN: RefCell<Option<UnboundedSender<isize>>> = RefCell::default();
 }
 
-pub fn install() {
+/// 키 훅을 설치합니다. 돌려준 곳으로 전체 화면 단축키(`Ctrl+Alt+Break`)를 누른 창을 알립니다. GPUI는 Break 키를 알리지 않습니다.
+pub fn install() -> UnboundedReceiver<isize> {
+    let (pressed, full_screen) = unbounded();
+    FULL_SCREEN.set(Some(pressed));
     let hook = unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(hook), std::ptr::null_mut(), GetCurrentThreadId()) };
     if hook.is_null() {
         log::error!("키 훅을 설치하지 못했습니다. 원격 화면에 키를 보낼 수 없습니다.");
     }
+    full_screen
 }
 
 pub fn set_target(hwnd: isize, session: u64, focus: &FocusHandle, keys: &UnboundedSender<HookKey>) {
@@ -93,14 +98,28 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
             WM_KEYUP | WM_SYSKEYUP => Some(false),
             _ => None,
         };
+        let held = |vk: u16| unsafe { GetKeyState(vk.into()) } < 0;
+        let vk = msg.wParam as u16;
+        if let Some(down) = down
+            && matches!(vk, VK_CANCEL | VK_PAUSE)
+            && held(VK_CONTROL)
+            && held(VK_MENU)
+        {
+            let repeated = msg.lParam >> 30 & 1 == 1;
+            if down && !repeated {
+                FULL_SCREEN.with_borrow(|pressed| pressed.as_ref().map(|p| p.unbounded_send(msg.hwnd as isize)));
+            }
+            msg.message = WM_NULL;
+            return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+        }
         // Windows 키를 누르면 이 PC의 시작 메뉴가 열리므로 원격에는 보내지 않습니다.
-        if let Some(down) = down.filter(|_| !matches!(msg.wParam as u16, VK_LWIN | VK_RWIN)) {
+        if let Some(down) = down.filter(|_| !matches!(vk, VK_LWIN | VK_RWIN)) {
             TARGETS.with_borrow(|targets| {
                 if let Some(target) = targets.get(&(msg.hwnd as isize)) {
                     let _ = target.keys.unbounded_send(HookKey::Key {
                         code: (msg.lParam >> 16) as u8,
                         extended: msg.lParam >> 24 & 1 == 1,
-                        vk: msg.wParam as u16,
+                        vk,
                         down,
                     });
                     msg.message = WM_NULL;

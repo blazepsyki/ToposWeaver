@@ -72,7 +72,7 @@ pub const FIELDS: &[Field] = &[
     field(VNC, Kind::Toggle(Toggle::VncRemoteCursor), "마우스 커서를 PC에서 그리기", ""),
     field(VNC, Kind::Toggle(Toggle::VncUseCopyRect), "화면 복사 명령(CopyRect) 사용", ""),
     field(VNC, Kind::Number(Text::VncTimeout, 1, 600), "연결 제한 시간(초)", ""),
-    field(DESKTOP, Kind::Toggle(Toggle::RemoteSystemKeys), "Windows 키와 Alt+Tab을 원격에 보내기", "원격 화면을 쓰는 동안 Alt+Esc와 Ctrl+Esc도 보냅니다. 이 PC의 다른 창으로 가려면 마우스를 쓰십시오. Win+L과 Ctrl+Alt+Del은 항상 이 PC에서 동작합니다."),
+    field(DESKTOP, Kind::Toggle(Toggle::RemoteSystemKeys), "창에서도 Windows 키와 Alt+Tab을 원격에 보내기", "전체 화면에서는 항상 보냅니다. 켜면 탭이나 별도 창에서 원격 화면을 쓰는 동안에도 보내며, Alt+Esc와 Ctrl+Esc도 포함합니다. 이 PC의 다른 창으로 가려면 마우스를 쓰십시오. Win+L과 Ctrl+Alt+Del은 항상 이 PC에서 동작합니다."),
     field(RECONNECT, Kind::Toggle(Toggle::AutoReconnect), "끊기면 자동으로 다시 연결", "서버가 세션을 끝냈거나 로그인하지 못했으면 다시 연결하지 않습니다. Serial은 분리된 장치를 다시 꽂을 때까지 기다립니다."),
     field(SERIAL, Kind::Choice(Text::SerialDataBits, &["5", "6", "7", "8"]), "데이터 비트", ""),
     field(SERIAL, Kind::Choice(Text::SerialStopBits, &["1", "2"]), "정지 비트", ""),

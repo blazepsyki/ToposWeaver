@@ -60,7 +60,8 @@ fn pane(state: &PanelState, cx: &App) -> Option<Pane> {
 }
 
 fn area(bounds: WindowBounds) -> Area {
-    let maximized = !matches!(bounds, WindowBounds::Windowed(_));
+    // 전체 화면은 기억하지 않고, 전체 화면을 끝냈을 때의 자리만 기억합니다.
+    let maximized = matches!(bounds, WindowBounds::Maximized(_));
     let Bounds { origin, size } = bounds.get_bounds();
     let [x, y, width, height] = [origin.x, origin.y, size.width, size.height].map(f32::from);
     Area { x, y, width, height, maximized }

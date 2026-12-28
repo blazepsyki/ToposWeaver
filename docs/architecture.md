@@ -15,9 +15,9 @@
 | [store.rs](../crates/topos-ui-gpui/src/store.rs) | 앱 전체 상태입니다. 설정, 화면 설정(`Prefs`), 저장 세션, 열린 세션 목록을 가집니다. |
 | [live.rs](../crates/topos-ui-gpui/src/live.rs) | 열린 세션 하나입니다. `Session`과 연결 작업을 소유하며, 탭·미리보기·별도 창이 함께 참조합니다. |
 | [session_panel.rs](../crates/topos-ui-gpui/src/session_panel.rs), [paint.rs](../crates/topos-ui-gpui/src/paint.rs) | 세션 탭의 입력·IME·선택과 terminal 그리기, 미리보기입니다. |
-| [remote.rs](../crates/topos-ui-gpui/src/remote.rs), [keyhook.rs](../crates/topos-ui-gpui/src/keyhook.rs) | 원격 화면을 조각 이미지로 그리는 부분과 scancode를 읽는 Windows 메시지 훅입니다. Windows 키와 Alt+Tab을 원격에 보내도록 설정한 세션에서는 저수준 키보드 훅도 씁니다. |
+| [remote.rs](../crates/topos-ui-gpui/src/remote.rs), [keyhook.rs](../crates/topos-ui-gpui/src/keyhook.rs) | 원격 화면을 조각 이미지로 그리는 부분과 scancode를 읽는 Windows 메시지 훅입니다. 전체 화면이거나 Windows 키와 Alt+Tab을 원격에 보내도록 설정한 세션에서는 저수준 키보드 훅도 씁니다. |
 | [find.rs](../crates/topos-ui-gpui/src/find.rs) | terminal의 이전 출력에서 글을 찾는 띠입니다. |
-| [workspace.rs](../crates/topos-ui-gpui/src/workspace.rs) | 제목 줄, 양쪽 아이콘 줄, 탭·분할, 별도 창, 전체 보기, 동시 입력, 닫기·종료 확인입니다. |
+| [workspace.rs](../crates/topos-ui-gpui/src/workspace.rs) | 제목 줄, 양쪽 아이콘 줄, 탭·분할, 별도 창, 전체 화면, 전체 보기, 동시 입력, 닫기·종료 확인입니다. |
 | [layouts.rs](../crates/topos-ui-gpui/src/layouts.rs) | 탭과 분할 배치, 창 위치를 기억하고 다시 엽니다. |
 | [home.rs](../crates/topos-ui-gpui/src/home.rs), [sidebar.rs](../crates/topos-ui-gpui/src/sidebar.rs), [info.rs](../crates/topos-ui-gpui/src/info.rs) | 시작 화면, 세션 목록, 세션 정보입니다. |
 | [commands.rs](../crates/topos-ui-gpui/src/commands.rs), [menu_bar.rs](../crates/topos-ui-gpui/src/menu_bar.rs), [quick_open.rs](../crates/topos-ui-gpui/src/quick_open.rs) | 명령 목록과 이를 함께 쓰는 메뉴바, 빠른 실행입니다. 새 명령은 `commands.rs`에 넣으면 양쪽에 나옵니다. |
@@ -215,7 +215,7 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 | 상태 | 설정 |
 |---|---|
 | 연결에 반영됩니다. | SSH 개인키 파일·agent 사용·agent 전달·keepalive, SSH와 Telnet의 terminal type, Telnet과 Serial의 줄 끝·echo, Serial data/stop bits·parity·flow control, RDP NLA·audio·color depth·font smoothing·composition·GFX·H.264, VNC cursor·CopyRect·shared·view-only·크기 맞춤·클립보드·접속 제한 시간·튜닝값입니다. |
-| 일부 프로토콜에만 반영됩니다. | 자동 재접속(RDP, VNC, Serial), Windows 키와 Alt+Tab 보내기(RDP, VNC)입니다. |
+| 일부 프로토콜에만 반영됩니다. | 자동 재접속(RDP, VNC, Serial), 창에서도 Windows 키와 Alt+Tab 보내기(RDP, VNC)입니다. |
 
 ## 확인된 문제
 
@@ -253,7 +253,7 @@ agent는 `SSH_AUTH_SOCK`이 Windows named pipe이면 그것을, 아니면 `\\.\p
 | VNC-01 | Tight 인코딩의 JPEG 영역을 버리던 문제입니다. RGBA로 풀어 다른 영역처럼 그립니다. |
 | VNC-02 | 첫 화면이 조각조각 천천히 나타나던 문제입니다. [측정값](development-log.md#2026-12-24-vnc-화면-속도-수정)이 있습니다. |
 | VNC-03 | 접속할 때 화면 전체를 두 번 받고, 그 뒤에도 2초마다 다시 받던 문제입니다. 한 번만 받습니다. |
-| KEY-01 | 원격 화면에서 Windows 키를 누르면 이 PC와 원격에서 함께 동작하던 문제입니다. 설정에 따라 한쪽에서만 동작합니다. |
+| KEY-01 | 원격 화면에서 Windows 키를 누르면 이 PC와 원격에서 함께 동작하던 문제입니다. 전체 화면인지와 설정에 따라 한쪽에서만 동작합니다. |
 
 ### terminal 재현 결과
 

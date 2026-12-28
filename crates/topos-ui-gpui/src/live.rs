@@ -636,10 +636,10 @@ impl Live {
         }
     }
 
-    /// Windows가 먼저 가져가는 키 조합도 원격에 보낼지입니다.
-    pub fn wants_system_keys(&self) -> bool {
+    /// Windows가 먼저 가져가는 키 조합도 원격에 보낼지입니다. 전체 화면에서는 설정과 관계없이 보냅니다.
+    pub fn wants_system_keys(&self, full_screen: bool) -> bool {
         let sends = self.protocol() == Protocol::Rdp || !self.options.vnc_view_only;
-        self.options.remote_system_keys && sends && self.is_connected()
+        (full_screen || self.options.remote_system_keys) && sends && self.is_connected()
     }
 
     fn hook_key(&mut self, key: HookKey, cx: &mut Context<Self>) {

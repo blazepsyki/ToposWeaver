@@ -204,6 +204,8 @@ fn session(cx: &App) -> Vec<Entry> {
             let detached = store.detached.contains_key(&id);
             let detach = Command::new("별도 창으로 분리", move |_, cx| cx.defer(move |cx| workspace::detach(id, cx)));
             entries.push(detach.enabled(!detached).into());
+            let full = move |_: &mut Window, cx: &mut App| cx.defer(move |cx| workspace::toggle_full(id, cx));
+            entries.push(Command::new("전체 화면 (Ctrl+Alt+Break)", full).into());
             if live.is_terminal() {
                 let one = entity.clone();
                 let record = move |_: &mut Window, cx: &mut App| one.update(cx, |live, cx| live.toggle_recording(cx));

@@ -35,6 +35,7 @@ mod transfer;
 mod tunnels;
 mod workspace;
 
+use futures::StreamExt as _;
 use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 use gpui_component::{Root, TitleBar};
 
@@ -71,7 +72,13 @@ fn main() -> anyhow::Result<()> {
             log::error!("터미널 글꼴을 불러오지 못했습니다: {e:#}");
         }
         theme::init(cx);
-        keyhook::install();
+        let mut full_screen = keyhook::install();
+        cx.spawn(async move |cx| {
+            while let Some(hwnd) = full_screen.next().await {
+                cx.update(|cx| workspace::toggle_full_in(hwnd, cx));
+            }
+        })
+        .detach();
         workspace::bind_keys(cx);
         menu_bar::bind_keys(cx);
         quick_open::bind_keys(cx);

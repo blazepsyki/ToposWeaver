@@ -112,6 +112,8 @@ pub struct Store {
     pub broadcast: Option<HashSet<u64>>,
     pub workspace: Option<(WeakEntity<Workspace>, AnyWindowHandle)>,
     pub detached: BTreeMap<u64, AnyWindowHandle>,
+    /// 탭에서 바로 전체 화면으로 연 세션입니다. 전체 화면을 끝내면 탭으로 돌아갑니다.
+    pub full_from_tab: HashSet<u64>,
     /// 새 창이 다른 프로그램의 포커스를 가져오지 않게 합니다. 자동 시험에서 씁니다.
     pub background: bool,
     /// 시작할 때 설정 파일과 자료 폴더에서 생긴 문제입니다. 주 창이 가져가 보여 줍니다.
@@ -164,6 +166,7 @@ impl Store {
             broadcast: None,
             workspace: None,
             detached: BTreeMap::new(),
+            full_from_tab: HashSet::new(),
             background,
             notices,
         }
