@@ -339,6 +339,13 @@ impl SettingsView {
         rows
     }
 
+    /// 버전과 자료 폴더를 보여 줍니다.
+    pub fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |search, cx| search.set_value("", window, cx));
+        self.category = Category::About;
+        cx.notify();
+    }
+
     /// 지금 테마와 글자 크기로 그린 예시입니다.
     fn preview(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = theme::terminal_palette(cx);

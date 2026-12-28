@@ -7,6 +7,7 @@
 //!   있습니다.
 //! - `--background`: 창을 띄울 때 다른 프로그램의 포커스를 가져오지 않습니다.
 
+mod commands;
 mod dialogs;
 mod editor;
 mod files;
@@ -18,6 +19,7 @@ mod keyhook;
 mod layouts;
 mod live;
 mod local_files;
+mod menu_bar;
 mod options;
 mod paint;
 mod pane;
@@ -71,6 +73,8 @@ fn main() -> anyhow::Result<()> {
         theme::init(cx);
         keyhook::install();
         workspace::bind_keys(cx);
+        menu_bar::bind_keys(cx);
+        quick_open::bind_keys(cx);
         let store = Store::load(rt, background, writable, cx);
         cx.set_global(store);
         apply_look(cx);

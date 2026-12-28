@@ -22,6 +22,7 @@ use crate::files::Files;
 use crate::home::Home;
 use crate::info::Info;
 use crate::live::{self, Live, Open};
+use crate::menu_bar::{self, MenuBar};
 use crate::pane::SwitchPane;
 use crate::session_panel::{BackTab, Copy, FindText, Interrupt, Paste, SessionPanel, Tab, hwnd};
 use crate::settings_view::SettingsView;
@@ -48,8 +49,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
         KeyBinding::new("ctrl-shift-c", Copy, Some("Session")),
-        KeyBinding::new("ctrl-shift-v", Paste, Some("Session")),
+        // 메뉴에는 나중에 정한 단축키가 보입니다.
         KeyBinding::new("shift-insert", Paste, Some("Session")),
+        KeyBinding::new("ctrl-shift-v", Paste, Some("Session")),
         KeyBinding::new("ctrl-shift-f", FindText, Some("Session")),
         KeyBinding::new("ctrl-c", Interrupt, Some("Session")),
         KeyBinding::new("tab", Tab, Some("Session")),
@@ -76,10 +78,11 @@ pub struct Workspace {
     files: Entity<Files>,
     tunnels: Entity<TunnelsPanel>,
     status: Entity<Status>,
+    menu: Entity<MenuBar>,
     /// 제목 줄의 로고입니다.
     logo: Arc<Image>,
     _questions: [Task<()>; 3],
-    focus: FocusHandle,
+    pub focus: FocusHandle,
     overview: bool,
     _tick: Task<()>,
 }
@@ -352,6 +355,7 @@ impl Workspace {
             files: cx.new(|cx| Files::new(window, cx)),
             tunnels: cx.new(TunnelsPanel::new),
             status: cx.new(Status::new),
+            menu: cx.new(|_| MenuBar::new()),
             logo: Arc::new(Image::from_bytes(ImageFormat::Svg, LOGO.to_vec())),
             _questions: [questions, prompts, failures],
             focus: cx.focus_handle(),
@@ -379,7 +383,7 @@ impl Workspace {
     }
 
     /// 마지막으로 쓴 세션의 탭입니다.
-    fn active(&self, cx: &App) -> Option<Entity<SessionPanel>> {
+    pub fn active(&self, cx: &App) -> Option<Entity<SessionPanel>> {
         self.session(store(cx).active?, cx)
     }
 
@@ -466,7 +470,7 @@ impl Workspace {
     }
 
     /// 활성 탭을 옆으로 나눌 수 있는지입니다. 묶음에 탭이 둘 이상 있어야 합니다.
-    fn can_split(&self, cx: &App) -> bool {
+    pub fn can_split(&self, cx: &App) -> bool {
         let count = || {
             let node = self.node_of(self.active(cx)?.entity_id(), cx)?;
             let tree = self.dock.read(cx).layout(DockPlacement::Center)?;
@@ -543,12 +547,60 @@ impl Workspace {
         self.show(SettingsView::new, window, cx);
     }
 
+    pub fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+        let settings = self.panels(cx).into_iter().find_map(|p| p.view().downcast::<SettingsView>().ok());
+        if let Some(settings) = settings {
+            settings.update(cx, |settings, cx| settings.show_about(window, cx));
+        }
+    }
+
     pub fn toggle_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on = !self.overview && !store(cx).lives.is_empty();
         self.set_overview(on, window, cx);
     }
 
     // ── 그리기 ──────────────────────────────────────────────────────────
+
+    /// 제목 줄 가운데의 세션 이동 단추와 찾기 칸입니다.
+    fn finder(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use gpui_component::Disableable as _;
+        let several = store(cx).lives.len() > 1;
+        let hover = cx.theme().secondary_hover;
+        let arrow = |name, icon, tip| Button::new(name).small().compact().ghost().icon(icon).tooltip(tip).disabled(!several);
+        h_flex()
+            // TitleBar의 자식은 내용보다 좁아지지 않아서, 메뉴와 창 단추가 쓰는 너비를 빼고 직접 정합니다.
+            .w((window.viewport_size().width - px(500.)).clamp(px(120.), px(440.)))
+            .gap_1()
+            .child(arrow("previous", IconName::ArrowLeft, "이전 세션 (Ctrl+Shift+Tab)").on_click(
+                cx.listener(|this, _, _, cx| this.cycle(-1, cx)),
+            ))
+            .child(arrow("next", IconName::ArrowRight, "다음 세션 (Ctrl+Tab)").on_click(
+                cx.listener(|this, _, _, cx| this.cycle(1, cx)),
+            ))
+            .child(
+                h_flex()
+                    .id("quick-open")
+                    .flex_1()
+                    .min_w_0()
+                    .h_6()
+                    .px_2()
+                    .gap_2()
+                    .justify_center()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().background)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(Icon::new(IconName::Search).xsmall())
+                    .child(div().min_w_0().truncate().child("세션 찾기와 빠른 실행 (Ctrl+Shift+P)"))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, window, cx| quick_open::open("", window, cx)),
+            )
+    }
 
     fn left_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let left = store(cx).prefs.left_panel;
@@ -561,12 +613,7 @@ impl Workspace {
             .child(
                 strip_button("sessions", IconName::Server, "세션 목록", Placement::Right)
                     .selected(left == Some(LeftPanel::Sessions))
-                    .on_click(|_, window, cx| {
-                        let result = change_prefs(cx, |p| {
-                            p.left_panel = if p.left_panel.is_some() { None } else { Some(LeftPanel::Sessions) };
-                        });
-                        dialogs::report(result, window, cx);
-                    }),
+                    .on_click(|_, window, cx| toggle_left(window, cx)),
             )
             .child(strip_button("new", IconName::Plus, "새 세션 (Ctrl+Shift+N)", Placement::Right).on_click(
                 |_, window, cx| editor::open(None, window, cx),
@@ -582,12 +629,7 @@ impl Workspace {
                     if dark { "밝은 테마로 바꾸기" } else { "어두운 테마로 바꾸기" },
                     Placement::Right,
                 )
-                .on_click(move |_, window, cx| {
-                    let name = if dark { theme::LIGHT } else { theme::DARK };
-                    let result = change_prefs(cx, |p| p.theme = name.into());
-                    dialogs::report(result, window, cx);
-                    crate::apply_look(cx);
-                }),
+                .on_click(|_, window, cx| toggle_theme(window, cx)),
             )
             .child(strip_button("settings", IconName::Settings, "설정", Placement::Right).on_click(
                 cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
@@ -604,10 +646,7 @@ impl Workspace {
         };
         let shown = store(cx).prefs.right_side;
         let panel = |name, icon, tip, panel: RightPanel| {
-            tool(name, icon, tip, true).selected(shown == Some(panel)).on_click(move |_, window, cx| {
-                let result = change_prefs(cx, |p| p.right_side = (p.right_side != Some(panel)).then_some(panel));
-                dialogs::report(result, window, cx);
-            })
+            tool(name, icon, tip, true).selected(shown == Some(panel)).on_click(move |_, window, cx| toggle_right(panel, window, cx))
         };
         strip(cx)
             .border_l_1()
@@ -726,13 +765,32 @@ fn strip_button(name: &'static str, icon: IconName, tip: &'static str, side: Pla
     Button::new(name).ghost().icon(Icon::new(icon).size_5()).tooltip(tip).tooltip_placement(side)
 }
 
+pub fn toggle_left(window: &mut Window, cx: &mut App) {
+    let result = change_prefs(cx, |p| {
+        p.left_panel = if p.left_panel.is_some() { None } else { Some(LeftPanel::Sessions) };
+    });
+    dialogs::report(result, window, cx);
+}
+
+pub fn toggle_right(panel: RightPanel, window: &mut Window, cx: &mut App) {
+    let result = change_prefs(cx, |p| p.right_side = (p.right_side != Some(panel)).then_some(panel));
+    dialogs::report(result, window, cx);
+}
+
+pub fn toggle_theme(window: &mut Window, cx: &mut App) {
+    let name = if cx.theme().is_dark() { theme::LIGHT } else { theme::DARK };
+    let result = change_prefs(cx, |p| p.theme = name.into());
+    dialogs::report(result, window, cx);
+    crate::apply_look(cx);
+}
+
 pub fn toggle_broadcast(cx: &mut App) {
     let store = cx.global_mut::<Store>();
     store.broadcast = if store.broadcast.is_some() { None } else { Some(Default::default()) };
 }
 
 /// 연결 중인 세션이 있으면 확인을 받고 앱을 끝냅니다.
-fn confirm_quit(window: &mut Window, cx: &mut App) -> bool {
+pub fn confirm_quit(window: &mut Window, cx: &mut App) -> bool {
     if let Some(workspace) = store(cx).workspace.as_ref().and_then(|(workspace, _)| workspace.upgrade()) {
         workspace.update(cx, |workspace, cx| layouts::remember(workspace, window, cx));
     }
@@ -831,7 +889,7 @@ impl Render for Workspace {
             .key_context("Workspace")
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .on_action(cx.listener(|_, _: &QuickOpen, window, cx| quick_open::open(window, cx)))
+            .on_action(cx.listener(|_, _: &QuickOpen, window, cx| quick_open::open("", window, cx)))
             .on_action(cx.listener(|_, _: &NewSession, window, cx| editor::open(None, window, cx)))
             .on_action(cx.listener(|_, _: &CloseTab, window, cx| {
                 if let Some(id) = store(cx).active {
@@ -850,6 +908,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|_, _: &ToggleBroadcast, _, cx| toggle_broadcast(cx)))
             .on_action(cx.listener(|this, _: &ToggleOverview, window, cx| this.toggle_overview(window, cx)))
+            .on_action(cx.listener(|this, open: &menu_bar::Open, window, cx| {
+                this.menu.update(cx, |menu, cx| menu.show(open.0, window, cx));
+            }))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.cycle(-1, cx)))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
@@ -862,21 +923,17 @@ impl Render for Workspace {
                 TitleBar::new().child(
                     h_flex()
                         .w_full()
-                        .gap_4()
+                        .min_w_0()
+                        .gap_2()
                         .child(
                             h_flex()
+                                .flex_1()
                                 .gap_2()
-                                .child(img(self.logo.clone()).size_4())
-                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("ToposWeaver")),
+                                .child(img(self.logo.clone()).flex_none().size_4())
+                                .child(self.menu.clone()),
                         )
-                        .child(
-                            Button::new("quick-open")
-                                .small()
-                                .outline()
-                                .icon(IconName::Search)
-                                .label("세션 찾기와 빠른 실행   Ctrl+Shift+P")
-                                .on_click(|_, window, cx| quick_open::open(window, cx)),
-                        ),
+                        .child(self.finder(window, cx))
+                        .child(div().flex_1().min_w_0()),
                 ),
             )
             .child(
