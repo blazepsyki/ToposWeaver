@@ -175,7 +175,7 @@ M1의 마지막 작업입니다. 이전 앱은 먼저 지웠으므로([A1](decis
 - [x] K06의 원격 화면 누락을 고쳤습니다(2026-12-24).
 - [ ] 실제 키보드로 한글 입력, 단축키, Ctrl+C, 붙여넣기를 확인했습니다.
 - [ ] Windows RDP 서버에서 접속, 한/영 전환, 한자 변환, clipboard를 확인했습니다.
-- [x] [release.yml](../.github/workflows/release.yml)이 설치 프로그램을 만들어 올리게 했습니다(2026-12-25). 같은 날 [v0.2.0-beta.1](https://github.com/blazepsyki/ToposWeaver/releases/tag/v0.2.0-beta.1)을 이 방식으로 올렸고, 2026-12-28에 [v0.2.0-beta.2](https://github.com/blazepsyki/ToposWeaver/releases/tag/v0.2.0-beta.2)를 올렸습니다.
+- [x] [release.yml](../.github/workflows/release.yml)이 설치 프로그램을 만들어 올리게 했습니다(2026-12-25). 같은 날 [v0.2.0-beta.1](https://github.com/blazepsyki/ToposWeaver/releases/tag/v0.2.0-beta.1)을 이 방식으로 올렸고, 2026-12-28에 [v0.2.0-beta.2](https://github.com/blazepsyki/ToposWeaver/releases/tag/v0.2.0-beta.2)와 [v0.2.0-beta.3](https://github.com/blazepsyki/ToposWeaver/releases/tag/v0.2.0-beta.3)을 올렸습니다.
 - [x] 설치 프로그램에 라이선스 고지를 넣었습니다(2026-12-25).
 - [ ] GitHub에서 내려받은 설치 프로그램을 다른 PC에 설치해 설정과 세션 저장을 확인했습니다.
 - [x] `src`의 `iced` 앱과 `iced` 의존성을 지우고 문서를 고쳤습니다(2026-12-24).
@@ -199,11 +199,11 @@ SSH, Telnet, RDP, VNC, 로컬 셸을 바꾸면 [실서버 시험](../prototypes/
 
 | 검사 | 최근 결과 |
 |---|---|
-| `cargo test --locked` | 2026-12-25, 135 passed·0 failed·34 ignored입니다. ignored는 실서버 시험입니다. |
-| 실서버 시험 | 2026-12-25, 33건 모두 통과했습니다. OpenSSH(경유 포함), Telnet 서버 두 종류(GNU inetutils, netkit), 이 컴퓨터에서 바로 닿지 않는 SSH 서버, 프록시(tinyproxy, microsocks), xrdp(GFX를 켠 경우와 끈 경우), FreeRDP(H.264), TigerVNC, NLA 시험 서버, 로컬 셸(WSL 포함)이 대상입니다. |
-| clippy·UI 의존성·license·릴리즈 빌드 | 2026-12-25에 통과했습니다. |
-| `cargo deny check advisories` | 2026-12-25에 통과했습니다. 관리되지 않는다는 권고 4건은 이유를 적고 제외했습니다([A6](decisions.md#앱-전체)). |
-| GitHub CI | 2026-12-26, `master`의 `e994dba`에서 Windows CI와 License Check가 성공했습니다. |
+| `cargo test --locked` | 2026-12-28, 138 passed·0 failed·34 ignored입니다. ignored는 실서버 시험입니다. |
+| 실서버 시험 | 2026-12-28, 33건 모두 통과했습니다. OpenSSH(경유 포함), Telnet 서버 두 종류(GNU inetutils, netkit), 이 컴퓨터에서 바로 닿지 않는 SSH 서버, 프록시(tinyproxy, microsocks), xrdp(GFX를 켠 경우와 끈 경우), FreeRDP(H.264), TigerVNC, NLA 시험 서버, 로컬 셸(WSL 포함)이 대상입니다. |
+| clippy·UI 의존성·license·릴리즈 빌드 | 2026-12-28에 통과했습니다. clippy 경고는 없습니다. |
+| `cargo deny check advisories` | 2026-12-28에 통과했습니다. 관리되지 않는다는 권고 4건은 이유를 적고 제외했습니다([A6](decisions.md#앱-전체)). |
+| GitHub CI | 2026-12-28, `master`의 `d2a72fe`에서 Windows CI와 License Check가 성공했습니다. |
 | `cargo fmt --check` | 통과하지 못합니다. 코드 전체의 서식을 맞춘 적이 없으며 CI에도 넣지 않았습니다. |
 
 연결의 시작과 끝은 [lifecycle_tests.rs](../crates/topos-protocols/src/lifecycle_tests.rs)가 127.0.0.1의 가짜 서버로 확인하며 `cargo test`에 포함됩니다. SSH 로그인은 [ssh_auth_tests.rs](../crates/topos-protocols/src/ssh_auth_tests.rs)가 시험 안에서 만든 서버와 agent로 확인합니다. Serial은 없는 포트를 여는 경우와, 가짜 포트로 송수신·신호·Break·장치 분리를 시험합니다. 이 PC에 포트가 없어 실제 장비로는 시험하지 않았습니다.
