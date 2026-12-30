@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use futures::StreamExt;
 use log::{debug, info, warn};
 use tokio::sync::{mpsc, watch};
 use tokio::time::MissedTickBehavior;
@@ -17,7 +16,7 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 
 use crate::Hooks;
 use crate::ssh::Failure;
-use crate::task::{CLOSED, Retry, WantedSize, lost, while_wanted, within_unless};
+use crate::task::{CLOSED, Retry, Turns, WantedSize, lost, received, while_wanted, within_unless};
 
 use topos_core::connection::{
     ConnectionEvent, ConnectionInput, KeyboardIndicators, RemoteInput, RemoteMouseButton,
@@ -90,6 +89,33 @@ struct CursorRect {
     y: u16,
     width: u16,
     height: u16,
+}
+
+/// 화면이 받지 못해 미뤄 둔 영역입니다. 그림은 [`VncFramebuffer`]에 있으므로 따로 두지 않습니다.
+#[derive(Default)]
+struct Held {
+    full: bool,
+    area: Option<CursorRect>,
+}
+
+impl Held {
+    fn add(&mut self, updates: &[FrameUpdate]) {
+        self.full |= updates.iter().any(|update| matches!(update, FrameUpdate::Full { .. }));
+        self.area = match (self.area, rect_union_bounds(updates)) {
+            (Some(a), Some(b)) => {
+                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                let right = (a.x + a.width).max(b.x + b.width);
+                let bottom = (a.y + a.height).max(b.y + b.height);
+                Some(CursorRect { x, y, width: right - x, height: bottom - y })
+            }
+            (a, b) => a.or(b),
+        };
+    }
+
+    fn take(&mut self, framebuffer: &VncFramebuffer) -> Option<FrameUpdate> {
+        let Self { full, area } = std::mem::take(self);
+        if full { framebuffer.as_full_update() } else { framebuffer_rect_update(framebuffer, area?) }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -178,43 +204,7 @@ pub fn connect_and_subscribe(
         ),
     ));
 
-    // Merge consecutive frame batches to reduce UI handle churn.
-    struct VncStream {
-        rx: mpsc::UnboundedReceiver<ConnectionEvent>,
-        pending: Option<ConnectionEvent>,
-    }
-
-    futures::stream::unfold(
-        VncStream {
-            rx: rx_from_worker,
-            pending: None,
-        },
-        |mut s| async move {
-            if let Some(ev) = s.pending.take() {
-                return Some((ev, s));
-            }
-
-            let first = s.rx.recv().await?;
-
-            let ConnectionEvent::Frames(mut merged) = first else {
-                return Some((first, s));
-            };
-
-            loop {
-                match s.rx.try_recv() {
-                    Ok(ConnectionEvent::Frames(more)) => merged.extend(more),
-                    Ok(other) => {
-                        s.pending = Some(other);
-                        break;
-                    }
-                    Err(_) => break,
-                }
-            }
-
-            Some((ConnectionEvent::Frames(merged), s))
-        },
-    )
-    .boxed()
+    received(rx_from_worker)
 }
 
 async fn run_vnc_worker(
@@ -385,6 +375,8 @@ async fn run_vnc_worker_inner(
         }
         (false, _) => (tuning.max_events_per_tick_default, tuning.event_budget_per_tick_default),
     };
+    let turns = Turns::new();
+    let mut held = Held::default();
     let mut received = VncEventEffect::default();
     let mut jpeg_events_this_tick = 0usize;
     let mut events_this_tick = 0usize;
@@ -476,6 +468,23 @@ async fn run_vnc_worker_inner(
                     pointer_move_pending = false;
                 }
 
+                let jpeg_event_count = std::mem::take(&mut jpeg_events_this_tick);
+                let event_budget_hit =
+                    events_this_tick >= max_events_per_tick || time_this_tick >= event_budget_per_tick;
+                metrics_events += std::mem::take(&mut events_this_tick);
+                time_this_tick = Duration::ZERO;
+                metrics_jpeg_events += jpeg_event_count;
+                if event_budget_hit {
+                    metrics_budget_hit_batches += 1;
+                }
+
+                // 화면이 앞서 보낸 갱신을 그릴 때까지 새 화면을 요청하지 않고, 이미 요청해 받은 것은 영역만 기억합니다.
+                let Some(turn) = turns.take() else {
+                    held.add(&received.updates);
+                    received.updates.clear();
+                    continue;
+                };
+
                 let resized = std::mem::take(&mut received.request_sync_refresh);
                 let use_full_refresh = resized || broken && last_full_refresh.elapsed() >= VNC_HEAL_INTERVAL;
                 let req = if use_full_refresh {
@@ -495,17 +504,8 @@ async fn run_vnc_worker_inner(
 
                 // 직전 갱신 뒤로 받은 조각을 한 번에 넘깁니다.
                 let mut pending_updates = std::mem::take(&mut received.updates);
+                pending_updates.splice(0..0, held.take(&framebuffer));
                 let cursor_dirty = std::mem::take(&mut received.cursor_dirty);
-                let jpeg_event_count = std::mem::take(&mut jpeg_events_this_tick);
-                let event_budget_hit =
-                    events_this_tick >= max_events_per_tick || time_this_tick >= event_budget_per_tick;
-                metrics_events += std::mem::take(&mut events_this_tick);
-                time_this_tick = Duration::ZERO;
-
-                metrics_jpeg_events += jpeg_event_count;
-                if event_budget_hit {
-                    metrics_budget_hit_batches += 1;
-                }
 
                 let forced_promotion = maybe_promote_vnc_updates_to_full(
                     &mut pending_updates,
@@ -585,7 +585,7 @@ async fn run_vnc_worker_inner(
                 }
 
                 if !pending_updates.is_empty() {
-                    let _ = tx_from_worker.send(ConnectionEvent::Frames(pending_updates));
+                    let _ = tx_from_worker.send(ConnectionEvent::Frames(pending_updates, turn));
                 }
             }
         }

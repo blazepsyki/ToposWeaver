@@ -48,7 +48,7 @@ impl Client {
             match event {
                 Some(ConnectionEvent::Connected(tx)) => self.input = Some(tx),
                 Some(ConnectionEvent::Data(d)) => self.text.push_str(&String::from_utf8_lossy(&d)),
-                Some(ConnectionEvent::Frames(f)) => f.into_iter().for_each(|f| self.draw(f)),
+                Some(ConnectionEvent::Frames(f, _)) => f.into_iter().for_each(|f| self.draw(f)),
                 Some(ConnectionEvent::Clipboard(text)) => self.clipboard = Some(text),
                 Some(ConnectionEvent::Signals(_)) => {}
                 Some(ConnectionEvent::Error(e)) => self.ended = Some(e),
@@ -559,7 +559,7 @@ async fn vnc_first_screen_is_filled_quickly() {
         match event.expect("연결이 끝남") {
             ConnectionEvent::Connected(tx) => start = Some((tokio::time::Instant::now(), tx)),
             ConnectionEvent::Error(e) => panic!("{e}"),
-            ConnectionEvent::Frames(frames) => {
+            ConnectionEvent::Frames(frames, _) => {
                 batches += 1;
                 for frame in frames {
                     match frame {
@@ -600,7 +600,7 @@ async fn nla_login_and_wrong_password() {
         rdp_with(port("TOPOS_TEST_NLA_PORT", "33990"), (1280, 720), &password, &settings, direct())
     };
     let mut c = connect(std::env::var("TOPOS_TEST_PASSWORD").unwrap());
-    assert!(c.run_until(WAIT, |c| c.frames > 30).await, "연결 실패: {:?}", c.ended);
+    assert!(c.run_until(WAIT, |c| c.frames > 10).await, "연결 실패: {:?}", c.ended);
     assert!(c.colors() > 4);
     c.key(0x38, true); // 한/영
     c.key(0x1D, true); // 한자

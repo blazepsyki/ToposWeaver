@@ -4,7 +4,6 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
-use futures::StreamExt;
 use log::{info, warn};
 use sha2::{Digest as _, Sha256};
 use x509_cert::der::Encode as _;
@@ -54,7 +53,7 @@ use ironrdp_tokio::{
 use crate::{Hooks, h264};
 use crate::route::Stream;
 use crate::ssh::Failure;
-use crate::task::{CLOSED, CONNECT_LIMIT, Retry, WantedSize, lost, while_wanted, within, within_unless};
+use crate::task::{CLOSED, CONNECT_LIMIT, Retry, Turns, WantedSize, lost, received, while_wanted, within, within_unless};
 
 use topos_core::input::is_numlock_conflict_scancode;
 use topos_core::connection::{
@@ -136,43 +135,7 @@ pub fn connect_and_subscribe(
         let _ = tx_err.send(ConnectionEvent::Error(format!("RDP thread failed: {}", e)));
     }
 
-    // Batch consecutive Frames events to reduce Handle rebuilds on the UI side.
-    struct RdpStream {
-        rx: mpsc::UnboundedReceiver<ConnectionEvent>,
-        pending: Option<ConnectionEvent>,
-    }
-
-    futures::stream::unfold(
-        RdpStream { rx: rx_from_worker, pending: None },
-        |mut s| async move {
-            // Return any buffered non-Frame event first.
-            if let Some(ev) = s.pending.take() {
-                return Some((ev, s));
-            }
-
-            let first = s.rx.recv().await?;
-
-            // For non-Frame events, pass through immediately.
-            let ConnectionEvent::Frames(mut merged) = first else {
-                return Some((first, s));
-            };
-
-            // Greedily drain and merge consecutive Frames.
-            loop {
-                match s.rx.try_recv() {
-                    Ok(ConnectionEvent::Frames(more)) => merged.extend(more),
-                    Ok(other) => {
-                        s.pending = Some(other);
-                        break;
-                    }
-                    Err(_) => break,
-                }
-            }
-
-            Some((ConnectionEvent::Frames(merged), s))
-        },
-    )
-    .boxed()
+    received(rx_from_worker)
 }
 
 /// 서버에 보내거나 받지 못했습니다.
@@ -320,7 +283,10 @@ async fn run_rdp_worker_inner(
     let mut graphics_updates = 0usize;
     let mut response_frames = 0usize;
     let mut processed_pdus = 0usize;
+    let turns = Turns::new();
     let mut pending_rect: Option<InclusiveRectangle> = None;
+    // 크기가 바뀌어 화면 전체를 보내야 합니다.
+    let mut pending_full = false;
     let mut input_db = Database::new();
     let mut last_indicators: Option<KeyboardIndicators> = None;
     let mut frame_tick = tokio::time::interval(Duration::from_millis(16));
@@ -360,13 +326,15 @@ async fn run_rdp_worker_inner(
     loop {
         tokio::select! {
             _ = frame_tick.tick() => {
-                if let Some(rect) = pending_rect.take()
-                    && let Some(update) = rect_update_from_image(&image, rect)
+                // 화면이 앞서 보낸 갱신을 그릴 때까지 바뀐 영역만 모아 둡니다.
+                if (pending_full || pending_rect.is_some())
+                    && let Some(turn) = turns.take()
+                    && let Some(update) = take_update(&image, &mut pending_full, &mut pending_rect)
                 {
                     ui_frame_batches += 1;
                     ui_frame_updates += 1;
                     ui_frame_bytes += frame_update_byte_len(&update);
-                    let _ = tx_from_worker.send(ConnectionEvent::Frames(vec![update]));
+                    let _ = tx_from_worker.send(ConnectionEvent::Frames(vec![update], turn));
                 }
             }
 
@@ -621,12 +589,15 @@ async fn run_rdp_worker_inner(
                         // IronRDP handles slow-path updates itself; if it rejects one,
                         // try to decode it as a bitmap update and send it directly.
                         if action == Action::X224 {
-                            let frame_updates = try_handle_slowpath_bitmap(&payload);
+                            let mut frame_updates = try_handle_slowpath_bitmap(&payload);
                             if !frame_updates.is_empty() {
+                                let turn = turns.wait().await;
+                                // 이 그림은 `image`에 없으므로 앞서 모아 둔 영역 위에 그려야 합니다.
+                                frame_updates.splice(0..0, take_update(&image, &mut pending_full, &mut pending_rect));
                                 ui_frame_batches += 1;
                                 ui_frame_updates += frame_updates.len();
                                 ui_frame_bytes += frame_updates.iter().map(frame_update_byte_len).sum::<usize>();
-                                let _ = tx_from_worker.send(ConnectionEvent::Frames(frame_updates));
+                                let _ = tx_from_worker.send(ConnectionEvent::Frames(frame_updates, turn));
                             } else {
                                 warn!("[RDP] unhandled PDU #{}: {:?} ({})", processed_pdus, action, e);
                             }
@@ -642,12 +613,7 @@ async fn run_rdp_worker_inner(
                     && size != desktop
                 {
                     desktop = size;
-                    pending_rect = None;
-                    let update = FrameUpdate::Full { width: size.0, height: size.1, rgba: image.data().to_vec() };
-                    ui_frame_batches += 1;
-                    ui_frame_updates += 1;
-                    ui_frame_bytes += frame_update_byte_len(&update);
-                    let _ = tx_from_worker.send(ConnectionEvent::Frames(vec![update]));
+                    pending_full = true;
                 }
 
                 for out in outputs {
@@ -705,17 +671,8 @@ async fn run_rdp_worker_inner(
                                     image = DecodedImage::new(
                                         PixelFormat::RgbA32, desktop_size.width, desktop_size.height,
                                     );
-                                    pending_rect = None;
+                                    pending_full = true;
                                     desktop = (desktop_size.width, desktop_size.height);
-                                    let update = FrameUpdate::Full {
-                                        width: desktop_size.width,
-                                        height: desktop_size.height,
-                                        rgba: image.data().to_vec(),
-                                    };
-                                    ui_frame_batches += 1;
-                                    ui_frame_updates += 1;
-                                    ui_frame_bytes += frame_update_byte_len(&update);
-                                    let _ = tx_from_worker.send(ConnectionEvent::Frames(vec![update]));
                                     break;
                                 }
                                 single_sequence_step(&mut framed, &mut cas, &mut buf)
@@ -1228,6 +1185,16 @@ fn merge_rect(a: InclusiveRectangle, b: InclusiveRectangle) -> InclusiveRectangl
     }
 }
 
+/// 모아 둔 갱신을 꺼냅니다. 화면 전체를 보내면 바뀐 영역은 그 안에 들어 있습니다.
+fn take_update(image: &DecodedImage, full: &mut bool, rect: &mut Option<InclusiveRectangle>) -> Option<FrameUpdate> {
+    let rect = rect.take();
+    if std::mem::take(full) {
+        let rgba = image.data().to_vec();
+        return Some(FrameUpdate::Full { width: image.width(), height: image.height(), rgba });
+    }
+    rect_update_from_image(image, rect?)
+}
+
 fn rect_update_from_image(image: &DecodedImage, rect: InclusiveRectangle) -> Option<FrameUpdate> {
     let width = rect.width();
     let height = rect.height();
@@ -1634,6 +1601,18 @@ mod tests {
         assert_eq!(config.domain.as_deref(), Some("CORP"));
         let Credentials::UsernamePassword { username, .. } = config.credentials else { panic!() };
         assert_eq!(username, "kim");
+    }
+
+    #[test]
+    fn a_new_size_sends_the_whole_screen_once() {
+        let image = DecodedImage::new(PixelFormat::RgbA32, 8, 4);
+        let area = InclusiveRectangle { left: 1, top: 1, right: 2, bottom: 3 };
+        let (mut full, mut rect) = (true, Some(area.clone()));
+        let update = take_update(&image, &mut full, &mut rect);
+        assert!(matches!(update, Some(FrameUpdate::Full { width: 8, height: 4, rgba }) if rgba.len() == 128));
+        assert!(take_update(&image, &mut full, &mut rect).is_none());
+        let update = take_update(&image, &mut full, &mut Some(area));
+        assert!(matches!(update, Some(FrameUpdate::Rect { x: 1, y: 1, width: 2, height: 3, rgba }) if rgba.len() == 24));
     }
 
     #[test]

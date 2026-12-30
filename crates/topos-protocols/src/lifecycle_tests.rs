@@ -259,7 +259,7 @@ async fn vnc_draws_jpeg_rectangles() {
         while screen[(24 * 32 + 24) * 4] == 0 {
             match stream.next().await.expect("연결이 끝났습니다.") {
                 ConnectionEvent::Connected(tx) => _input = Some(tx),
-                ConnectionEvent::Frames(frames) => for frame in frames {
+                ConnectionEvent::Frames(frames, _) => for frame in frames {
                     match frame {
                         FrameUpdate::Full { rgba, .. } => screen = rgba,
                         FrameUpdate::Rect { x, y, width, rgba, .. } => {
@@ -284,6 +284,57 @@ async fn vnc_draws_jpeg_rectangles() {
     let rest = async { while stream.next().await.is_some() {} };
     let full = tokio::select! { full = server => full.unwrap(), _ = rest => panic!("연결이 끝났습니다.") };
     assert_eq!(full, [0, 2], "화면 전체를 요청한 시각(초)");
+}
+
+/// 화면이 갱신을 그리지 않는 동안에는 새 화면을 요청하지도 보내지도 않고, 그린 뒤에는 밀린 영역을 한 번에 보내야 합니다.
+#[tokio::test(flavor = "multi_thread")]
+async fn vnc_waits_for_the_screen_to_be_drawn() {
+    const WAIT: Duration = Duration::from_millis(500);
+    let (listener, port) = listen().await;
+    let mut stream = connect(1, vnc(port), &SettingsData::default(), Hooks::default());
+    let rect = |x: u8, y: u8, color: u8| [&[0, x, 0, y, 0, 4, 0, 4, 0, 0, 0, 0][..], &[color; 4 * 4 * 4]].concat();
+    let (behind, mut wait) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        serve_vnc(&mut tcp, 32, 48).await.unwrap();
+        // 요청할 때마다 화면을 보내면 화면이 받지 않을 때 요청이 멈춥니다.
+        while let Ok(request) = timeout(WAIT, vnc_request(&mut tcp)).await {
+            if request.unwrap().is_some() {
+                tcp.write_all(&[vec![0, 0, 0, 1], rect(0, 0, 1)].concat()).await.unwrap();
+            }
+        }
+        for (x, y, color) in [(4, 8, 7), (20, 40, 9)] {
+            tcp.write_all(&[vec![0, 0, 0, 1], rect(x, y, color)].concat()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        behind.send(()).unwrap();
+        while vnc_request(&mut tcp).await.is_ok() {}
+    });
+    let (mut _input, mut held) = (None, Vec::new());
+    let stalled = async {
+        loop {
+            tokio::select! {
+                _ = &mut wait => return,
+                event = stream.next() => match event.expect("연결이 끝났습니다.") {
+                    ConnectionEvent::Connected(tx) => _input = Some(tx),
+                    ConnectionEvent::Frames(_, turn) => held.push(turn),
+                    ConnectionEvent::Data(_) => {}
+                    other => panic!("{other:?}"),
+                },
+            }
+        }
+    };
+    timeout(LONG, stalled).await.expect("화면이 받지 않아도 계속 요청합니다.");
+    assert_eq!(held.len(), 2, "그리지 않은 갱신의 수");
+    held.clear();
+    let Ok(Some(ConnectionEvent::Frames(frames, _))) = timeout(LONG, stream.next()).await else { panic!() };
+    let Some(FrameUpdate::Rect { x, y, width, height, rgba }) = frames.into_iter().next() else { panic!() };
+    // 요청이 멈추기 직전에 받은 (0, 0)도 밀린 영역에 들어 있을 수 있습니다.
+    assert_eq!((x + width, y + height), (24, 44));
+    let at = |px: u16, py: u16| rgba[(usize::from(py - y) * usize::from(width) + usize::from(px - x)) * 4];
+    assert_eq!((at(5, 9), at(21, 41), at(12, 20)), (7, 9, 0));
+    drop((_input, stream));
+    server.await.unwrap();
 }
 
 #[cfg(windows)]

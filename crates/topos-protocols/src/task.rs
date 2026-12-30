@@ -3,12 +3,13 @@
 //! 연결 작업의 시작과 끝을 맞추는 부분입니다. 연결이 끝나면 stream도 끝나고, stream을 버리면 연결도 끝납니다.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{FutureExt as _, StreamExt as _, stream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::time::Instant;
-use topos_core::connection::ConnectionEvent;
+use topos_core::connection::{ConnectionEvent, Turn};
 
 /// 접속부터 로그인까지 기다리는 시간입니다. 서버를 믿을지 묻는 동안은 세지 않습니다.
 pub(crate) const CONNECT_LIMIT: Duration = Duration::from_secs(30);
@@ -42,6 +43,32 @@ where
         Some((event, (work, last, rx)))
     })
     .boxed()
+}
+
+/// 따로 실행하는 연결 작업의 이벤트를 stream으로 바꿉니다.
+pub(crate) fn received(rx: mpsc::UnboundedReceiver<ConnectionEvent>) -> stream::BoxStream<'static, ConnectionEvent> {
+    stream::unfold(rx, |mut rx| async { rx.recv().await.map(|event| (event, rx)) }).boxed()
+}
+
+/// 화면으로 보냈지만 아직 그리지 않은 갱신의 수를 제한합니다.
+pub(crate) struct Turns(Arc<Semaphore>);
+
+impl Turns {
+    /// 하나를 그리는 동안 다음 것을 준비할 수 있는 수입니다.
+    const LIMIT: usize = 2;
+
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(Semaphore::new(Self::LIMIT)))
+    }
+
+    /// 화면이 아직 받을 수 없으면 `None`입니다.
+    pub(crate) fn take(&self) -> Option<Turn> {
+        self.0.clone().try_acquire_owned().ok().map(Turn::from)
+    }
+
+    pub(crate) async fn wait(&self) -> Turn {
+        self.0.clone().acquire_owned().await.map(Turn::from).unwrap_or_default()
+    }
 }
 
 /// 따로 실행하는 연결 작업을, 이벤트를 받는 쪽이 없어지면 멈춥니다.

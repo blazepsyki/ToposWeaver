@@ -82,6 +82,15 @@ impl RemoteDisplayState {
     }
 
     pub fn apply(&mut self, update: FrameUpdate) {
+        // 화면 전체와 크기가 같은 영역은 복사하지 않고 통째로 바꿉니다.
+        let update = match update {
+            FrameUpdate::Rect { x: 0, y: 0, width, height, rgba }
+                if (width, height) == (self.width, self.height) && rgba.len() == self.rgba.len() =>
+            {
+                FrameUpdate::Full { width, height, rgba }
+            }
+            other => other,
+        };
         // Get mutable access to the buffer (Arc::make_mut handles clone-on-write)
         let buf = Arc::make_mut(&mut self.rgba);
 
@@ -200,4 +209,25 @@ impl RemoteDisplayState {
         stats
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_area_as_large_as_the_screen_replaces_it() {
+        let rect = |width, height, color| FrameUpdate::Rect { x: 0, y: 0, width, height, rgba: vec![color; width as usize * height as usize * 4] };
+        let mut display = RemoteDisplayState::new(4, 2);
+        display.apply_batch([rect(4, 2, 7), rect(1, 1, 9)]);
+        assert_eq!((display.rgba[0], display.rgba[4], display.rgba.len()), (9, 7, 32));
+        display.apply_batch([rect(4, 2, 5)]);
+        assert!(display.full_upload && display.rgba.iter().all(|v| *v == 5));
+        // 크기가 다르면 겹치는 부분만 그립니다.
+        display.apply_batch([rect(2, 2, 3)]);
+        assert_eq!((display.width, display.rgba[0], display.rgba[8]), (4, 3, 5));
+        // 길이가 맞지 않는 그림은 버립니다.
+        display.apply_batch([FrameUpdate::Rect { x: 0, y: 0, width: 4, height: 2, rgba: vec![1; 8] }]);
+        assert_eq!((display.rgba.len(), display.rgba[0]), (32, 3));
+    }
 }

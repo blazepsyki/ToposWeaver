@@ -4,7 +4,7 @@
 use crate::display::FrameUpdate;
 use crate::local_shell::LocalShellOption;
 use std::sync::{Arc, Mutex, PoisonError};
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
 
 #[derive(Debug, Clone)]
 pub enum RemoteInput {
@@ -133,10 +133,23 @@ pub struct SerialSignals {
     pub incoming: Option<[(&'static str, bool); 4]>,
 }
 
+/// 화면 갱신 하나가 차지하는 자리입니다. 화면을 그린 뒤 버리면 연결 작업이 다음 갱신을 보냅니다. 버리지 않으면 연결
+/// 작업은 바뀐 영역만 기억하므로, 화면이 늦어도 갱신이 메모리에 쌓이지 않습니다.
+#[derive(Clone, Default)]
+pub struct Turn {
+    _permit: Option<Arc<OwnedSemaphorePermit>>,
+}
+
+impl From<OwnedSemaphorePermit> for Turn {
+    fn from(permit: OwnedSemaphorePermit) -> Self {
+        Self { _permit: Some(Arc::new(permit)) }
+    }
+}
+
 pub enum ConnectionEvent {
     Connected(mpsc::UnboundedSender<ConnectionInput>),
     Data(Vec<u8>),
-    Frames(Vec<FrameUpdate>),
+    Frames(Vec<FrameUpdate>, Turn),
     /// 서버의 클립보드에 새로 들어온 글입니다. RDP는 Windows 클립보드에 직접 연결하므로 쓰지 않습니다.
     Clipboard(String),
     /// Serial 신호가 바뀌었습니다.
@@ -167,7 +180,7 @@ impl std::fmt::Debug for ConnectionEvent {
         match self {
             Self::Connected(_) => write!(f, "Connected"),
             Self::Data(d) => write!(f, "Data({} bytes)", d.len()),
-            Self::Frames(frames) => write!(f, "Frames({})", frames.len()),
+            Self::Frames(frames, _) => write!(f, "Frames({})", frames.len()),
             Self::Clipboard(text) => write!(f, "Clipboard({} bytes)", text.len()),
             Self::Signals(signals) => write!(f, "{signals:?}"),
             Self::Reconnecting(text) => write!(f, "Reconnecting({text})"),
@@ -182,7 +195,7 @@ impl Clone for ConnectionEvent {
         match self {
             Self::Connected(s) => Self::Connected(s.clone()),
             Self::Data(d) => Self::Data(d.clone()),
-            Self::Frames(frames) => Self::Frames(frames.clone()),
+            Self::Frames(frames, turn) => Self::Frames(frames.clone(), turn.clone()),
             Self::Clipboard(text) => Self::Clipboard(text.clone()),
             Self::Signals(signals) => Self::Signals(*signals),
             Self::Reconnecting(text) => Self::Reconnecting(text.clone()),

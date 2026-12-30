@@ -171,7 +171,7 @@ impl Session {
                     }
                 }
             },
-            ConnectionEvent::Frames(frames) => {
+            ConnectionEvent::Frames(frames, _) => {
                 let Screen::Remote { display, .. } = &mut self.screen else { return };
                 let count = frames.len();
                 display.status_message = None;
@@ -375,6 +375,7 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connection::Turn;
     use crate::display::FrameUpdate;
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -492,7 +493,7 @@ mod tests {
         assert_eq!(sent(&mut rx), "800x600");
         let Screen::Remote { display, .. } = session.screen() else { panic!() };
         assert!(display.status_message.is_some());
-        session.handle_event(ConnectionEvent::Frames(vec![FrameUpdate::Full { width: 1, height: 1, rgba: vec![0; 4] }]));
+        session.handle_event(ConnectionEvent::Frames(vec![FrameUpdate::Full { width: 1, height: 1, rgba: vec![0; 4] }], Turn::default()));
         let Screen::Remote { display, .. } = session.screen() else { panic!() };
         assert!(display.status_message.is_none() && display.width == 1);
         // 다시 연결하는 동안에는 입력을 보내지 않고, 연결되면 새 통로로 보냅니다.

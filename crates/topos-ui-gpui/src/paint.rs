@@ -8,7 +8,6 @@ use topos_core::session::Screen;
 use topos_terminal::{Cell, CursorShape, Rgb, Terminal};
 
 use crate::live::Live;
-use crate::remote::Fit;
 use crate::store::store;
 use crate::theme::color;
 
@@ -155,10 +154,7 @@ pub fn preview(live: Entity<Live>) -> impl IntoElement {
                         terminal(t, bounds.origin, &m, window, cx);
                         cursor(t, bounds.origin, &m, true, window);
                     }
-                    Screen::Remote { display, .. } => {
-                        let fit = Fit::new(bounds, display.width as usize, display.height as usize);
-                        live.tiles.paint(display, fit, window, cx);
-                    }
+                    Screen::Remote { .. } => live.paint_remote(bounds, window, cx),
                 });
             });
         },

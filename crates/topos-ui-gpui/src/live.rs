@@ -6,13 +6,17 @@ use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::{FutureExt as _, StreamExt as _};
-use gpui::{App, AppContext as _, BorrowAppContext as _, ClipboardItem, Context, Entity, Task, Window};
+use gpui::{
+    App, AppContext as _, BorrowAppContext as _, Bounds, ClipboardItem, Context, Entity, Pixels, Task, Window,
+};
 use gpui_component::WindowExt as _;
 use gpui_component::notification::Notification;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
-use topos_core::connection::{ConnectionEvent, Known, RemoteInput, RemoteMouseButton, Secrets, SerialSignals};
+use topos_core::connection::{
+    ConnectionEvent, Known, RemoteInput, RemoteMouseButton, Secrets, SerialSignals, Turn,
+};
 use topos_core::profile::{Profile, Protocol, Step, Target, Via};
 use topos_core::session::{Screen, Session};
 use topos_core::record;
@@ -24,12 +28,14 @@ use topos_protocols::{Hooks, clipboard};
 use topos_terminal::Notice;
 
 use crate::keyhook::HookKey;
-use crate::remote::Tiles;
+use crate::remote::{Fit, Tiles};
 use crate::store::{Store, store};
 use crate::{dialogs, theme, workspace};
 
 /// 한 번에 이 시간까지만 받은 데이터를 처리하고 화면과 입력에 차례를 넘깁니다.
 const BATCH: Duration = Duration::from_millis(6);
+/// 원격 화면이 보이지 않는 동안의 갱신 간격입니다. 다시 보이면 바로 최신 화면을 받습니다.
+const HIDDEN: Duration = Duration::from_secs(1);
 /// 연결을 정상 종료할 시간입니다. 지나면 작업을 중단합니다.
 const SHUTDOWN: Duration = Duration::from_secs(2);
 
@@ -52,7 +58,10 @@ pub struct Live {
     pub link: Link,
     /// 연결을 시작했거나 연결에 성공한 시각입니다.
     pub since: Instant,
-    pub tiles: Tiles,
+    tiles: Tiles,
+    /// 받았지만 아직 그리지 않은 갱신의 자리와, 그리지 않아도 자리를 돌려줄 작업입니다.
+    turns: Vec<Turn>,
+    _hidden: Task<()>,
     pub keys: UnboundedSender<HookKey>,
     /// SSH에 연결돼 있으면 파일 패널과 상태 패널이 함께 쓰는 연결입니다.
     pub ssh: Option<Client>,
@@ -132,6 +141,8 @@ pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> 
             link: Link::Connecting,
             since: Instant::now(),
             tiles: Tiles::default(),
+            turns: Vec::new(),
+            _hidden: Task::ready(()),
             keys,
             ssh: None,
             shared: None,
@@ -558,12 +569,27 @@ impl Live {
         if !self.is_connected() {
             self.signals = None;
         }
-        let frames = matches!(event, ConnectionEvent::Frames(_));
+        let turn = if let ConnectionEvent::Frames(_, turn) = &event { Some(turn.clone()) } else { None };
         self.session.handle_event(event);
         self.after_output(cx);
-        if frames && let Screen::Remote { display, .. } = self.session.screen() {
+        if let Some(turn) = turn && let Screen::Remote { display, .. } = self.session.screen() {
             self.tiles.mark(display);
+            if self.turns.is_empty() {
+                self._hidden = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(HIDDEN).await;
+                    let _ = this.update(cx, |live, _| live.turns.clear());
+                });
+            }
+            self.turns.push(turn);
         }
+    }
+
+    /// 원격 화면을 그리고 다음 갱신을 받습니다.
+    pub fn paint_remote(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let Screen::Remote { display, .. } = self.session.screen() else { return };
+        let fit = Fit::new(bounds, display.width as usize, display.height as usize);
+        self.tiles.paint(display, fit, window, cx);
+        self.turns.clear();
     }
 
     /// 연결만 끊고 마지막 화면은 남깁니다.
@@ -579,6 +605,7 @@ impl Live {
         self.ssh = None;
         self.signals = None;
         self.pressed.clear();
+        self.turns.clear();
         self._events = Task::ready(());
         self.session.shutdown();
         if self.protocol() == Protocol::Rdp {

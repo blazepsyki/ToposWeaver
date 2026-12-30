@@ -9,6 +9,7 @@ use anyhow::Context as _;
 use ironrdp_server::*;
 use std::io::Write;
 use std::num::{NonZeroU16, NonZeroUsize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
@@ -133,6 +134,9 @@ async fn vnc_client(stream: TcpStream, o: Opts, log: Log) -> anyhow::Result<()> 
 
     // 읽기 쪽은 갱신 요청만 넘기고, 쓰기 쪽이 화면을 보냅니다. 요청이 쌓이면 하나로 합칩니다.
     let (tx, mut rx) = tokio::sync::watch::channel((0u64, false));
+    // 클라이언트가 RGBX를 요청했는지입니다. 요청하지 않으면 BGRX로 보냅니다.
+    let rgb = Arc::new(AtomicBool::new(false));
+    let wants_rgb = rgb.clone();
     let writer = tokio::spawn(async move {
         let mut scene = Scene::new(o.w as usize, o.h as usize, o.mode);
         let mut next = Instant::now();
@@ -153,7 +157,11 @@ async fn vnc_client(stream: TcpStream, o: Opts, log: Log) -> anyhow::Result<()> 
                     msg.extend((v as u16).to_be_bytes());
                 }
                 msg.extend(0i32.to_be_bytes()); // Raw
+                let start = msg.len();
                 msg.extend(scene.extract(r));
+                if wants_rgb.load(Ordering::Relaxed) {
+                    msg[start..].as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+                }
             }
             w.write_all(&msg).await?;
         }
@@ -165,7 +173,9 @@ async fn vnc_client(stream: TcpStream, o: Opts, log: Log) -> anyhow::Result<()> 
             0 => {
                 let mut b = [0u8; 19];
                 r.read_exact(&mut b).await?;
-                anyhow::ensure!(b[3] == 32 && b[13] == 16 && b[14] == 8 && b[15] == 0, "지원하지 않는 픽셀 형식 {b:?}");
+                let shifts = (b[13], b[14], b[15]);
+                anyhow::ensure!(b[3] == 32 && matches!(shifts, (16, 8, 0) | (0, 8, 16)), "지원하지 않는 픽셀 형식 {b:?}");
+                rgb.store(shifts.0 == 0, Ordering::Relaxed);
             }
             2 => {
                 r.read_u8().await?;

@@ -482,9 +482,7 @@ impl SessionPanel {
             let (width, height) = (device(bounds.size.width), device(bounds.size.height));
             self.live.update(cx, |live, cx| {
                 live.fit(width, height);
-                let Screen::Remote { display, .. } = live.session.screen() else { return };
-                let fit = Fit::new(bounds, display.width as usize, display.height as usize);
-                live.tiles.paint(display, fit, window, cx);
+                live.paint_remote(bounds, window, cx);
             });
         }
     }

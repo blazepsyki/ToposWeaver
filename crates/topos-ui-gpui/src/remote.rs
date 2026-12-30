@@ -130,15 +130,37 @@ impl Tiles {
 
 /// 타일 하나를 불투명한 BGRA로 꺼냅니다. GPUI는 BGRA 순서를 씁니다.
 fn bgra(rgba: &[u8], width: usize, (x, y, w, h): (usize, usize, usize, usize)) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(w * h * 4);
-    for row in y..y + h {
+    let mut out = vec![0; w * h * 4];
+    for (row, line) in (y..y + h).zip(out.chunks_exact_mut(w * 4)) {
         let start = (row * width + x) * 4;
-        out.extend_from_slice(rgba.get(start..start + w * 4)?);
-    }
-    for pixel in out.as_chunks_mut::<4>().0 {
-        *pixel = [pixel[2], pixel[1], pixel[0], 255];
+        convert(line, rgba.get(start..start + w * 4)?);
     }
     Some(out)
+}
+
+/// 화면이 모두 바뀌는 4K에서는 1초에 5억 픽셀 가까이 바꾸므로 여러 픽셀을 한꺼번에 바꿉니다.
+fn convert(to: &mut [u8], from: &[u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2를 쓸 수 있는지 확인했습니다.
+        return unsafe { convert_avx2(to, from) };
+    }
+    convert_any(to, from);
+}
+
+/// 하는 일은 [`convert_any`]와 같고, 컴파일러가 AVX2 명령을 쓰게 합니다.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn convert_avx2(to: &mut [u8], from: &[u8]) {
+    convert_any(to, from);
+}
+
+#[inline(always)]
+fn convert_any(to: &mut [u8], from: &[u8]) {
+    for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
+        let v = u32::from_le_bytes(*from);
+        *to = (v & 0xff00 | v >> 16 & 0xff | (v & 0xff) << 16 | 0xff00_0000).to_le_bytes();
+    }
 }
 
 #[cfg(test)]
@@ -184,6 +206,12 @@ mod tests {
         let rgba = [1, 2, 3, 0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
         assert_eq!(bgra(&rgba, 2, (1, 0, 1, 2)).unwrap(), [6, 5, 4, 255, 14, 13, 12, 255]);
         assert!(bgra(&rgba, 2, (0, 0, 2, 3)).is_none());
+        // 여러 픽셀을 한꺼번에 바꿔도 하나씩 바꾼 것과 같아야 합니다.
+        let line: Vec<u8> = (0..37 * 4).map(|v| (v * 7) as u8).collect();
+        let one: Vec<u8> = line.chunks(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+        let mut any = vec![0; line.len()];
+        convert_any(&mut any, &line);
+        assert_eq!((bgra(&line, 37, (0, 0, 37, 1)).unwrap(), any), (one.clone(), one));
 
         let fit = Fit::new(Bounds::new(point(px(10.), px(20.)), size(px(200.), px(200.))), 100, 50);
         assert_eq!((fit.scale, fit.origin), (2., point(px(10.), px(70.))));
