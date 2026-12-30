@@ -4,6 +4,8 @@ param([Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
 $target = 'x86_64-pc-windows-msvc'
 Set-Location (Split-Path $PSScriptRoot)
+# cargo는 UTF-8로 출력합니다. 정하지 않으면 Windows의 언어에 따라 만든 사람의 이름이 깨집니다.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 $meta = cargo metadata --locked --format-version 1 --filter-platform $target | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw 'cargo metadata가 실패했습니다.' }
