@@ -364,6 +364,15 @@ impl SettingsView {
         let open = Button::new("data-folder").small().icon(IconName::FolderOpen).label("열기");
         let open = open.on_click(move |_, _, cx| cx.open_with_system(&folder)).into_any_element();
         rows.push(row(Category::About, "자료 폴더", &help, open));
+        // 설치 프로그램이 넣는 파일입니다. 설치하지 않고 실행했으면 없습니다.
+        let exe = std::env::current_exe().unwrap_or_default();
+        let notices = exe.with_file_name("licenses").join("THIRD-PARTY-NOTICES.txt");
+        if notices.is_file() {
+            let open = Button::new("notices").small().icon(IconName::FileText).label("열기");
+            let open = open.on_click(move |_, _, cx| cx.open_with_system(&notices)).into_any_element();
+            let help = "이 앱에 들어 있는 라이브러리의 목록과 저작권 표시, 라이선스 원문입니다.";
+            rows.push(row(Category::About, "오픈소스 라이선스", help, open));
+        }
         rows
     }
 

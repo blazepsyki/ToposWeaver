@@ -135,4 +135,6 @@ This program will not transfer any information to other networked systems unless
 
 ToposWeaver 자체는 `MIT OR Apache-2.0`입니다. [MIT](LICENSE-MIT)와 [Apache-2.0](LICENSE-APACHE) 중 하나를 골라 적용할 수 있습니다. 따로 밝히지 않고 이 저장소에 보낸 기여에도 같은 두 라이선스를 적용합니다.
 
+앱에 들어 있는 라이브러리의 저작권 표시와 라이선스 원문은 설치한 폴더의 `licenses\THIRD-PARTY-NOTICES.txt`에 있습니다. 앱의 설정 → 정보 → "오픈소스 라이선스"에서 열 수 있습니다. 이 파일은 설치 프로그램을 만들 때 [notices.ps1](installer/notices.ps1)이 모으므로 저장소에는 없습니다.
+
 의존성·MPL-2.0 배포 점검과 폰트 고지는 [구조와 구현 현황의 라이선스 절](docs/architecture.md#의존성과-라이선스)에 통합했습니다. 포함된 폰트는 D2Coding 1.4.0 일반 Regular이며 [OFL 원문](assets/fonts/OFL-1.1.txt)과 [출처·폰트 고지](assets/fonts/D2Coding-LICENSE-NOTICE.txt)를 함께 제공합니다.

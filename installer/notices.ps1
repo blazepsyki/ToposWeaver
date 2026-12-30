@@ -32,7 +32,10 @@ foreach ($p in $packages) {
     $files = Get-ChildItem -LiteralPath $root -Recurse -Depth 3 -File |
         Where-Object { $_.Name -match '^(LICEN[SC]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE)([-_.].*)?$' -and $_.Extension -notin '.rs', '.toml', '.json', '.py', '.svg' } |
         Sort-Object FullName
-    if (-not $files) { $missing += "$name | $license | 만든 사람: $(($p.authors -replace '\s*<.*$') -join ', ')" }
+    if (-not $files) {
+        $authors = ($p.authors -replace '\s*<.*$') -join ', '
+        $missing += "$name | $license | $(if ($authors) { "만든 사람: $authors" } else { "저장소: $($p.repository ?? $source)" })"
+    }
     foreach ($file in $files) {
         $text = [IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n").Trim()
         if (-not $text) { continue }
@@ -40,6 +43,57 @@ foreach ($p in $packages) {
         $texts[$text].Add("$name ($([IO.Path]::GetRelativePath($root, $file.FullName)))")
     }
 }
+
+# Apache-2.0과 MIT는 본문을 한 번만 싣고, 라이브러리마다 다른 부분(저작권 표시 등)은 모두 남깁니다.
+# 다른 라이선스가 함께 든 파일은 본문만 빼고 나머지를 그대로 싣습니다. 본문이 표준과 다르면 줄이지 않습니다.
+function Get-Pattern([string]$text) {
+    # 띄어쓰기와 줄바꿈, 주소를 적는 방법, 따옴표의 모양, 항목 번호 (a)~(d)와 마지막 마침표가 있는지는 무시합니다.
+    $words = foreach ($word in $text.Trim() -split '\s+') {
+        $word = [regex]::Escape($word) -replace '^http:(.*/licenses/)$', 'https?:$1(LICENSE-2\.0)?' -replace '"', '["''\u201c\u201d]'
+        if ($word -match '^\\\([a-d]\\?\)$') { "($word\s+)?" } else { "$word\s+" }
+    }
+    (-join $words) -replace '(\\\.)?\\s\+$', '\.?'
+}
+$apache = [IO.File]::ReadAllText("$PWD/LICENSE-APACHE").Replace("`r`n", "`n")
+$apache = $apache.Substring(0, $apache.IndexOf('END OF TERMS AND CONDITIONS')).Trim("`n").TrimEnd()
+$mit = [IO.File]::ReadAllText("$PWD/LICENSE-MIT").Replace("`r`n", "`n")
+$mit = $mit.Substring($mit.IndexOf('Permission is hereby granted')).Trim()
+$common = @(
+    @{ Name = 'Apache License 2.0'; Text = $apache; Body = (Get-Pattern $apache) + '(\s+END\s+OF\s+TERMS\s+AND\s+CONDITIONS)?'
+        # 원문 끝에 붙는 사용 방법과, 이름을 채우지 않은 예시입니다.
+        Usage = '(?s)APPENDIX:\s+How\s+to\s+apply.{0,900}?third-party\s+archives\.\s+Copyright\s+[\[{]yyyy[\]}]\s+[\[{]name\s+of\s+copyright\s+owner[\]}]\s+Licensed\s+under\s+the.{0,700}?limitations\s+under\s+the\s+License\.'
+        Drop = '(?s)APPENDIX:\s+How\s+to\s+apply.{0,900}?third-party\s+archives\.',
+        '(?s)Licensed\s+under\s+the\s+Apache\s+License,\s+Version\s+2\.0.{0,700}?limitations\s+under\s+the\s+License\.',
+        'Copyright\s+[\[{]yyyy[\]}]\s+[\[{]name\s+of\s+copyright\s+owner[\]}]' }
+    @{ Name = 'MIT License'; Text = $mit; Body = Get-Pattern $mit; Drop = , '(?im)^[ \t#]*(The\s+)?MIT\s+License(\s+\(MIT\))?[ \t]*$' }
+)
+foreach ($c in $common) { $c.Users = [ordered]@{} }
+foreach ($text in @($texts.Keys)) {
+    foreach ($c in $common) {
+        $body = [regex]::Match($text, $c.Body)
+        if (-not $body.Success) { continue }
+        $rest = $text.Remove($body.Index, $body.Length)
+        foreach ($drop in $c.Drop) { $rest = $rest -replace $drop }
+        $rest = @($rest -split "`n" | ForEach-Object Trim | Where-Object { $_ }) -join "`n"
+        if ($rest.Length -gt 600) { continue }
+        if (-not $c.Users.Contains($rest)) { $c.Users[$rest] = [Collections.Generic.List[string]]::new() }
+        $c.Users[$rest].AddRange($texts[$text])
+        $texts.Remove($text)
+        break
+    }
+}
+$shared = [ordered]@{}
+foreach ($text in $texts.Keys) {
+    $short = $text
+    foreach ($c in $common) {
+        $short = $short -replace "[ \t]*$($c.Body)", "[$($c.Name)의 본문은 위에 있습니다.]"
+        if ($c.Usage) { $short = $short -replace $c.Usage }
+    }
+    $short = $short.Trim()
+    if (-not $shared.Contains($short)) { $shared[$short] = [Collections.Generic.List[string]]::new() }
+    $shared[$short].AddRange($texts[$text])
+}
+$texts = $shared
 
 $line = '=' * 80
 $all = [Text.StringBuilder]::new()
@@ -50,6 +104,16 @@ if ($missing) {
     [void]$all.AppendLine().AppendLine($line)
     [void]$all.AppendLine('다음은 라이선스 파일 없이 배포된 라이브러리입니다. MIT, Apache-2.0, MPL-2.0의 원문은 같은 폴더에 있습니다.')
     foreach ($m in $missing) { [void]$all.AppendLine($m) }
+}
+foreach ($c in $common) {
+    [void]$all.AppendLine().AppendLine($line).AppendLine("$($c.Name): 다음 라이브러리에 적용합니다. 들여 쓴 줄은 그 라이브러리의 저작권 표시입니다.").AppendLine($line)
+    foreach ($rest in $c.Users.Keys) {
+        # 라이브러리의 맨 위 폴더에 있는 파일이면 이름만 적습니다.
+        $users = $c.Users[$rest] | ForEach-Object { $_ -replace ' \([^\\/]+\)$' } | Sort-Object -Unique
+        [void]$all.AppendLine($users -join ', ')
+        if ($rest) { [void]$all.AppendLine(($rest -replace '(?m)^', '    ')) }
+    }
+    [void]$all.AppendLine().AppendLine($c.Text)
 }
 foreach ($text in $texts.Keys) {
     [void]$all.AppendLine().AppendLine($line)

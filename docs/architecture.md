@@ -349,6 +349,7 @@ MPL 코드를 변경하지 않고 직접 컴파일하여 외부 배포하는 경
 ### 프로젝트·폰트 고지와 스캔 상태
 
 - 프로젝트: [MIT](../LICENSE-MIT)와 [Apache-2.0](../LICENSE-APACHE) 중 하나를 고를 수 있습니다. 설치한 폴더에 넣는 [안내](license/LICENSE)도 있습니다.
+- 라이브러리: 설치 프로그램을 만들 때 [notices.ps1](../installer/notices.ps1)이 실행 파일에 들어가는 라이브러리의 고지를 `licenses\THIRD-PARTY-NOTICES.txt`로 모읍니다. Apache-2.0과 MIT의 본문은 한 번만 싣고 저작권 표시는 라이브러리마다 모두 적습니다. 다른 라이선스가 함께 든 파일은 그 본문만 빼고 싣습니다. 본문의 문장이 표준과 다르면 전체를 그대로 싣습니다.
 - MPL 원문: [LICENSE-MPL-2.0](license/LICENSE-MPL-2.0)입니다.
 - D2Coding: 2026-10-08에 공식 [1.4.0 릴리즈](https://github.com/naver/d2-coding-font/releases/tag/VER1.4.0)의 일반 Regular 파일로 갱신했습니다. `assets/fonts/D2Coding.ttf`로 포함하며 family는 기존과 같은 `D2Coding`입니다. [OFL 원문](../assets/fonts/OFL-1.1.txt)과 [출처·SHA-256·폰트 고지](../assets/fonts/D2Coding-LICENSE-NOTICE.txt)를 함께 배포합니다.
 - [deny.toml](../deny.toml)은 allowlist·exception을 선언합니다. 고지·source 제공 완료를 의미하지는 않습니다.
