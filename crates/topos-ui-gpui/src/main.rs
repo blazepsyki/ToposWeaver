@@ -6,6 +6,7 @@
 //! - `--data-dir 폴더`: 설정과 세션 목록을 둘 폴더를 정합니다. 기본값은 `topos_core::files::data_dir`에
 //!   있습니다.
 //! - `--background`: 창을 띄울 때 다른 프로그램의 포커스를 가져오지 않습니다.
+//! - 그 밖의 인자는 열 원격 데스크톱 연결 파일(`.rdp`)입니다. 앱이 이미 실행 중이면 그 앱에 넘기고 끝냅니다.
 
 mod commands;
 mod dialogs;
@@ -14,6 +15,7 @@ mod edits;
 mod files;
 mod files_tab;
 mod find;
+mod handoff;
 mod home;
 mod info;
 mod keyhook;
@@ -34,6 +36,7 @@ mod store;
 mod theme;
 mod transfer;
 mod tunnels;
+mod web_login;
 mod workspace;
 
 use futures::StreamExt as _;
@@ -57,11 +60,22 @@ fn apply_look(cx: &mut App) {
 }
 
 fn main() -> anyhow::Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(dir) = args.iter().position(|a| a == "--data-dir").and_then(|i| args.get(i + 1)) {
-        topos_core::files::set_data_dir(dir.into());
+    let (mut background, mut file) = (false, None);
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--data-dir") => {
+                if let Some(dir) = args.next() {
+                    topos_core::files::set_data_dir(dir.into());
+                }
+            }
+            Some("--background") => background = true,
+            _ => file = std::path::absolute(arg).ok(),
+        }
     }
-    let background = args.iter().any(|a| a == "--background");
+    if file.as_ref().is_some_and(|file| handoff::send(file)) {
+        return Ok(());
+    }
     let writable = topos_core::logging::init();
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
 
@@ -113,6 +127,10 @@ fn main() -> anyhow::Result<()> {
             let view = cx.new(|cx| Workspace::new(window, cx));
             cx.defer(tunnels::start_saved);
             cx.defer(layouts::restore);
+            cx.defer(handoff::listen);
+            if let Some(file) = file {
+                cx.defer(move |cx| web_login::open_file(&file, cx));
+            }
             cx.new(|cx| Root::new(view, window, cx))
         });
         cx.spawn(async move |_| {

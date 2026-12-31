@@ -1,0 +1,27 @@
+[package]
+name = "ironrdp-mstsgu"
+version = "0.1.2"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Devolutions/IronRDP"
+authors = ["Devolutions Inc. <infos@devolutions.net>", "Teleport <goteleport.com>"]
+description = "Terminal Services Gateway Server Protocol"
+
+[lib]
+doctest = false
+
+[dependencies]
+base64 = "0.22"
+bitflags = "2.11"
+futures-util = "0.3"
+http-body-util = { version = "0.1.4", features = ["channel"] }
+hyper = { version = "1.9", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+ironrdp-core = { version = "0.3.1", features = ["std"] }
+ironrdp-error = "0.2.1"
+log = "0.4"
+sspi = { version = "0.24", features = ["network_client"] }
+tokio = { version = "1.52", features = ["macros", "rt", "io-util", "sync", "time"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+tokio-util = "0.7"
+uuid = { version = "1", features = ["v4"] }

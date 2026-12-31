@@ -4,6 +4,7 @@
 
 pub mod clipboard;
 pub mod edit;
+mod gateway;
 #[cfg(windows)]
 mod h264;
 #[cfg(not(windows))]
@@ -28,6 +29,8 @@ pub mod telnet;
 pub mod trust;
 pub mod tunnel;
 pub mod vnc;
+#[cfg(test)]
+mod gateway_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
@@ -80,9 +83,9 @@ pub fn connect(
         ConnectRequest::Telnet { host, port } => telnet::connect_and_subscribe(host, port, telnet::Options::new(settings), hooks),
         ConnectRequest::Serial { port_name, baud } => serial::connect_and_subscribe(port_name, baud, settings),
         ConnectRequest::Local(shell) => local::spawn_local_shell(shell.program, shell.args),
-        ConnectRequest::Rdp { host, port, user, password, width, height } => {
+        ConnectRequest::Rdp { host, port, user, password, width, height, gateway } => {
             let (cliprdr_factory, clipboard_rx) = clipboard::create_cliprdr_backend(session_id);
-            let login = rdp::Login { host, port, user, password, width, height };
+            let login = rdp::Login { host, port, user, password, width, height, gateway: gateway.map(Into::into) };
             rdp::connect_and_subscribe(login, settings.into(), cliprdr_factory, clipboard_rx, hooks)
         }
         ConnectRequest::Vnc { host, port, password } => {

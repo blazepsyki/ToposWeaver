@@ -1,3 +1,4 @@
 *.sh text eol=lf
 wsl-server/xsession text eol=lf
 wsl-server/entry.py text eol=lf
+wsl-server/rdgw/*.py text eol=lf

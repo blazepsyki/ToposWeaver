@@ -8,7 +8,7 @@
 | [gpui-shell/ui](gpui-shell/ui) | GPUI 화면, 배치, 테마, 원격 키 입력입니다. |
 | [gpui-shell/testserver](gpui-shell/testserver) | 127.0.0.1에서만 접속을 받는 RDP·VNC 시험 서버입니다. |
 | [gpui-shell/skins](gpui-shell/skins) | 테마와 배치 예시입니다. |
-| [wsl-server](wsl-server) | 시험 전용 WSL 배포판에 SSH, Telnet, xrdp, TigerVNC, x11vnc를 구성합니다. H.264를 쓰는 RDP 서버는 따로 추가합니다. |
+| [wsl-server](wsl-server) | 시험 전용 WSL 배포판에 SSH, Telnet, xrdp, TigerVNC, x11vnc를 구성합니다. H.264를 쓰는 RDP 서버와 RD Gateway는 따로 추가합니다. |
 
 이전 `iced` 앱의 렌더러를 재던 `iced-bench`는 이전 앱과 함께 지웠습니다. 소스는 git 이력에 있습니다.
 
@@ -60,6 +60,13 @@ H.264 시험에는 서버가 더 필요합니다. 배포판에서 [h264.sh](wsl-
 ```powershell
 wsl -d topos-rdp-test -u root -- bash ./h264.sh
 pwsh -File live-tests.ps1 -Bin ..\gpui-shell\target\release -Filter rdp_speed
+```
+
+RD Gateway 시험에는 배포판에서 [rdgw.sh](wsl-server/rdgw.sh)를 한 번 실행합니다. [rdpgw](https://github.com/bolkedebruin/rdpgw)(Apache-2.0)와 시험용 OIDC 서버를 `/opt/rdpgw`에 설치하고 127.0.0.1에만 엽니다. rdpgw는 실행 파일을 따로 배포하지 않으므로 공식 컨테이너 이미지에서 꺼내고 SHA-256을 확인합니다. 만들지 않았으면 이 시험은 건너뜁니다. Windows에서 `https://localhost:33443/connect?host=127.0.0.1:33890`을 브라우저로 열면 로그인한 뒤의 `.rdp` 파일을 받을 수 있습니다.
+
+```powershell
+wsl -d topos-rdp-test -u root -- bash ./rdgw.sh
+pwsh -File live-tests.ps1 -Bin ..\gpui-shell\target\release -Filter rdgw_
 ```
 
 시험 코드는 [live_tests.rs](../crates/topos-protocols/src/live_tests.rs), [terminal_live_tests.rs](../crates/topos-protocols/src/terminal_live_tests.rs), [service_live_tests.rs](../crates/topos-protocols/src/service_live_tests.rs)에 있습니다.

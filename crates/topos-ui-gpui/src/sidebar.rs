@@ -132,8 +132,8 @@ pub fn profile_row(p: &Profile, cx: &App) -> impl IntoElement + use<> {
         .when(favorite, |row| row.child(Icon::new(IconName::Star).xsmall().text_color(cx.theme().warning)))
         .when(connected, |row| row.child(div().flex_none().size_2().rounded_full().bg(cx.theme().success)))
         .context_menu(move |menu, _, cx| {
-            let entry = store(cx).profiles.get(id).and_then(|p| live::profile_entry(p, cx));
-            let kept = entry.is_some_and(|entry| store(cx).vault.get(&entry).is_some());
+            let entries = store(cx).profiles.get(id).map(|p| live::profile_entries(p, cx)).unwrap_or_default();
+            let kept = entries.iter().any(|entry| store(cx).vault.get(entry).is_some());
             menu.item(
                 PopupMenuItem::new("접속")
                     .icon(IconName::Play)

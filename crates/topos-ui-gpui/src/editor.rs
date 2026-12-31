@@ -4,11 +4,12 @@
 
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use topos_core::connection::split_domain;
 use topos_core::local_shell::{LocalShellOption, detect_local_shells};
-use topos_core::profile::{Profile, Protocol, ProxyKind, Step, Target, Via, valid_host};
+use topos_core::profile::{Gateway, GatewayLogin, Profile, Protocol, ProxyKind, Step, Target, Via, valid_host};
 use topos_core::settings::SettingsData;
 
 use crate::options::{FIELDS, KEY_FILE, OptionsForm, setting_row};
@@ -35,6 +36,14 @@ enum Way {
     Proxy,
 }
 
+/// RD Gateway에 로그인하는 방법입니다.
+#[derive(Clone, Copy, PartialEq)]
+enum GateLogin {
+    Same,
+    Account,
+    Web,
+}
+
 fn proxy_port(kind: ProxyKind) -> u16 {
     match kind {
         ProxyKind::Socks5 => 1080,
@@ -54,6 +63,12 @@ struct Editor {
     proxy_host: Entity<InputState>,
     proxy_port: Entity<InputState>,
     proxy_user: Entity<InputState>,
+    /// RD Gateway를 거칠지입니다. RDP에서만 씁니다.
+    rdgw: bool,
+    rdgw_login: GateLogin,
+    rdgw_host: Entity<InputState>,
+    rdgw_port: Entity<InputState>,
+    rdgw_user: Entity<InputState>,
     favorite: bool,
     last_used: Option<i64>,
     name: Entity<InputState>,
@@ -175,6 +190,14 @@ impl Editor {
                 (way, proxy, proxy_at, proxy_user) = (Way::Proxy, *kind, (host.clone(), *port), user.clone());
             }
         }
+        let rdgw = p.target.gateway().cloned();
+        let (mut rdgw_login, mut rdgw_user) = (GateLogin::Same, String::new());
+        match rdgw.as_ref().map(|g| &g.login) {
+            Some(GatewayLogin::Web) => rdgw_login = GateLogin::Web,
+            Some(GatewayLogin::Account { user }) => (rdgw_login, rdgw_user) = (GateLogin::Account, user.clone()),
+            Some(GatewayLogin::Same) | None => {}
+        }
+        let rdgw_at = rdgw.as_ref().map_or((String::new(), Gateway::PORT), |g| (g.host.clone(), g.port));
         let gateways = ScrollHandle::new();
         if let Some(ix) = ssh_sessions(cx).iter().filter(|(id, ..)| *id != p.id).position(|(id, ..)| *id == gateway) {
             gateways.scroll_to_item(ix);
@@ -193,6 +216,11 @@ impl Editor {
             proxy_host: input(proxy_at.0, "예: 192.168.0.1"),
             proxy_port: input(proxy_at.1.to_string(), ""),
             proxy_user: input(proxy_user, "비우면 로그인하지 않습니다"),
+            rdgw: rdgw.is_some(),
+            rdgw_login,
+            rdgw_host: input(rdgw_at.0, "예: gateway.example.com"),
+            rdgw_port: input(rdgw_at.1.to_string(), ""),
+            rdgw_user: input(rdgw_user, "도메인이 있으면 도메인\\사용자"),
             favorite: p.favorite,
             last_used: p.last_used,
             name: input(p.name, "비우면 주소를 이름으로 씁니다"),
@@ -214,8 +242,9 @@ impl Editor {
             _subs: vec![],
         };
         let proxy = [&this.proxy_host, &this.proxy_port, &this.proxy_user];
+        let rdgw = [&this.rdgw_host, &this.rdgw_port, &this.rdgw_user];
         let fields = [&this.name, &this.host, &this.port, &this.user, &this.domain, &this.device, &this.baud, &this.program];
-        for field in fields.into_iter().chain(proxy) {
+        for field in fields.into_iter().chain(proxy).chain(rdgw) {
             this._subs.push(cx.subscribe_in(field, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.save(true, window, cx),
                 InputEvent::Change if this.error.take().is_some() => cx.notify(),
@@ -280,7 +309,7 @@ impl Editor {
                 }
                 Ok(match protocol {
                     Protocol::Ssh => Target::Ssh { host, port, user },
-                    Protocol::Rdp => Target::Rdp { host, port, user, width: self.size.0, height: self.size.1 },
+                    Protocol::Rdp => Target::Rdp { host, port, user, width: self.size.0, height: self.size.1, gateway: None },
                     Protocol::Vnc => Target::Vnc { host, port },
                     _ => Target::Telnet { host, port },
                 })
@@ -312,9 +341,35 @@ impl Editor {
         Ok(via)
     }
 
+    /// 세션이 거칠 RD Gateway입니다.
+    fn rdgw(&self, cx: &App) -> Result<Option<Gateway>, String> {
+        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+        if !self.rdgw {
+            return Ok(None);
+        }
+        let host = text(&self.rdgw_host);
+        if !valid_host(&host) {
+            return Err("RD Gateway의 주소를 확인하십시오. https://와 포트는 빼고 입력합니다.".into());
+        }
+        let port = text(&self.rdgw_port).parse().ok().filter(|p| *p != 0);
+        let port = port.ok_or("RD Gateway의 포트 번호를 확인하십시오.")?;
+        let login = match self.rdgw_login {
+            GateLogin::Same => GatewayLogin::Same,
+            GateLogin::Web => GatewayLogin::Web,
+            GateLogin::Account => {
+                let user = text(&self.rdgw_user);
+                if user.is_empty() {
+                    return Err("RD Gateway의 사용자 이름을 입력하십시오.".into());
+                }
+                GatewayLogin::Account { user }
+            }
+        };
+        Ok(Some(Gateway { host, port, login }))
+    }
+
     fn save(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        let target = match self.target(cx) {
+        let mut target = match self.target(cx) {
             Ok(target) => target,
             Err(e) => {
                 self.page = Page::Basic;
@@ -328,6 +383,15 @@ impl Editor {
                 return self.error = Some(e);
             }
         };
+        if let Target::Rdp { gateway, .. } = &mut target {
+            match self.rdgw(cx) {
+                Ok(rdgw) => *gateway = rdgw,
+                Err(e) => {
+                    self.page = Page::Route;
+                    return self.error = Some(e);
+                }
+            }
+        }
         if let Some(label) = self.options.read(cx).invalid(self.protocol, cx) {
             self.page = Page::Advanced;
             return self.error = Some(format!("'{label}' 값을 확인하십시오."));
@@ -463,15 +527,19 @@ impl Editor {
                 cx.notify();
             }))
         })));
-        match self.way {
+        let rdgw = self.rdgw && self.protocol == Protocol::Rdp;
+        let form = match self.way {
+            Way::Direct if rdgw => form.child(label("이 컴퓨터에서 RD Gateway에 바로 접속합니다.")),
             Way::Direct => form.child(label("이 컴퓨터에서 서버에 바로 접속합니다.")),
             Way::Session => {
                 let sessions = ssh_sessions(cx).into_iter().filter(|(id, ..)| *id != self.id).collect();
                 let this = cx.entity();
-                form.child(label(
+                form.child(label(if rdgw {
+                    "고른 세션의 서버에 먼저 로그인한 뒤, 그 서버에서 RD Gateway로 접속합니다."
+                } else {
                     "고른 세션의 서버에 먼저 로그인한 뒤, 그 서버에서 이 세션의 주소로 접속합니다. 주소는 그 서버에서 \
-                     보이는 주소로 입력하십시오.",
-                ))
+                     보이는 주소로 입력하십시오."
+                }))
                 .child(pick_session(sessions, self.gateway, &self.gateways, cx, move |id, cx| {
                     this.update(cx, |this, cx| {
                         this.gateway = id;
@@ -503,7 +571,64 @@ impl Editor {
                 )
                 .child(field("프록시 사용자 이름", &self.proxy_user))
                 .child(label("프록시의 비밀번호는 접속할 때 묻습니다. 암호화하지 않은 채로 프록시에 보냅니다.")),
+        };
+        form.when(self.protocol == Protocol::Rdp, |form| {
+            form.child(div().h_px().my_1().bg(cx.theme().border)).child(self.gateway_fields(cx))
+        })
+    }
+
+    fn gateway_fields(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let label = |text: &'static str| div().text_xs().text_color(muted).child(text);
+        let field = |text, input: &Entity<InputState>| v_flex().flex_1().gap_1().child(label(text)).child(Input::new(input));
+        let use_it = Checkbox::new("rdgw").label("RD Gateway 사용").checked(self.rdgw).on_click(cx.listener(
+            |this, on: &bool, _, cx| {
+                this.rdgw = *on;
+                this.error = None;
+                cx.notify();
+            },
+        ));
+        let form = v_flex().gap_3().child(use_it);
+        if !self.rdgw {
+            return form.child(label("회사의 원격 데스크톱 게이트웨이를 거쳐야 접속할 수 있는 서버에 씁니다."));
         }
+        let logins = [
+            (GateLogin::Same, "RDP 서버와 같은 계정"),
+            (GateLogin::Account, "다른 계정"),
+            (GateLogin::Web, "웹 브라우저에서 로그인"),
+        ];
+        let logins = logins.map(|(login, text)| {
+            Button::new(text).small().label(text).selected(self.rdgw_login == login).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.rdgw_login = login;
+                    this.error = None;
+                    cx.notify();
+                },
+            ))
+        });
+        form.child(
+            h_flex()
+                .gap_3()
+                .items_start()
+                .child(field("RD Gateway 주소", &self.rdgw_host))
+                .child(div().w_24().child(field("포트", &self.rdgw_port))),
+        )
+        .child(v_flex().gap_1().child(label("로그인")).child(h_flex().gap_1().children(logins)))
+        .when(self.rdgw_login == GateLogin::Account, |form| {
+            form.child(field("RD Gateway 사용자 이름", &self.rdgw_user))
+        })
+        .child(label(match self.rdgw_login {
+            GateLogin::Same => "RDP 서버의 사용자 이름과 비밀번호로 게이트웨이에도 로그인합니다.",
+            GateLogin::Account => "게이트웨이의 비밀번호는 접속할 때 따로 묻습니다.",
+            GateLogin::Web => {
+                "OIDC처럼 웹에서 로그인하는 게이트웨이(rdpgw)에 씁니다. 접속할 때 브라우저를 열며, 로그인하고 받은 연결 \
+                 파일(.rdp)을 앱에 끌어다 놓으면 접속합니다."
+            }
+        }))
+        .when(self.rdgw_login == GateLogin::Web && self.way != Way::Direct, |form| {
+            form.child(label("로그인한 브라우저와 앱이 다른 IP 주소로 접속하면 게이트웨이가 거절할 수 있습니다."))
+        })
+        .child(label("서버의 주소는 게이트웨이가 찾습니다. 게이트웨이에서 쓰는 이름을 기본 설정에 입력하십시오."))
     }
 
     fn advanced(&self, cx: &mut Context<Self>) -> Div {

@@ -167,7 +167,7 @@ fn bookmark(value: &str) -> Result<(Target, SettingsData, Vec<&'static str>), St
             }
             let (width, height) =
                 field(10).parse().ok().and_then(|i: usize| RDP_SIZES.get(i)).copied().unwrap_or_default();
-            Target::Rdp { host, port, user, width, height }
+            Target::Rdp { host, port, user, width, height, gateway: None }
         }
         _ => {
             if !field(5).is_empty() {
@@ -223,7 +223,14 @@ ssh22:deploy@web01.example.test=SECRET
                 (
                     "운영/웹",
                     "윈도",
-                    Target::Rdp { host: h("pc"), port: 3389, user: "dom\\me".into(), width: 1920, height: 1080 }
+                    Target::Rdp {
+                        host: h("pc"),
+                        port: 3389,
+                        user: "dom\\me".into(),
+                        width: 1920,
+                        height: 1080,
+                        gateway: None
+                    }
                 ),
                 ("운영/웹", "화면", Target::Vnc { host: h("vnc"), port: 5901 }),
                 ("운영/웹", "콘솔", Target::Serial { port_name: "COM3".into(), baud: 9600 }),

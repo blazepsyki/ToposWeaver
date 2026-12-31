@@ -224,6 +224,7 @@ pub fn trust(question: Question, window: &mut Window, cx: &mut App) {
     let what = match kind {
         Kind::Ssh => "SSH 서버 키",
         Kind::Rdp => "RDP 서버 인증서",
+        Kind::Gateway => "RD Gateway 인증서",
     };
     let answer = Rc::new(RefCell::new(Some(answer)));
     window.open_dialog(cx, move |dialog, _, cx| {
@@ -247,6 +248,9 @@ pub fn trust(question: Question, window: &mut Window, cx: &mut App) {
         let explain = if changed {
             "전에 저장한 지문과 다릅니다. 서버를 다시 설치했거나 인증서를 새로 만들었을 수 있지만, 다른 컴퓨터가 \
              중간에서 비밀번호를 가로채려는 것일 수도 있습니다. 서버 관리자에게 확인하기 전에는 접속하지 마십시오."
+        } else if kind == Kind::Gateway {
+            "Windows가 이 인증서를 확인하지 못했습니다. 공인 인증서를 쓰는 게이트웨이면 이 창이 나오지 않아야 합니다. \
+             관리자가 알려 준 지문과 같은지 확인하십시오. 로그인 정보는 아직 보내지 않았습니다."
         } else {
             "이 서버에 처음 접속합니다. 서버 관리자가 알려 준 지문과 같은지 확인하십시오. 비밀번호는 아직 보내지 \
              않았습니다."
@@ -312,7 +316,8 @@ pub fn login(
     then: impl FnOnce(Entered, &mut App) + 'static,
 ) {
     // 전에 보관한 비밀번호가 있으면 새로 입력한 값으로 바꿔 보관합니다.
-    let keep = target.password_entry().is_some_and(|entry| store(cx).vault.get(&entry.via(via)).is_some());
+    let keep = target.password_entry().map(|entry| entry.via(&target.path(via)));
+    let keep = keep.is_some_and(|entry| store(cx).vault.get(&entry).is_some());
     let title = format!("{} 로그인", target.address());
     let form = cx.new(|cx: &mut Context<Login>| {
         let user = target.user().map(str::to_owned);
@@ -399,7 +404,7 @@ impl Render for Login {
     }
 }
 
-// ── SSH 로그인 질문 ─────────────────────────────────────────────────────
+// ── 로그인하는 중의 질문 ─────────────────────────────────────────────────────
 
 struct Answers {
     prompt: Option<Prompt>,
@@ -411,12 +416,13 @@ struct Answers {
     _subs: Vec<Subscription>,
 }
 
-/// SSH로 로그인하는 중에 필요한 값을 묻습니다. 창을 그냥 닫으면 로그인을 취소합니다.
+/// SSH나 게이트웨이에 로그인하는 중에 필요한 값을 묻습니다. 물을 값이 없으면 안내문에 동의하는지만 묻습니다. 창을
+/// 그냥 닫으면 로그인을 취소합니다.
 pub fn prompt(mut prompt: Prompt, window: &mut Window, cx: &mut App) {
     if prompt.answer.is_closed() {
         return;
     }
-    let title = format!("{} 로그인", prompt.account);
+    let title = format!("{} {}", prompt.account, if prompt.fields.is_empty() { "안내문" } else { "로그인" });
     let form = cx.new(|cx: &mut Context<Answers>| {
         let fields: Vec<_> = std::mem::take(&mut prompt.fields)
             .into_iter()
@@ -509,6 +515,9 @@ impl Render for Answers {
                         cx.notify();
                     }))
                     .into_any_element(),
+                None if self.fields.is_empty() => {
+                    div().text_xs().text_color(muted).child("동의해야 접속할 수 있습니다.").into_any_element()
+                }
                 None => div().text_xs().text_color(muted).child("입력한 값은 저장하지 않습니다.").into_any_element(),
             })
             .child(
@@ -516,7 +525,7 @@ impl Render for Answers {
                     .justify_end()
                     .gap_2()
                     .child(Button::new("cancel").ghost().label("취소").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("send").primary().label("확인").on_click(
+                    .child(Button::new("send").primary().label(if self.fields.is_empty() { "동의" } else { "확인" }).on_click(
                         cx.listener(|this, _, window, cx| this.send(window, cx)),
                     )),
             )
@@ -527,7 +536,7 @@ impl Render for Answers {
 
 pub fn delete_profile(id: u64, window: &mut Window, cx: &mut App) {
     let Some(profile) = store(cx).profiles.get(id) else { return };
-    let (name, entry) = (profile.name.clone(), live::profile_entry(profile, cx));
+    let (name, entries) = (profile.name.clone(), live::profile_entries(profile, cx));
     let title = format!("'{name}' 세션을 삭제하겠습니까?");
     let through = store(cx).profiles.list().iter().filter(|p| p.via == Via::Session { id }).count();
     let mut detail = "저장한 주소와 설정, 비밀번호가 지워집니다. 열린 연결은 그대로 둡니다.".to_owned();
@@ -537,9 +546,9 @@ pub fn delete_profile(id: u64, window: &mut Window, cx: &mut App) {
     confirm(title, detail, "삭제", true, window, cx, move |window, cx| {
         let mut result = cx.global_mut::<Store>().profiles.remove(id);
         // 같은 계정을 쓰는 다른 세션이 있으면 비밀번호를 남깁니다.
-        let used = store(cx).profiles.list().iter().any(|p| live::profile_entry(p, cx) == entry);
-        if let Some(entry) = entry.as_ref().filter(|_| result.is_ok() && !used) {
-            result = store(cx).vault.remove(entry);
+        let used: Vec<_> = store(cx).profiles.list().iter().flat_map(|p| live::profile_entries(p, cx)).collect();
+        for entry in entries.iter().filter(|entry| !used.contains(entry)) {
+            result = result.and_then(|()| store(cx).vault.remove(entry));
         }
         report(result, window, cx);
     });
@@ -547,8 +556,8 @@ pub fn delete_profile(id: u64, window: &mut Window, cx: &mut App) {
 
 /// 저장한 세션의 비밀번호를 지웁니다. 다음에 접속할 때 다시 묻습니다.
 pub fn forget_password(id: u64, window: &mut Window, cx: &mut App) {
-    let Some(entry) = store(cx).profiles.get(id).and_then(|p| live::profile_entry(p, cx)) else { return };
-    match store(cx).vault.remove(&entry) {
+    let Some(entries) = store(cx).profiles.get(id).map(|p| live::profile_entries(p, cx)) else { return };
+    match entries.iter().try_for_each(|entry| store(cx).vault.remove(entry)) {
         Ok(()) => window.push_notification(Notification::success("저장한 비밀번호를 지웠습니다."), cx),
         Err(e) => window.push_notification(Notification::error(e).title("비밀번호를 지우지 못했습니다"), cx),
     }

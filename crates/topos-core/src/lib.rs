@@ -11,6 +11,7 @@ pub mod local_shell;
 pub mod logging;
 pub mod moba_import;
 pub mod profile;
+pub mod rdp_file;
 pub mod record;
 pub mod session;
 pub mod settings;

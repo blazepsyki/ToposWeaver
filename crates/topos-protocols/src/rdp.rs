@@ -5,7 +5,6 @@ use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 use log::{info, warn};
-use sha2::{Digest as _, Sha256};
 use x509_cert::der::Encode as _;
 use tokio::sync::{mpsc, watch};
 use tokio::sync::mpsc::error::TryRecvError;
@@ -50,7 +49,7 @@ use ironrdp_tokio::{
     Framed, FramedWrite, MovableTokioStream,
 };
 
-use crate::{Hooks, h264};
+use crate::{Hooks, gateway, h264};
 use crate::route::Stream;
 use crate::ssh::Failure;
 use crate::task::{CLOSED, CONNECT_LIMIT, Retry, Turns, WantedSize, lost, received, while_wanted, within, within_unless};
@@ -64,6 +63,9 @@ use topos_core::settings::SettingsData;
 
 use crate::trust::{Kind, Recorded};
 
+/// 서버와 게이트웨이의 기록에 남는 이 컴퓨터의 이름입니다.
+pub(crate) const CLIENT_NAME: &str = "ToposWeaver";
+
 /// 접속할 서버와 로그인 정보, 처음 화면의 크기입니다. 비밀번호가 있으므로 `Debug`를 구현하지 않습니다.
 #[derive(Clone)]
 pub struct Login {
@@ -74,6 +76,7 @@ pub struct Login {
     pub password: String,
     pub width: u16,
     pub height: u16,
+    pub gateway: Option<gateway::Gate>,
 }
 
 #[derive(Clone, Debug)]
@@ -141,6 +144,11 @@ pub fn connect_and_subscribe(
 /// 서버에 보내거나 받지 못했습니다.
 fn broken(e: std::io::Error) -> Stop {
     use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    // 게이트웨이가 이유를 알리고 끊었습니다.
+    if let Some(e) = e.get_ref().and_then(|e| e.downcast_ref::<ironrdp_mstsgu::Error>()) {
+        warn!("[RDP] 게이트웨이와 연결이 끊겼습니다: {}", e.report());
+        return gateway::closed(e).into();
+    }
     let closed = matches!(e.kind(), BrokenPipe | ConnectionAborted | ConnectionReset | UnexpectedEof);
     Stop::Lost(if closed { CLOSED.to_owned() } else { e.to_string() })
 }
@@ -246,13 +254,14 @@ async fn run_rdp_worker_inner(
         None
     };
 
+    let gate = login.gateway.clone().map(|gate| (gate, login.user.clone(), login.password.clone()));
     let config = build_config(login.clone(), options);
     let size = (config.desktop_size.width, config.desktop_size.height);
     let decoder = (options.graphics_pipeline && options.h264).then(|| h264::decoder(size)).flatten();
     // 접속 중에는 H.264를 끌 수 없으므로 해독기가 풀 수 있는 크기까지만 요청합니다. 끈 때는 프로토콜의 한도입니다.
     let size_limit = if decoder.is_some() { h264::MAX_SIZE } else { (8192, 8192) };
     let uses_h264 = decoder.is_some();
-    let (connection_result, mut framed) = connect(config, host.clone(), port, cliprdr_factory, decoder, hooks).await?;
+    let (connection_result, mut framed) = connect(config, host.clone(), port, gate, cliprdr_factory, decoder, hooks).await?;
 
     let width = connection_result.desktop_size.width;
     let height = connection_result.desktop_size.height;
@@ -1314,20 +1323,22 @@ async fn connect(
     config: connector::Config,
     server_name: String,
     port: u16,
+    gate: Option<(gateway::Gate, String, String)>,
     cliprdr_factory: Option<&(dyn CliprdrBackendFactory + Send)>,
     decoder: Option<Box<dyn H264Decoder>>,
     hooks: &Hooks,
 ) -> Result<(ConnectionResult, UpgradedFramed), Stop> {
     let (asking, paused) = watch::channel(false);
     let domain = config.domain.clone();
-    let started = begin(config, &server_name, port, cliprdr_factory, decoder, hooks, &asking);
+    let started = begin(config, (&server_name, port), gate.as_ref(), cliprdr_factory, decoder, hooks, &asking);
     let started = within_unless(CONNECT_LIMIT, paused, started).await?;
     let (mut connector, should_upgrade, tls_stream, tls_cert) = started;
 
     // 비밀번호를 보내기 전에 서버를 확인합니다. 사용자의 대답을 기다리므로 시간을 제한하지 않습니다.
     let der = tls_cert.to_der().map_err(|e| format!("인증서를 읽지 못했습니다: {e}"))?;
-    let fingerprint = Sha256::digest(&der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":");
-    let trust = hooks.trust.via(&hooks.route.label());
+    let fingerprint = gateway::fingerprint(&der);
+    let route = hooks.route.label();
+    let trust = hooks.trust.via(&gate.map_or(route.clone(), |(gate, ..)| gate.gateway.after(&route)));
     trust.check(Kind::Rdp, &server_name, port, fingerprint, Recorded::None).await?;
 
     let server_public_key = ironrdp_tls::extract_tls_server_public_key(&tls_cert)
@@ -1409,14 +1420,17 @@ fn login_error(error: &connector::ConnectorError, domain: Option<&str>) -> Strin
 /// 서버에 접속해 TLS를 시작합니다. 비밀번호는 아직 보내지 않습니다.
 async fn begin(
     config: connector::Config,
-    server_name: &str,
-    port: u16,
+    (server_name, port): (&str, u16),
+    gate: Option<&(gateway::Gate, String, String)>,
     cliprdr_factory: Option<&(dyn CliprdrBackendFactory + Send)>,
     decoder: Option<Box<dyn H264Decoder>>,
     hooks: &Hooks,
     asking: &watch::Sender<bool>,
 ) -> Result<(connector::ClientConnector, ironrdp_tokio::ShouldUpgrade, TlsStream, x509_cert::Certificate), Failure> {
-    let stream = hooks.route.open(server_name, port, &hooks.trust, &hooks.prompts, asking).await?;
+    let stream = match gate {
+        Some((gate, user, password)) => gate.open(server_name, port, (user, password), hooks, asking).await?,
+        None => hooks.route.open(server_name, port, &hooks.trust, &hooks.prompts, asking).await?,
+    };
     // 서버가 기록에만 쓰는 값입니다. 다른 서버를 거치면 이 컴퓨터의 주소가 뜻이 없으므로 알리지 않습니다.
     let client_addr = std::net::SocketAddr::from(([0, 0, 0, 0], 0));
 
@@ -1530,7 +1544,7 @@ fn build_config(login: Login, options: &Options) -> connector::Config {
             drawing_orders: false,
         }),
         client_build: 0,
-        client_name: "ToposWeaver".to_owned(),
+        client_name: CLIENT_NAME.to_owned(),
         client_dir: "C:\\Windows\\System32\\mstscax.dll".to_owned(),
         alternate_shell: String::new(),
         work_dir: String::new(),
@@ -1595,7 +1609,7 @@ mod tests {
     #[test]
     fn the_domain_is_sent_apart_from_the_user() {
         let login = Login {
-            host: "h".into(), port: 3389, user: r"CORP\kim".into(), password: "p".into(), width: 800, height: 600,
+            host: "h".into(), port: 3389, user: r"CORP\kim".into(), password: "p".into(), width: 800, height: 600, gateway: None,
         };
         let config = build_config(login, &Options::from(&SettingsData::default()));
         assert_eq!(config.domain.as_deref(), Some("CORP"));

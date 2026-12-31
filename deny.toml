@@ -31,7 +31,9 @@ allow = [
 ]
 confidence-threshold = 0.8
 exceptions = [
-  { allow = ["MIT", "GPL-3.0-only"], crate = "unescaper" }
+  { allow = ["MIT", "GPL-3.0-only"], crate = "unescaper" },
+  # 인증서 목록이라는 데이터에 쓰는 라이선스입니다. ironrdp-mstsgu가 쓰며 Windows 빌드에는 들어가지 않습니다.
+  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" }
 ]
 
 [bans]

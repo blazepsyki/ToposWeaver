@@ -18,3 +18,5 @@ tokio = { version = "1.53.2", features = ["full"] }
 # 0.6.1에 확장 클립보드를 추가한 것입니다. 고친 점과 라이선스는 vendor/vnc-rs/TOPOS-CHANGES.md에 있습니다.
 [patch.crates-io]
 vnc-rs = { path = "vendor/vnc-rs" }
+# 필요한 부분만 남기고 고친 것입니다. vendor/ironrdp-mstsgu/TOPOS-CHANGES.md에 있습니다.
+ironrdp-mstsgu = { path = "vendor/ironrdp-mstsgu" }

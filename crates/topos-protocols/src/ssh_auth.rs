@@ -47,6 +47,7 @@ pub struct Prompt {
     pub text: String,
     /// 바로 앞의 시도가 실패한 이유입니다.
     pub error: Option<String>,
+    /// 비어 있으면 글을 보여 주고 동의하는지만 묻습니다.
     pub fields: Vec<Field>,
     /// 답을 자격 증명 관리자에 보관할 수 있으면 값이 있고, 그 값은 보관할지의 처음 상태입니다.
     pub keep: Option<bool>,
@@ -103,7 +104,11 @@ impl Prompts {
     ) -> Result<Answer, String> {
         let Request { account, text, error, fields, keep } = prompt;
         let Some(ask) = &self.ask else {
-            return Err(error.unwrap_or_else(|| format!("로그인에 필요한 값이 없습니다: {}", fields[0].label)));
+            let missing = || match fields.first() {
+                Some(field) => format!("로그인에 필요한 값이 없습니다: {}", field.label),
+                None => "서버의 안내문에 동의해야 합니다. 세션을 직접 열어 확인하십시오.".into(),
+            };
+            return Err(error.unwrap_or_else(missing));
         };
         let _pause = Pause::new(asking);
         // 다른 세션의 질문이 겹치면 엉뚱한 서버의 창에 입력할 수 있으므로 하나씩 묻습니다.
@@ -145,10 +150,10 @@ struct Used {
 }
 
 /// 제한 시간을 멈춥니다. 버리면 다시 셉니다.
-struct Pause<'a>(&'a watch::Sender<bool>);
+pub(crate) struct Pause<'a>(&'a watch::Sender<bool>);
 
 impl<'a> Pause<'a> {
-    fn new(asking: &'a watch::Sender<bool>) -> Self {
+    pub(crate) fn new(asking: &'a watch::Sender<bool>) -> Self {
         asking.send_replace(true);
         Self(asking)
     }

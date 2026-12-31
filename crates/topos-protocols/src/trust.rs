@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! SSH 서버 키와 RDP 인증서를 확인합니다. 처음 보는 서버와 지문이 바뀐 서버는 사용자에게 묻고,
+//! SSH 서버 키와 RDP, RD Gateway 인증서를 확인합니다. 처음 보는 서버와 지문이 바뀐 서버는 사용자에게 묻고,
 //! 허락한 지문을 자료 폴더에 저장합니다.
 
 use std::collections::BTreeMap;
@@ -13,6 +13,8 @@ use topos_core::files;
 pub enum Kind {
     Ssh,
     Rdp,
+    /// Windows가 믿는 인증서면 묻지 않습니다.
+    Gateway,
 }
 
 impl Kind {
@@ -20,6 +22,7 @@ impl Kind {
         match self {
             Self::Ssh => "ssh",
             Self::Rdp => "rdp",
+            Self::Gateway => "rdgw",
         }
     }
 }

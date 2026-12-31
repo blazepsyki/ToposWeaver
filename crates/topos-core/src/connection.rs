@@ -3,6 +3,7 @@
 
 use crate::display::FrameUpdate;
 use crate::local_shell::LocalShellOption;
+use crate::profile::Gateway;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
 
@@ -82,7 +83,16 @@ pub enum ConnectRequest {
     Telnet { host: String, port: u16 },
     Serial { port_name: String, baud: u32 },
     Local(LocalShellOption),
-    Rdp { host: String, port: u16, user: String, password: String, width: u16, height: u16 },
+    Rdp {
+        host: String,
+        port: u16,
+        user: String,
+        password: String,
+        width: u16,
+        height: u16,
+        /// 거칠 RD Gateway와 로그인 값입니다. 웹 로그인이면 비밀번호 자리에 받은 토큰이 있습니다.
+        gateway: Option<(Gateway, Known)>,
+    },
     Vnc { host: String, port: u16, password: Option<String> },
 }
 

@@ -47,11 +47,80 @@ impl Protocol {
     }
 }
 
+/// RDP 서버 바로 앞에서 거치는 RD Gateway입니다. 서버의 이름도 게이트웨이가 찾습니다.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Gateway {
+    pub host: String,
+    pub port: u16,
+    #[serde(flatten)]
+    pub login: GatewayLogin,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "login", rename_all = "lowercase")]
+pub enum GatewayLogin {
+    /// 브라우저에서 로그인하고 받은 토큰을 씁니다.
+    Web,
+    /// RDP 서버에 로그인하는 계정을 그대로 씁니다.
+    Same,
+    /// `도메인\\사용자`로 쓸 수 있습니다.
+    Account { user: String },
+}
+
+impl Gateway {
+    pub const PORT: u16 = 443;
+
+    /// 기본 포트는 생략합니다.
+    pub fn address(&self) -> String {
+        address(&self.host, self.port, Some(Self::PORT))
+    }
+
+    /// `route`를 거쳐 이 게이트웨이까지 거치는 곳을 모두 적은 이름입니다. `route`는 비어 있을 수 있습니다.
+    pub fn after(&self, route: &str) -> String {
+        let label = format!("{}:{}", self.host.to_lowercase(), self.port);
+        if route.is_empty() { label } else { format!("{route} > {label}") }
+    }
+
+    /// 브라우저에서 로그인하고 `host:port`에 접속할 파일을 받는 주소입니다. rdpgw가 쓰는 형식입니다.
+    pub fn sign_in_url(&self, host: &str, port: u16) -> String {
+        let server: String = address(host, port, None)
+            .bytes()
+            .map(|b| match b {
+                b if b.is_ascii_alphanumeric() || b"-._~:".contains(&b) => char::from(b).to_string(),
+                b => format!("%{b:02X}"),
+            })
+            .collect();
+        format!("https://{}/connect?host={server}", self.address())
+    }
+
+    /// 게이트웨이에만 쓰는 비밀번호를 보관할 이름입니다. `route`는 게이트웨이까지 거치는 곳입니다.
+    pub fn entry(&self, route: &str) -> Option<Entry> {
+        match &self.login {
+            GatewayLogin::Account { user } => Some(Entry::password("rdgw", user, &self.host, self.port).via(route)),
+            _ => None,
+        }
+    }
+}
+
+/// `default`와 같은 포트는 생략합니다.
+fn address(host: &str, port: u16, default: Option<u16>) -> String {
+    let host = if host.contains(':') { format!("[{host}]") } else { host.to_owned() };
+    if Some(port) == default { host } else { format!("{host}:{port}") }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "protocol", rename_all = "lowercase")]
 pub enum Target {
     Ssh { host: String, port: u16, user: String },
-    Rdp { host: String, port: u16, user: String, width: u16, height: u16 },
+    Rdp {
+        host: String,
+        port: u16,
+        user: String,
+        width: u16,
+        height: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gateway: Option<Gateway>,
+    },
     Vnc { host: String, port: u16 },
     Telnet { host: String, port: u16 },
     Serial { port_name: String, baud: u32 },
@@ -75,9 +144,7 @@ impl Target {
         let default_port = self.protocol().default_port();
         let at = |user: &str, host: &str, port: u16| {
             let user = if user.is_empty() { String::new() } else { format!("{user}@") };
-            let host = if host.contains(':') { format!("[{host}]") } else { host.to_owned() };
-            let port = if Some(port) == default_port { String::new() } else { format!(":{port}") };
-            format!("{user}{host}{port}")
+            format!("{user}{}", address(host, port, default_port))
         };
         match self {
             Self::Ssh { host, port, user } | Self::Rdp { host, port, user, .. } => at(user, host, *port),
@@ -122,7 +189,7 @@ impl Target {
         let (host, user) = (host.to_owned(), user.to_owned());
         match protocol {
             Protocol::Ssh => Ok(Self::Ssh { host, port, user }),
-            Protocol::Rdp => Ok(Self::Rdp { host, port, user, width: 0, height: 0 }),
+            Protocol::Rdp => Ok(Self::Rdp { host, port, user, width: 0, height: 0, gateway: None }),
             Protocol::Vnc => Ok(Self::Vnc { host, port }),
             Protocol::Telnet => Ok(Self::Telnet { host, port }),
             Protocol::Serial | Protocol::Local => Err("주소로 열 수 없는 프로토콜입니다.".into()),
@@ -152,6 +219,23 @@ impl Target {
         }
     }
 
+    pub fn gateway(&self) -> Option<&Gateway> {
+        match self {
+            Self::Rdp { gateway, .. } => gateway.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// 연결하기 전에 브라우저에서 로그인해야 하는지입니다.
+    pub fn needs_web_login(&self) -> bool {
+        self.gateway().is_some_and(|g| g.login == GatewayLogin::Web)
+    }
+
+    /// 서버까지 거치는 곳을 모두 적은 이름입니다. `route`는 연결 경로의 이름이며, 바로 접속하면 비어 있습니다.
+    pub fn path(&self, route: &str) -> String {
+        self.gateway().map_or_else(|| route.to_owned(), |gateway| gateway.after(route))
+    }
+
     /// 원격 화면의 크기를 탭 크기에 맞출지입니다.
     pub fn follows_size(&self, options: &SettingsData) -> bool {
         match self {
@@ -171,16 +255,17 @@ impl Target {
         }
     }
 
-    /// `viewport`는 RDP 화면 크기를 정하지 않았을 때 쓸 패널 크기입니다.
-    pub fn request(&self, secrets: Known, viewport: (u16, u16)) -> ConnectRequest {
+    /// `viewport`는 RDP 화면 크기를 정하지 않았을 때 쓸 패널 크기입니다. `gate`는 RD Gateway에 로그인할 값입니다.
+    pub fn request(&self, secrets: Known, gate: Known, viewport: (u16, u16)) -> ConnectRequest {
         let password = secrets.get().password;
         match self.clone() {
             Self::Ssh { host, port, user } => ConnectRequest::Ssh { host, port, user, secrets },
-            Self::Rdp { host, port, user, width, height } => {
+            Self::Rdp { host, port, user, width, height, gateway } => {
                 let (width, height) = if width == 0 || height == 0 { viewport } else { (width, height) };
                 // RDP의 화면 폭은 짝수여야 합니다.
                 let (width, height) = (width.clamp(200, 8192) & !1, height.clamp(200, 8192));
-                ConnectRequest::Rdp { host, port, user, password, width, height }
+                let gateway = gateway.map(|gateway| (gateway, gate));
+                ConnectRequest::Rdp { host, port, user, password, width, height, gateway }
             }
             Self::Vnc { host, port } => {
                 ConnectRequest::Vnc { host, port, password: Some(password).filter(|p| !p.is_empty()) }
@@ -209,7 +294,7 @@ pub fn valid_host(host: &str) -> bool {
         && (!host.contains(':') || address.parse::<std::net::Ipv6Addr>().is_ok())
 }
 
-fn split_port(address: &str) -> Result<(&str, Option<u16>), String> {
+pub(crate) fn split_port(address: &str) -> Result<(&str, Option<u16>), String> {
     let (host, port) = if let Some(rest) = address.strip_prefix('[') {
         let (host, port) = rest.split_once(']').ok_or("IPv6 주소의 ']'가 없습니다.")?;
         (host, port.strip_prefix(':'))
@@ -540,7 +625,7 @@ mod tests {
         assert_eq!(parse("한글서버"), Ok(ssh("한글서버", 22, "")));
         assert_eq!(
             Target::parse("me@pc", Protocol::Rdp),
-            Ok(Target::Rdp { host: "pc".into(), port: 3389, user: "me".into(), width: 0, height: 0 })
+            Ok(Target::Rdp { host: "pc".into(), port: 3389, user: "me".into(), width: 0, height: 0, gateway: None })
         );
         for bad in ["", "host:", "1.1.1.1:2.2.2.2:22", "host:0", "host:99999", "ftp://host", "local://x", "a b", "user@", "[::1"] {
             assert!(parse(bad).is_err(), "{bad}");
@@ -553,8 +638,8 @@ mod tests {
     #[test]
     fn rdp_request_uses_the_panel_size_unless_fixed() {
         let size = |width, height| {
-            let target = Target::Rdp { host: "h".into(), port: 3389, user: "u".into(), width, height };
-            match target.request(Known::default(), (1279, 100)) {
+            let target = Target::Rdp { host: "h".into(), port: 3389, user: "u".into(), width, height, gateway: None };
+            match target.request(Known::default(), Known::default(), (1279, 100)) {
                 ConnectRequest::Rdp { width, height, .. } => (width, height),
                 _ => unreachable!(),
             }
@@ -622,6 +707,28 @@ mod tests {
         store.update(outer, |p| p.via = Via::Session { id: inner }).unwrap();
         assert!(hosts(&store, Via::Session { id: inner }).unwrap_err().contains("서로를 가리키거나"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn gateways_are_saved_and_change_the_path() {
+        let rdp = |gateway| Target::Rdp { host: "PC".into(), port: 3389, user: "me".into(), width: 0, height: 0, gateway };
+        let gate = |port, login| Gateway { host: "GW.example.test".into(), port, login };
+        // 게이트웨이가 없던 때에 저장한 세션입니다.
+        let old = r#"{"protocol":"rdp","host":"PC","port":3389,"user":"me","width":0,"height":0}"#;
+        assert_eq!(serde_json::from_str::<Target>(old).unwrap(), rdp(None));
+        assert_eq!(serde_json::to_string(&rdp(None)).unwrap(), old);
+        for login in [GatewayLogin::Web, GatewayLogin::Same, GatewayLogin::Account { user: r"dom\me".into() }] {
+            let target = rdp(Some(gate(443, login)));
+            let text = serde_json::to_string(&target).unwrap();
+            assert_eq!(serde_json::from_str::<Target>(&text).unwrap(), target, "{text}");
+        }
+        assert_eq!((rdp(None).path(""), rdp(None).path("a:22")), (String::new(), "a:22".into()));
+        let target = rdp(Some(gate(8443, GatewayLogin::Web)));
+        assert_eq!(target.path(""), "gw.example.test:8443");
+        assert_eq!(target.path("a:22"), "a:22 > gw.example.test:8443");
+        assert_eq!(gate(443, GatewayLogin::Web).sign_in_url("PC", 3390), "https://GW.example.test/connect?host=PC:3390");
+        let url = gate(8443, GatewayLogin::Web).sign_in_url("::1", 3389);
+        assert_eq!(url, "https://GW.example.test:8443/connect?host=%5B::1%5D:3389");
     }
 
     #[test]

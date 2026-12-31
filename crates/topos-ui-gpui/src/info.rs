@@ -58,7 +58,7 @@ impl Render for Info {
             rows.extend(t.title().map(|title| ("프로그램이 정한 제목", title.to_owned())));
             rows.extend(live.session.recorder().map(|r| ("출력을 기록하는 파일", r.path().display().to_string())));
         }
-        let via = live.route.label();
+        let via = live.target.path(&live.route.label());
         if !via.is_empty() {
             rows.insert(1, ("거치는 서버", via.clone()));
         }

@@ -32,6 +32,7 @@ impl Entry {
     pub fn label(&self) -> (String, &str) {
         match self.0.split_once('/') {
             Some(("key", path)) => ("개인키 암호".into(), path),
+            Some(("rdgw", account)) => ("RD Gateway 비밀번호".into(), account),
             Some((scheme, account)) => (format!("{} 비밀번호", scheme.to_uppercase()), account),
             None => ("비밀번호".into(), &self.0),
         }

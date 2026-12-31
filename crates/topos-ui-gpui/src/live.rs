@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::{FutureExt as _, StreamExt as _};
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Bounds, ClipboardItem, Context, Entity, Pixels, Task, Window,
+    AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Bounds, ClipboardItem, Context, Entity, Pixels, Task, Window,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::notification::Notification;
@@ -30,7 +30,7 @@ use topos_terminal::Notice;
 use crate::keyhook::HookKey;
 use crate::remote::{Fit, Tiles};
 use crate::store::{Store, store};
-use crate::{dialogs, theme, workspace};
+use crate::{dialogs, theme, web_login, workspace};
 
 /// 한 번에 이 시간까지만 받은 데이터를 처리하고 화면과 입력에 차례를 넘깁니다.
 const BATCH: Duration = Duration::from_millis(6);
@@ -74,6 +74,8 @@ pub struct Live {
     pub route: Route,
     /// 다시 연결하거나 같은 서버에 또 연결할 때 씁니다.
     secrets: Known,
+    /// RD Gateway에 로그인할 비밀번호나, 웹 로그인으로 받은 토큰입니다.
+    gate: Known,
     /// 연결에 성공하면 비밀번호를 보관하거나(참) 지웁니다(거짓).
     keep: Option<bool>,
     /// 로그인 정보가 없어 아직 연결하지 않았습니다.
@@ -103,6 +105,8 @@ pub struct Open {
     pub via: Via,
     pub route: Route,
     pub secrets: Secrets,
+    /// RD Gateway의 웹 로그인으로 받은 토큰입니다. 없으면 비어 있습니다.
+    pub gate: String,
     pub keep: Option<bool>,
     /// 사용자에게 묻지 않습니다. 물어야 하면 연결하지 않고 탭에 이유를 보여 줍니다.
     pub quiet: bool,
@@ -118,6 +122,10 @@ pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> 
     if open.target.protocol() == Protocol::Ssh {
         open.secrets = remembered(entry(&open.target, &open.route).as_ref(), &open.options.ssh_key_file, cx);
     }
+    let gate = match gateway_entry(&open.target, &open.route) {
+        Some(entry) => remembered(Some(&entry), "", cx),
+        None => Secrets::password(open.gate),
+    };
     let rt = store(cx).rt.handle().clone();
     let id = cx.update_global::<Store, _>(|store, _| {
         store.next_id += 1;
@@ -125,10 +133,13 @@ pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> 
     });
     let live = cx.new(|cx: &mut Context<Live>| {
         let (keys, received) = unbounded();
-        let request = open.target.request(Known::default(), viewport);
+        let request = open.target.request(Known::default(), Known::default(), viewport);
         // 비밀번호 없이 RDP 로그인을 시도하면 서버에 실패로 남습니다. VNC는 비밀번호가 없는 서버가 있습니다.
         let unknown = match &open.target {
-            Target::Rdp { .. } => open.secrets.password.is_empty(),
+            Target::Rdp { .. } => {
+                let web = open.target.needs_web_login() && !web_login::usable(&gate.password);
+                open.secrets.password.is_empty() || web
+            }
             target => target.protocol() != Protocol::Vnc && target.needs_login(),
         };
         let needs_login = open.quiet && unknown;
@@ -157,6 +168,7 @@ pub fn open(mut open: Open, viewport: (u16, u16), cx: &mut App) -> Entity<Live> 
             via: open.via,
             route: open.route,
             secrets: open.secrets.into(),
+            gate: gate.into(),
             keep: open.keep,
             viewport,
             pressed: Vec::new(),
@@ -200,12 +212,18 @@ pub fn close(id: u64, cx: &mut App) {
 
 /// 비밀번호를 보관하는 이름입니다. 다른 서버를 거치면 주소가 같아도 다른 이름을 씁니다.
 pub fn entry(target: &Target, route: &Route) -> Option<Entry> {
-    target.password_entry().map(|entry| entry.via(&route.label()))
+    target.password_entry().map(|entry| entry.via(&target.path(&route.label())))
 }
 
-/// 저장한 세션의 비밀번호를 보관하는 이름입니다.
-pub fn profile_entry(profile: &Profile, cx: &App) -> Option<Entry> {
-    entry(&profile.target, &route(&profile.via, cx).ok()?)
+/// RD Gateway에만 쓰는 비밀번호를 보관하는 이름입니다.
+fn gateway_entry(target: &Target, route: &Route) -> Option<Entry> {
+    target.gateway()?.entry(&route.label())
+}
+
+/// 저장한 세션의 비밀번호들을 보관하는 이름입니다.
+pub fn profile_entries(profile: &Profile, cx: &App) -> Vec<Entry> {
+    let Ok(route) = route(&profile.via, cx) else { return Vec::new() };
+    entry(&profile.target, &route).into_iter().chain(gateway_entry(&profile.target, &route)).collect()
 }
 
 /// 저장한 경로를 연결할 때 쓸 값으로 바꿉니다. 거치는 세션이 없거나 잘못됐으면 이유를 반환합니다.
@@ -331,19 +349,38 @@ pub fn no_route(reason: String, window: &mut Window, cx: &mut App) {
 /// 로그인 정보를 새로 받아 연결합니다.
 pub fn ask_login(live: &Entity<Live>, window: &mut Window, cx: &mut App) {
     let (target, via) = (live.read(cx).target.clone(), live.read(cx).route.label());
-    let live = live.clone();
+    let (live, handle) = (live.clone(), window.window_handle());
     dialogs::login(target, &via, window, cx, move |entered, cx| {
-        live.update(cx, |live, cx| live.log_in_again(entered, cx));
+        live.update(cx, |live, _| {
+            live.target = entered.target;
+            live.secrets = Secrets::password(entered.password).into();
+            live.keep = entered.keep;
+        });
+        connect(live, handle, cx);
     });
 }
 
 /// 끊긴 세션을 다시 연결합니다. 로그인 정보가 없으면 먼저 받습니다.
 pub fn reconnect(live: &Entity<Live>, window: &mut Window, cx: &mut App) {
-    if live.read(cx).needs_login {
+    let one = live.read(cx);
+    if one.needs_login && one.secrets.get().password.is_empty() {
         ask_login(live, window, cx);
     } else {
-        live.update(cx, |live, cx| live.connect(cx));
+        connect(live.clone(), window.window_handle(), cx);
     }
+}
+
+/// 게이트웨이에 웹 로그인이 필요하면 `window`에서 먼저 받고 연결합니다.
+fn connect(live: Entity<Live>, window: AnyWindowHandle, cx: &mut App) {
+    let (target, token) = (live.read(cx).target.clone(), live.read(cx).gate.get().password);
+    web_login::ensure(&target, token, window, cx, move |token, cx| {
+        live.update(cx, |live, cx| {
+            if live.target.needs_web_login() {
+                live.gate = Secrets::password(token).into();
+            }
+            live.start(false, cx);
+        });
+    });
 }
 
 impl Live {
@@ -357,6 +394,7 @@ impl Live {
             via: self.via.clone(),
             route: self.route.clone(),
             secrets: self.secrets.get(),
+            gate: if self.target.needs_web_login() { self.gate.get().password } else { String::new() },
             keep: None,
             quiet: false,
         }
@@ -366,12 +404,15 @@ impl Live {
         self.target.protocol()
     }
 
-    /// 이 연결이 SSH와 프록시에 로그인할 때 쓰는 계정입니다.
+    /// 이 연결이 SSH, 프록시, RD Gateway에 로그인할 때 쓰는 계정입니다.
     fn accounts(&self) -> Vec<Account> {
         let mut accounts = self.route.accounts();
         if let Some(entry) = entry(&self.target, &self.route).filter(|_| self.protocol() == Protocol::Ssh) {
             let key_file = self.options.ssh_key_file.clone();
             accounts.push(Account { entry, key_file, secrets: self.secrets.clone() });
+        }
+        if let Some(entry) = gateway_entry(&self.target, &self.route) {
+            accounts.push(Account { entry, key_file: String::new(), secrets: self.gate.clone() });
         }
         accounts
     }
@@ -390,14 +431,10 @@ impl Live {
     }
 
     /// 새로 연결합니다. 이전 연결이 남아 있으면 먼저 끝냅니다.
-    pub fn connect(&mut self, cx: &mut Context<Self>) {
-        self.start(false, cx);
-    }
-
     fn start(&mut self, quiet: bool, cx: &mut Context<Self>) {
         self.stop();
         self.needs_login = false;
-        let request = self.target.request(self.secrets.clone(), self.viewport);
+        let request = self.target.request(self.secrets.clone(), self.gate.clone(), self.viewport);
         self.session = Session::new(self.id, &request);
         self.set_palette(cx);
         if matches!(self.protocol(), Protocol::Ssh | Protocol::Telnet | Protocol::Serial) {
@@ -486,14 +523,6 @@ impl Live {
     pub fn can_log_in_again(&self) -> bool {
         matches!(self.link, Link::Ended(Some(_)))
             && (self.needs_login || matches!(self.target, Target::Rdp { .. } | Target::Vnc { .. }))
-    }
-
-    /// 새로 입력한 로그인 정보로 다시 연결합니다.
-    pub fn log_in_again(&mut self, entered: dialogs::Entered, cx: &mut Context<Self>) {
-        self.target = entered.target;
-        self.secrets = Secrets::password(entered.password).into();
-        self.keep = entered.keep;
-        self.connect(cx);
     }
 
     // ── 터미널 ──────────────────────────────────────────────────────────

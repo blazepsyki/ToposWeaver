@@ -10,12 +10,15 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use topos_core::connection::{ConnectionEvent, ConnectionInput, RemoteInput, RemoteMouseButton, Secrets};
 use topos_core::display::FrameUpdate;
+use topos_core::profile::{Gateway, GatewayLogin, Target};
+use topos_core::rdp_file::{self, RdpFile};
 use topos_core::settings::SettingsData;
 
 use crate::Hooks;
 use crate::route::{Hop, Route};
 use crate::ssh::Login;
-use crate::trust::Trust;
+use crate::ssh_auth::{Answer, Prompt, Prompts};
+use crate::trust::{Kind, Question, Trust};
 
 pub(crate) fn env(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_owned())
@@ -207,7 +210,7 @@ fn rdp_with(port: u16, size: (u16, u16), password: &str, settings: &SettingsData
 
 fn rdp_as(user: &str, port: u16, (width, height): (u16, u16), password: &str, settings: &SettingsData, hooks: Hooks) -> Client {
     let (host, user) = (env("TOPOS_TEST_HOST", "127.0.0.1"), user.to_owned());
-    let login = super::rdp::Login { host, port, user, password: password.to_owned(), width, height };
+    let login = super::rdp::Login { host, port, user, password: password.to_owned(), width, height, gateway: None };
     let events = super::rdp::connect_and_subscribe(login, settings.into(), None, None, hooks);
     Client::new(events, width.into(), height.into())
 }
@@ -215,23 +218,165 @@ fn rdp_as(user: &str, port: u16, (width, height): (u16, u16), password: &str, se
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "실제 RDP 서버가 필요합니다"]
 async fn rdp_draws_and_accepts_input() {
-    rdp_session("rdp-gfx", true, direct()).await;
+    rdp_session("rdp-gfx", rdp_on(true, direct())).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "실제 RDP와 SSH 서버가 필요합니다"]
 async fn rdp_goes_through_a_gateway() {
-    rdp_session("rdp-gateway", true, through_ssh()).await;
+    rdp_session("rdp-gateway", rdp_on(true, through_ssh())).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "실제 RDP 서버가 필요합니다"]
 async fn rdp_draws_without_the_graphics_pipeline() {
-    rdp_session("rdp", false, direct()).await;
+    rdp_session("rdp", rdp_on(false, direct())).await;
 }
 
-async fn rdp_session(shot: &str, graphics_pipeline: bool, hooks: Hooks) {
-    let mut c = rdp(port("TOPOS_TEST_RDP_PORT", "33890"), 1280, 720, graphics_pipeline, hooks);
+fn rdp_on(graphics_pipeline: bool, hooks: Hooks) -> Client {
+    rdp(port("TOPOS_TEST_RDP_PORT", "33890"), 1280, 720, graphics_pipeline, hooks)
+}
+
+/// 시험용 게이트웨이에 웹 로그인해 `server`에 접속할 파일을 받습니다.
+fn web_login(server: &str) -> RdpFile {
+    let distro = env("TOPOS_TEST_DISTRO", "topos-rdp-test");
+    let out = std::process::Command::new("wsl").args(["-d", &distro, "-u", "root", "--", "rdgw-file", server]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    rdp_file::parse(&String::from_utf8(out.stdout).unwrap()).unwrap()
+}
+
+/// 게이트웨이를 거쳐 접속합니다. `secret`은 게이트웨이의 토큰이나 비밀번호입니다.
+fn rdp_behind(target: &Target, secret: &str, password: &str, settings: &SettingsData, hooks: Hooks) -> Client {
+    let Target::Rdp { host, port, user, gateway: Some(gateway), .. } = target.clone() else { panic!("{target:?}") };
+    let gateway = Some((gateway, Secrets::password(secret.to_owned()).into()).into());
+    let login = super::rdp::Login { host, port, user, password: password.to_owned(), width: 1280, height: 720, gateway };
+    Client::new(super::rdp::connect_and_subscribe(login, settings.into(), None, None, hooks), 1280, 720)
+}
+
+fn ntlm(login: GatewayLogin, host: &str, port: u16) -> Target {
+    let gateway = Some(Gateway { host: "localhost".into(), port: super::live_tests::port("TOPOS_TEST_RDGW_NTLM_PORT", "33444"), login });
+    Target::Rdp { host: host.into(), port, user: "tester".into(), width: 0, height: 0, gateway }
+}
+
+/// 웹 로그인으로 받은 토큰으로 접속합니다. 서버의 이름은 게이트웨이가 찾고, 게이트웨이까지 SSH를 거칠 수도 있습니다.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "prototypes/wsl-server/rdgw.sh로 만든 RD Gateway가 필요합니다"]
+async fn rdgw_takes_a_web_login() {
+    let (password, settings) = (std::env::var("TOPOS_TEST_PASSWORD").unwrap(), SettingsData::default());
+    for (name, server, hooks) in
+        [("rdgw-web", "127.0.0.1:33890", direct()), ("rdgw-name", "rdp.topos:33890", direct()), ("rdgw-ssh", "rdp.topos:33890", through_ssh())]
+    {
+        let file = web_login(server);
+        rdp_session(name, rdp_behind(&file.target, &file.token, &password, &settings, hooks)).await;
+    }
+}
+
+/// 게이트웨이에만 쓰는 계정이나 RDP 서버와 같은 계정으로 로그인합니다.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "prototypes/wsl-server/rdgw.sh로 만든 RD Gateway가 필요합니다"]
+async fn rdgw_takes_a_password() {
+    let (password, settings) = (std::env::var("TOPOS_TEST_PASSWORD").unwrap(), SettingsData::default());
+    let account = || GatewayLogin::Account { user: "tester".into() };
+    for (login, secret) in [(account(), &*password), (GatewayLogin::Same, "")] {
+        let target = ntlm(login, "127.0.0.1", 33890);
+        rdp_session("rdgw-ntlm", rdp_behind(&target, secret, &password, &settings, direct())).await;
+    }
+
+    // 틀린 비밀번호를 거절하면 다시 묻고, 다시 접속할 때는 알게 된 값을 씁니다.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Prompt>();
+    let hooks = Hooks { prompts: Prompts::new(tx, None), ..direct() };
+    let mut c = rdp_behind(&ntlm(account(), "127.0.0.1", 33890), "wrong", &password, &settings, hooks);
+    let answered = tokio::spawn(async move {
+        let prompt = rx.recv().await.unwrap();
+        let asked = (prompt.account.clone(), prompt.error.clone());
+        let _ = prompt.answer.send(Answer { values: vec![password], keep: false });
+        (asked, rx.recv().await.is_none())
+    });
+    assert!(c.run_until(WAIT, |c| c.colors() > 4).await, "연결 실패: {:?}", c.ended);
+    drop(c);
+    let ((account, error), once) = answered.await.unwrap();
+    assert_eq!(account, "RD Gateway tester@localhost:33444");
+    assert!(once && error.is_some_and(|e| e.contains("비밀번호가 맞지 않습니다")));
+}
+
+/// 접속하지 못하는 이유를 알려야 합니다.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "prototypes/wsl-server/rdgw.sh로 만든 RD Gateway가 필요합니다"]
+async fn rdgw_refusals_are_explained() {
+    let (password, settings) = (std::env::var("TOPOS_TEST_PASSWORD").unwrap(), SettingsData::default());
+    let web = web_login("127.0.0.1:33890");
+    let moved = |host: &str, port: u16| {
+        let Target::Rdp { user, gateway, .. } = web.target.clone() else { unreachable!() };
+        Target::Rdp { host: host.into(), port, user, width: 0, height: 0, gateway }
+    };
+    let Target::Rdp { gateway: Some(mut password_only), .. } = web.target.clone() else { unreachable!() };
+    password_only.login = GatewayLogin::Same;
+    let password_only = Target::Rdp { host: "127.0.0.1".into(), port: 33890, user: "tester".into(), width: 0, height: 0, gateway: Some(password_only) };
+    let closed = web_login("127.0.0.1:9");
+    let cases = [
+        (moved("127.0.0.1", 33890), "a.b.c", "웹 로그인이 만료됐거나"),
+        (moved("127.0.0.1", 33890), "", "웹 로그인을 해야 합니다"),
+        (moved("127.0.0.1", 33891), &*web.token, "허락하지 않았습니다"),
+        (closed.target.clone(), &*closed.token, "127.0.0.1:9에 접속하지 못했습니다"),
+        (password_only, "", "비밀번호로 하는 로그인을 받지 않습니다"),
+        (ntlm(GatewayLogin::Web, "127.0.0.1", 33890), &*web.token, "웹 로그인을 받지 않습니다"),
+        (ntlm(GatewayLogin::Same, "127.0.0.1", 9), "", "127.0.0.1:9에 접속하지 못했습니다"),
+    ];
+    for (target, secret, expected) in cases {
+        let mut c = rdp_behind(&target, secret, &password, &settings, direct());
+        c.run_until(WAIT, |_| false).await;
+        println!("{target:?}: {:?}", c.ended);
+        assert!(c.ended.as_ref().is_some_and(|e| e.contains(expected)), "{expected}: {:?}", c.ended);
+    }
+    let mut c = rdp_behind(&ntlm(GatewayLogin::Same, "127.0.0.1", 33890), "", "wrong", &settings, direct());
+    c.run_until(WAIT, |_| false).await;
+    assert!(c.ended.as_ref().is_some_and(|e| e.contains("비밀번호가 맞지 않습니다")), "{:?}", c.ended);
+}
+
+/// 게이트웨이의 인증서를 Windows가 믿지 않으면 한 번 묻고, 게이트웨이와 연결이 끊기면 같은 토큰으로 다시 접속합니다.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "prototypes/wsl-server/rdgw.sh로 만든 RD Gateway가 필요합니다"]
+async fn rdgw_asks_about_the_certificate_once_and_reconnects() {
+    let password = std::env::var("TOPOS_TEST_PASSWORD").unwrap();
+    let settings = SettingsData { auto_reconnect: true, ..Default::default() };
+    let web = web_login("rdp.topos:33890");
+    let Target::Rdp { host, port, user, gateway: Some(gateway), .. } = web.target.clone() else { panic!() };
+    let Relay { port: relay_port, cut, .. } = relay(gateway.port, None).await;
+    let gateway = Some(Gateway { port: relay_port, ..gateway });
+    let target = Target::Rdp { host, port, user, width: 0, height: 0, gateway };
+    let file = std::env::temp_dir().join(format!("topos-rdgw-{}.json", std::process::id()));
+
+    for agree in [false, true] {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Question>();
+        let hooks = Hooks { trust: Trust::with_file(file.clone(), Some(tx)), ..direct() };
+        let asked = tokio::spawn(async move {
+            let mut asked = Vec::new();
+            while let Some(q) = rx.recv().await {
+                asked.push((q.kind, q.host, q.via));
+                let _ = q.answer.send(agree);
+            }
+            asked
+        });
+        let mut c = rdp_behind(&target, &web.token, &password, &settings, hooks);
+        let shown = c.run_until(WAIT, |c| c.colors() > 4).await;
+        if agree {
+            assert!(shown, "연결 실패: {:?}", c.ended);
+            cut.notify_waiters();
+            assert!(c.run_until(WAIT, |c| c.input.is_none()).await, "끊긴 것을 알리지 않음: {:?}", c.ended);
+            c.screen.2.fill(0);
+            assert!(c.run_until(WAIT, |c| c.input.is_some() && c.colors() > 4).await, "다시 연결 실패: {:?}", c.ended);
+        } else {
+            assert!(c.ended.as_ref().is_some_and(|e| e.contains("신뢰하지 않아")), "{:?}", c.ended);
+        }
+        drop(c);
+        let gate = (Kind::Gateway, "localhost".to_owned(), String::new());
+        let server = (Kind::Rdp, "rdp.topos".to_owned(), format!("localhost:{relay_port}"));
+        assert_eq!(asked.await.unwrap(), if agree { vec![gate, server] } else { vec![gate] });
+    }
+    let _ = std::fs::remove_file(file);
+}
+
+async fn rdp_session(shot: &str, mut c: Client) {
     assert!(c.run_until(WAIT, |c| c.input.is_some()).await, "연결 실패: {:?}", c.ended);
     c.run_until(Duration::from_secs(4), |_| false).await;
     c.shot(&format!("{shot}-1"));

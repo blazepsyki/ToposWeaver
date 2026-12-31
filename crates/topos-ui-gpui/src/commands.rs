@@ -20,7 +20,7 @@ use crate::workspace::{
     self, Arrange, CloseTab, Near, NewSession, NextTab, PreviousTab, QuickOpen, SplitDown, SplitRight, ToggleBroadcast,
     ToggleOverview, Workspace,
 };
-use crate::{dialogs, editor, files_tab, layouts, quick_open, theme};
+use crate::{dialogs, editor, files_tab, layouts, quick_open, theme, web_login};
 
 pub type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -151,6 +151,7 @@ fn file(cx: &App) -> Vec<Entry> {
         });
         entries.push(Entry::Submenu(RECENT, recent.collect()));
     }
+    entries.push(Command::new("원격 데스크톱 파일(.rdp) 열기...", web_login::choose_file).into());
     let saved = !store(cx).profiles.list().is_empty();
     entries.extend([
         Entry::Separator,

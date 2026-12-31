@@ -4,7 +4,7 @@
 
 ToposWeaver는 Windows에서 MobaXterm을 대체하는 것을 목표로 하는 Rust 데스크톱 클라이언트입니다. SSH·Telnet·Serial·로컬 셸의 terminal과 RDP·VNC의 원격 화면을 하나의 앱에서 다룹니다. 이전 프로젝트 이름은 kterm입니다. 화면은 GPUI로 만들며 실행 파일은 `topos-weaver-gpui`입니다. 이전 `iced` 앱은 2026-12-24에 지웠고, 소스는 git 이력과 `v0.1.1` 태그에 있습니다.
 
-현재 버전은 **0.2.0-beta.7**(시험판)입니다. 연결, 저장 세션, 파일 전송, 원격 파일 편집, SSH 터널, 서버 상태 화면이 있습니다. SSH는 비밀번호, 개인키, agent, 추가 질문(MFA)으로 로그인하고, 모든 원격 접속은 SSH 서버나 프록시를 거칠 수 있습니다. X11과 Unix 도구 등은 없으며, 실제 키보드와 Serial 장비, Windows RDP 서버의 세부 기능은 아직 [확인하지 않았습니다](docs/development-plan.md#직접-확인할-항목).
+현재 버전은 **0.2.0-beta.7**(시험판)입니다. 연결, 저장 세션, 파일 전송, 원격 파일 편집, SSH 터널, 서버 상태 화면이 있습니다. SSH는 비밀번호, 개인키, agent, 추가 질문(MFA)으로 로그인하고, 모든 원격 접속은 SSH 서버나 프록시를 거칠 수 있습니다. RDP는 RD Gateway도 거칠 수 있습니다. X11과 Unix 도구 등은 없으며, 실제 키보드와 Serial 장비, Windows RDP 서버의 세부 기능은 아직 [확인하지 않았습니다](docs/development-plan.md#직접-확인할-항목).
 
 ## 문서 안내
 
@@ -17,7 +17,7 @@ ToposWeaver는 Windows에서 MobaXterm을 대체하는 것을 목표로 하는 R
 | [개발·검증 계획](docs/development-plan.md) | 현재 상태와 진척도, 마일스톤, 작업 목록과 완료 조건, 검증, 릴리즈 체크리스트, MobaXterm 기능 비교입니다. |
 | [개발 기록](docs/development-log.md) | 날짜별 구현 내용과 시험 결과, 의존성 변경 기록입니다. |
 | [결정 사항](docs/decisions.md) | 새 앱을 만들면서 정한 동작과 이유, 다른 선택지, 바꿀 위치입니다. |
-| [RD Gateway 지원 계획](docs/rd-gateway-plan.md) | RDP 세션이 RD Gateway를 거쳐 접속하게 만드는 작업의 조사 결과, 동작, 작업 순서, 확인 방법입니다. |
+| [RD Gateway 지원](docs/rd-gateway-plan.md) | RD Gateway의 조사 결과와 동작, OIDC 로그인의 조건, 확인한 것과 남은 것입니다. |
 | [Alacritty 구성요소 재사용 검토](docs/alacritty-integration-review.md) | Rust terminal 후보, 재사용 가능한 API·주변 crate, 교체 경계와 도입 검증 조건입니다. 2026-12-23에 적용했습니다. |
 | [오픈소스 재사용과 UI 구조 검토](docs/ui-and-oss-review.md) | 재사용 후보·라이선스, UI 라이브러리 비교, 프론트엔드·백엔드 분리, 스킨·배치 설계안과 GPUI 시제품 결과입니다. 확정한 화면 구성과 참고한 프로젝트도 있습니다. |
 
@@ -44,7 +44,7 @@ Windows x64를 현재 배포 대상으로 사용합니다. Rust·Cargo와 MSVC �
 cargo run --locked
 ```
 
-인자는 두 개입니다. `--data-dir 폴더`는 설정과 세션 목록의 위치를 정하고, `--background`는 창을 띄울 때 다른 프로그램의 포커스를 가져오지 않습니다.
+옵션은 두 개입니다. `--data-dir 폴더`는 설정과 세션 목록의 위치를 정하고, `--background`는 창을 띄울 때 다른 프로그램의 포커스를 가져오지 않습니다. `.rdp` 파일의 경로를 인자로 주면 그 파일로 접속하며, 같은 자료 폴더를 쓰는 앱이 실행 중이면 그 앱에서 엽니다.
 
 릴리즈 실행 파일을 빌드하시면 됩니다.
 
@@ -65,7 +65,7 @@ cargo build --release --locked
 | Telnet | 협상(터미널 종류, 화면 크기, echo), 줄 끝과 echo 설정, 한 줄 편집, Break입니다. | 평문 통신입니다. 네트워크 장비에서 확인하지 않았습니다. |
 | Serial | 송수신과 data bits·stop bits·parity·흐름 제어, 포트 목록, 줄 끝과 echo 설정, Break, DTR·RTS 제어와 신호 표시, 장치 분리 안내와 선택적 다시 연결입니다. | 실제 장비에서 확인하지 않았습니다. |
 | 로컬 셸 | CMD·PowerShell·Git Bash·WSL 배포판 탐지, 셸·인자 저장, PTY 입출력·resize입니다. | Unix 도구는 들어 있지 않습니다. |
-| RDP | TLS/CredSSP, 인증서 지문 확인, bitmap·RemoteFX·GFX(H.264 포함), 도메인 로그인, 화면·입력, 접속 중 크기 변경, 클립보드(글·파일), 소리, 선택적 자동 재접속입니다. | Windows 서버는 접속만 확인했습니다. 여러 모니터와 드라이브·프린터 연결은 지원하지 않습니다. |
+| RDP | TLS/CredSSP, 인증서 지문 확인, bitmap·RemoteFX·GFX(H.264 포함), 도메인 로그인, 화면·입력, 접속 중 크기 변경, 클립보드(글·파일), 소리, 선택적 자동 재접속, RD Gateway(웹 로그인, 비밀번호), `.rdp` 파일 열기입니다. | Windows 서버는 접속만 확인했습니다. RD Gateway는 오픈소스 rdpgw에서만 확인했습니다. 여러 모니터와 드라이브·프린터 연결은 지원하지 않습니다. |
 | VNC | ZRLE·Tight(JPEG 포함)·Raw 협상, CopyRect·커서·view-only, 접속 제한 시간·자동 재시도, 글 클립보드, 크기 변경입니다. | TigerVNC와 x11vnc에서만 확인했습니다. |
 | 연결 경로 | 저장한 SSH 세션이나 SOCKS5·HTTP 프록시를 거쳐 SSH, SFTP, Telnet, RDP, VNC에 접속합니다. 거치는 서버마다 확인하고 로그인합니다. | SOCKS4, HTTPS 프록시, Windows 통합 인증은 지원하지 않습니다. |
 | 비밀번호 | 접속 창에서 저장을 고른 값만 Windows 자격 증명 관리자에 보관합니다. | 다른 PC로 옮길 수 없습니다. |
@@ -81,12 +81,22 @@ MobaXterm의 공개 공통 기능과 Professional의 프로그램 기능을 대�
 |---|---|---|
 | M1 새 앱으로 교체 | 0.2 | SSH 개인키 로그인(완료), 설정 파일 보호(완료), 원격 화면 누락 수정(완료), 새 앱 릴리즈 |
 | M2 서버 관리 | 0.3 | 비밀번호 보관, 경유 서버, 이어받기, 터널 재연결, 출력 검색·저장, 배치 복원(모두 개발 완료, 릴리즈 전) |
-| M3 일상 업무 대체 | 0.4 | RDP·VNC 보완(개발 완료), Telnet·Serial·로컬 셸 보완(개발 완료), 원격 파일 편집(개발 완료) |
+| M3 일상 업무 대체 | 0.4 | RDP·VNC 보완(개발 완료), Telnet·Serial·로컬 셸 보완(개발 완료), 원격 파일 편집(개발 완료), RD Gateway(개발 완료) |
 | M4 자동화 | 0.5 | 매크로, 단축키 설정, 명령줄로 세션 열기 |
 | M5 X11·Unix | 0.6 | X11 서버, Unix 도구 |
 | M6 전체 범위 | 1.0 | 추가 프로토콜, RDP 장치 연결, 기업 배포, 내장 도구 |
 
-진척도와 완료 조건은 [마일스톤](docs/development-plan.md#마일스톤), K01~K29의 상태는 [작업 목록](docs/development-plan.md#작업-목록)에 있습니다.
+진척도와 완료 조건은 [마일스톤](docs/development-plan.md#마일스톤), K01~K30의 상태는 [작업 목록](docs/development-plan.md#작업-목록)에 있습니다.
+
+## RD Gateway로 접속하기
+
+세션 편집의 "연결 경로"에서 "RD Gateway 사용"을 켜고 게이트웨이의 주소와 로그인 방식을 고릅니다. [rdpgw](https://github.com/bolkedebruin/rdpgw)처럼 OIDC로 로그인하는 게이트웨이는 "웹 브라우저에서 로그인"을 고릅니다.
+
+1. 세션을 열면 기본 브라우저에 로그인 화면이 열립니다.
+2. 로그인하면 브라우저가 연결 파일(`.rdp`)을 내려받습니다.
+3. 그 파일을 앱의 기다리는 창에 끌어다 놓거나 "파일 고르기"로 고르면 접속합니다. RDP 서버의 비밀번호는 따로 묻습니다.
+
+세션을 만들지 않고 파일만 열어도 접속할 수 있습니다. 파일 메뉴의 "원격 데스크톱 파일(.rdp) 열기"나 탐색기의 "연결 프로그램"을 씁니다. "연결 프로그램" 목록에는 앱을 설치해야 나옵니다. 게이트웨이에 필요한 설정은 [RD Gateway 지원](docs/rd-gateway-plan.md#oidc-로그인)에 있습니다.
 
 ## 설정과 로그
 
@@ -113,7 +123,7 @@ cargo test --locked
 
 코드는 네 부분입니다. `crates/topos-ui-gpui`는 화면, `crates/topos-protocols`는 연결, `crates/topos-terminal`은 terminal 상태, `crates/topos-core`는 세션·저장·공통 타입·설정·로그입니다. 위 명령은 모두 시험합니다.
 
-2026-12-28 기준 결과는 **151 passed·0 failed·39 ignored**입니다. ignored는 [실서버·로컬 셸 시험](prototypes/README.md#제품-연결-코드-시험)이며 따로 실행합니다. 다른 검사 명령과 최근 결과, 직접 확인할 항목은 [검증](docs/development-plan.md#검증)에 있습니다.
+2026-12-31 기준 결과는 **167 passed·0 failed·44 ignored**입니다. ignored는 [실서버·로컬 셸 시험](prototypes/README.md#제품-연결-코드-시험)이며 따로 실행합니다. 다른 검사 명령과 최근 결과, 직접 확인할 항목은 [검증](docs/development-plan.md#검증)에 있습니다.
 
 ## 개인정보
 

@@ -31,7 +31,7 @@ use crate::sidebar::Sidebar;
 use crate::status::Status;
 use crate::store::{LeftPanel, RightPanel, Store, change_prefs, store};
 use crate::tunnels::TunnelsPanel;
-use crate::{dialogs, editor, edits, keyhook, layouts, paint, quick_open, theme};
+use crate::{dialogs, editor, edits, keyhook, layouts, paint, quick_open, theme, web_login};
 
 actions!(
     workspace,
@@ -121,7 +121,7 @@ pub fn open_profile(id: u64, window: &mut Window, cx: &mut App) {
         Ok(route) => route,
         Err(e) => return live::no_route(e, window, cx),
     };
-    start(Open { name, target, profile: Some(id), options, via, route, secrets: Secrets::default(), keep: None, quiet: false }, window, cx);
+    start(Open { name, target, profile: Some(id), options, via, route, secrets: Secrets::default(), gate: String::new(), keep: None, quiet: false }, window, cx);
 }
 
 /// 저장하지 않은 주소를 엽니다.
@@ -132,28 +132,35 @@ pub fn open_target(target: Target, window: &mut Window, cx: &mut App) {
 pub fn open_named(name: String, target: Target, window: &mut Window, cx: &mut App) {
     let options: SettingsData = store(cx).settings.clone();
     let (via, route, secrets) = Default::default();
-    start(Open { name, target, profile: None, options, via, route, secrets, keep: None, quiet: false }, window, cx);
+    start(Open { name, target, profile: None, options, via, route, secrets, gate: String::new(), keep: None, quiet: false }, window, cx);
 }
 
-fn start(mut open: Open, window: &mut Window, cx: &mut App) {
+/// 필요한 로그인 정보를 먼저 받고 새 탭에 연결합니다.
+pub fn start(mut open: Open, window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
     // 보관한 비밀번호가 있으면 묻지 않습니다. SSH는 로그인하면서 필요할 때 찾습니다.
     let entry = live::entry(&open.target, &open.route).filter(|_| open.target.protocol() != Protocol::Ssh);
     if let Some(password) = entry.and_then(|entry| store(cx).vault.get(&entry)) {
         open.secrets = Secrets::password(password);
-        return cx.defer(move |cx| launch(open, cx));
+        return launch(open, None, handle, cx);
     }
     if open.target.needs_login() {
         dialogs::login(open.target.clone(), &open.route.label(), window, cx, move |entered, cx| {
             let secrets = Secrets::password(entered.password);
-            launch(Open { target: entered.target, secrets, keep: entered.keep, ..open }, cx);
+            launch(Open { target: entered.target, secrets, keep: entered.keep, ..open }, None, handle, cx);
         });
     } else {
-        cx.defer(move |cx| launch(open, cx));
+        launch(open, None, handle, cx);
     }
 }
 
-pub fn launch(open: Open, cx: &mut App) {
-    launch_beside(open, store(cx).active, false, cx);
+/// 게이트웨이에 웹 로그인이 필요하면 `window`에서 먼저 받고 연결합니다. `after`가 있으면 그 탭 바로 뒤에 엽니다.
+fn launch(open: Open, after: Option<u64>, window: AnyWindowHandle, cx: &mut App) {
+    let (target, token) = (open.target.clone(), open.gate.clone());
+    web_login::ensure(&target, token, window, cx, move |gate, cx| {
+        let beside = after.or(store(cx).active);
+        launch_beside(Open { gate, ..open }, beside, after.is_some(), cx);
+    });
 }
 
 /// `id` 탭과 같은 곳에 하나 더 연결해 그 탭 바로 뒤에 넣습니다.
@@ -163,7 +170,7 @@ pub fn duplicate(id: u64, window: &mut Window, cx: &mut App) {
     if live.read(cx).needs_login {
         return start(open, window, cx);
     }
-    cx.defer(move |cx| launch_beside(open, Some(id), true, cx));
+    launch(open, Some(id), window.window_handle(), cx);
 }
 
 /// `beside` 세션의 묶음에서 바로 뒤나(`next`) 맨 뒤에 탭을 엽니다.

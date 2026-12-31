@@ -2,7 +2,7 @@
 
 현재 구현은 이 문서에서, 남은 작업과 검증은 [개발·검증 계획](development-plan.md), 날짜별 기록은 [개발 기록](development-log.md), 실행 방법은 [README](../README.md)에서 관리합니다.
 
-- 기준: 2026-12-31, 버전 0.2.0-beta.7, M2와 K15·K16·K20의 개발, K17의 성능 확인을 마친 상태입니다. 이전 프로젝트 이름은 kterm입니다.
+- 기준: 2026-12-31, 버전 0.2.0-beta.7, M2와 K15·K16·K20·K30의 개발, K17의 성능 확인을 마친 상태입니다. 이전 프로젝트 이름은 kterm입니다.
 - **확인**은 소스·의존성·실행 결과, **기존 기록**은 과거 문서의 검증 기록, **추론**은 예상 영향입니다.
 
 ## 새 화면(GPUI)
@@ -25,6 +25,7 @@
 | [files.rs](../crates/topos-ui-gpui/src/files.rs), [files_tab.rs](../crates/topos-ui-gpui/src/files_tab.rs), [transfer.rs](../crates/topos-ui-gpui/src/transfer.rs) | 원격 파일 패널, 두 칸 전송 탭, 전송 목록과 겹치는 이름 확인입니다. |
 | [edits.rs](../crates/topos-ui-gpui/src/edits.rs) | 원격 파일 편집입니다. 받은 파일을 편집기로 열고, 저장하는지 지켜보다가 서버에 올립니다. |
 | [tunnels.rs](../crates/topos-ui-gpui/src/tunnels.rs), [status.rs](../crates/topos-ui-gpui/src/status.rs) | 터널 관리 패널과 서버 상태 패널입니다. |
+| [web_login.rs](../crates/topos-ui-gpui/src/web_login.rs), [handoff.rs](../crates/topos-ui-gpui/src/handoff.rs) | RD Gateway의 웹 로그인을 기다리는 창과 `.rdp` 파일 열기, 연 파일을 실행 중인 앱에 넘기는 부분입니다. |
 | [editor.rs](../crates/topos-ui-gpui/src/editor.rs), [options.rs](../crates/topos-ui-gpui/src/options.rs), [settings_view.rs](../crates/topos-ui-gpui/src/settings_view.rs), [dialogs.rs](../crates/topos-ui-gpui/src/dialogs.rs) | 세션 편집, 연결 설정 항목, 설정 탭, 로그인·서버 신뢰·가져오기·삭제 확인입니다. |
 
 연결 stream은 tokio 작업에서 읽고, 크기를 제한한 채널로 화면 스레드에 넘깁니다. 화면 스레드는 6ms 단위로 처리하고 쉬므로 출력이 많아도 조작할 수 있습니다. 세션을 닫으면 연결에 Shutdown을 보내고 2초 뒤 읽기 작업을 중단합니다. 연결되기 전이면 바로 중단합니다.
@@ -67,6 +68,7 @@ flowchart LR
 | [record.rs](../crates/topos-core/src/record.rs) | 세션의 출력을 별도 스레드에서 글 파일로 씁니다. |
 | [layout.rs](../crates/topos-core/src/layout.rs) | 저장하는 배치의 형식입니다. 세션은 번호로 가리킵니다. |
 | [moba_import.rs](../crates/topos-core/src/moba_import.rs) | MobaXterm 세션 파일을 저장 세션으로 바꿉니다. 개인키는 파일 경로만 가져오고 비밀번호는 읽지 않습니다. |
+| [rdp_file.rs](../crates/topos-core/src/rdp_file.rs) | `.rdp` 파일에서 주소, 사용자 이름, RD Gateway, 웹 로그인 토큰을 읽습니다. |
 | [tunnel.rs](../crates/topos-core/src/tunnel.rs) | 저장한 터널과 입력 검사입니다. |
 | [typing.rs](../crates/topos-core/src/typing.rs) | 입력한 글자를 서버의 인코딩과 줄 끝으로 바꿉니다. 서버가 글자를 되돌려 보내지 않을 때 이 컴퓨터에서 보여 주고 한 줄씩 고치는 부분도 있습니다. Telnet과 Serial이 씁니다. |
 | [local_shell.rs](../crates/topos-core/src/local_shell.rs) | COMSPEC·PATH와 Windows 등록 정보에서 셸, Git Bash, WSL 배포판을 찾아 선택 목록을 구성합니다. |
@@ -76,7 +78,8 @@ flowchart LR
 |---|---|
 | [lib.rs](../crates/topos-protocols/src/lib.rs) | `connect`가 요청과 설정, 서버 신뢰 확인과 로그인 질문(`Hooks`)을 받아 프로토콜별 연결을 시작합니다. tokio runtime 안에서 호출해야 하며, RDP는 화면 스레드에서 호출해야 합니다. |
 | [task.rs](../crates/topos-protocols/src/task.rs) | 연결 작업의 공통 규칙입니다. 끝을 한 번만 알리고, 받는 쪽이 없으면 작업을 끝내며, 접속 시간을 제한합니다. |
-| [trust.rs](../crates/topos-protocols/src/trust.rs) | SSH 서버 키와 RDP 인증서의 지문을 저장한 값과 비교하고, 필요하면 화면에 묻습니다. |
+| [trust.rs](../crates/topos-protocols/src/trust.rs) | SSH 서버 키와 RDP·RD Gateway 인증서의 지문을 저장한 값과 비교하고, 필요하면 화면에 묻습니다. |
+| [gateway.rs](../crates/topos-protocols/src/gateway.rs) | RD Gateway에 접속합니다. 인증서를 확인하고 토큰이나 비밀번호로 로그인한 뒤, RDP 서버까지의 연결을 넘깁니다. |
 | [route.rs](../crates/topos-protocols/src/route.rs) | 서버까지 가는 길입니다. 바로 접속하거나 SSH 서버와 SOCKS5·HTTP 프록시를 차례로 거칩니다. SSH, Telnet, RDP, VNC가 함께 씁니다. |
 | [ssh_auth.rs](../crates/topos-protocols/src/ssh_auth.rs) | SSH 로그인입니다. 개인키 파일과 agent, 서버의 질문, 비밀번호를 차례로 쓰고 필요한 값을 화면에 묻습니다. |
 | [sftp.rs](../crates/topos-protocols/src/sftp.rs), [tunnel.rs](../crates/topos-protocols/src/tunnel.rs), [monitor.rs](../crates/topos-protocols/src/monitor.rs) | `ssh::Client` 위에서 동작하는 파일 전송과 이어받기, 터널과 재연결, Linux 상태 읽기입니다. |
@@ -142,7 +145,7 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 | [Telnet](../crates/topos-protocols/src/telnet.rs) | TCP 송수신, 직접 만든 명령 해석과 협상(BINARY·ECHO·SGA·TTYPE·NAWS), 줄 끝과 echo 설정, SGA 전의 한 줄 편집, Break입니다. 나머지 옵션은 거절합니다. | 네트워크 장비에서 확인하지 않았습니다. 평문 통신입니다. |
 | [Serial](../crates/topos-protocols/src/serial.rs) | 비동기 송수신, data bits·stop bits·parity·흐름 제어(RTS/CTS, XON/XOFF), 줄 끝과 echo 설정, Break, DTR·RTS 제어, 0.25초마다 읽는 CTS·DSR·DCD·RI, 장치 분리 확인, 선택적 다시 연결, 설명이 붙은 포트 목록입니다. | 실제 장비에서 확인하지 않았습니다. 가짜 포트로만 시험했습니다. |
 | 로컬 PTY | 탐지한 CMD·PowerShell·Git Bash·WSL 배포판 실행, 읽기·쓰기 스레드, 입력·resize, 종료 감지입니다. | 자체 Unix runtime이 없습니다. |
-| [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 인증서 지문 확인·공개키 추출 → connect_finalize → ActiveStage입니다. 도메인, 접속 중 크기 변경, H.264, 소리, 선택적 자동 재접속이 있습니다. | Windows 서버에서 확인하지 않았습니다. |
+| [RDP](../crates/topos-protocols/src/rdp.rs) | DNS/TCP → connect_begin → TLS → 인증서 지문 확인·공개키 추출 → connect_finalize → ActiveStage입니다. 도메인, 접속 중 크기 변경, H.264, 소리, 선택적 자동 재접속, RD Gateway 경유가 있습니다. | Windows 서버는 접속만 확인했습니다. RD Gateway는 오픈소스 rdpgw에서만 확인했습니다. |
 | [VNC](../crates/topos-protocols/src/vnc.rs) | 접속 제한 시간, 인증, ZRLE·Tight(JPEG 포함)·Raw·DesktopSizePseudo, 선택적 CopyRect·CursorPseudo, view-only·shared·재시도, 클립보드(확장 클립보드 포함), 선택적 크기 변경(ExtendedDesktopSize)입니다. | TightVNC·UltraVNC·RealVNC에서 확인하지 않았습니다. |
 
 ### 연결 경로
@@ -150,6 +153,23 @@ RDP/VNC의 `FrameUpdate`를 `RemoteDisplayState::apply_batch`에 반영합니다
 세션마다 바로 접속, 저장한 SSH 세션 경유, 프록시 경유 중 하나를 정합니다. 경유할 세션도 다른 세션이나 프록시를 거칠 수 있으며 8곳까지 이어집니다. 거치는 SSH 서버마다 지문을 확인하고 따로 로그인합니다. 대상 서버의 이름은 마지막에 거친 곳에서 찾습니다. 지문과 비밀번호는 거친 길까지 구분해 기록합니다.
 
 탭, 전송 탭, 터널은 경유 서버에 각각 연결합니다. 이유와 다른 선택지는 [결정 사항](decisions.md#연결-경로)에 있습니다.
+
+### RD Gateway
+
+RDP 세션에만 있는 설정이며 항상 서버 바로 앞에 옵니다. 위의 연결 경로로 게이트웨이에 간 뒤 게이트웨이가 서버에 접속합니다. 서버의 이름도 게이트웨이가 찾습니다.
+
+```text
+이 PC → (SSH 세션이나 프록시) → RD Gateway → RDP 서버
+```
+
+1. `Gate::open`이 HTTPS 연결을 열고 인증서를 확인합니다. Windows가 믿는 인증서면 넘어가고, 아니면 저장한 지문과 비교하거나 묻습니다. 허락하지 않은 인증서면 TLS를 맺지 않고, 묻는 동안 연결을 끊었다가 허락한 뒤에 다시 접속합니다. 그래서 그 전에는 비밀번호나 토큰을 보내지 않습니다.
+2. WebSocket으로 로그인합니다. 게이트웨이가 WebSocket을 받지 않으면 HTTP 연결 두 개를 씁니다. 비밀번호는 Negotiate(Kerberos, NTLM), NTLM, Basic 중 게이트웨이가 제시한 방식으로 보냅니다. 웹 로그인 토큰은 터널을 만드는 요청에 넣습니다.
+3. 게이트웨이가 안내문을 보내면 묻고, 동의하면 RDP 서버까지의 터널을 엽니다.
+4. 그 위에서 원래의 RDP 접속을 처음부터 합니다. RDP 서버의 인증서도 따로 확인합니다.
+
+토큰은 `.rdp` 파일에서 읽어 `Gate`에 두며 저장하지 않습니다. 게이트웨이가 토큰을 거절하면 지우고, 다음에 연결할 때 다시 로그인합니다. 규격을 처리하는 부분은 저장소의 [vendor/ironrdp-mstsgu](../vendor/ironrdp-mstsgu/TOPOS-CHANGES.md)에 있습니다. 정한 동작은 [결정 G7~G16](decisions.md#연결-경로)에 있습니다.
+
+RPC over HTTP만 쓰는 오래된 게이트웨이, 스마트카드 로그인, UDP는 지원하지 않습니다.
 
 ### 재연결과 이어받기
 
@@ -321,6 +341,7 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | ironrdp-dvc | 0.11.0 | MIT OR Apache-2.0 |
 | ironrdp-egfx | 0.6.0 | MIT OR Apache-2.0 |
 | ironrdp-input | 0.10.0 | MIT OR Apache-2.0 |
+| ironrdp-mstsgu | 0.1.2([고친 사본](../vendor/ironrdp-mstsgu/TOPOS-CHANGES.md)) | MIT OR Apache-2.0 |
 | ironrdp-rdpsnd | 0.12.0 | MIT OR Apache-2.0 |
 | ironrdp-rdpsnd-native | 0.10.0 | MIT OR Apache-2.0 |
 | ironrdp-tls | 0.3.2 | MIT OR Apache-2.0 |
@@ -331,10 +352,12 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib |
 | russh | 0.66.2 | Apache-2.0 |
 | russh-sftp | 4.0.0 | Apache-2.0 |
+| rustls-platform-verifier | 0.7.1 | MIT OR Apache-2.0 |
 | serde | 1.0.230 | MIT OR Apache-2.0 |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 |
 | sha2 | 0.11.0 | MIT OR Apache-2.0 |
 | tokio | 1.55.0 | MIT |
+| tokio-rustls | 0.26.6 | MIT OR Apache-2.0 |
 | tokio-serial | 5.5.0 | MIT |
 | tokio-util | 0.7.20 | MIT |
 | unicode-width | 0.2.2 | MIT OR Apache-2.0 |
@@ -345,7 +368,7 @@ cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc
 | x509-cert | 0.3.2 | Apache-2.0 OR MIT |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib |
 
-역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. base64는 HTTP 프록시의 로그인에, encoding_rs는 terminal의 문자 인코딩과 MobaXterm 파일 읽기에, jiff는 이 컴퓨터의 시각 표시에 씁니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 GFX 화면 처리에, zune-jpeg는 VNC의 JPEG 해독에, ironrdp-displaycontrol은 접속 중 크기 변경에, windows는 H.264 해독(Media Foundation)에, windows-registry는 WSL 배포판과 Git Bash 찾기에, unicode-width는 한 줄 편집에서 지울 칸 수 계산에 씁니다. ironrdp-egfx의 OpenH264 feature는 켜지 않았습니다. vnc-rs의 원본 저장소는 2026-12-24에 라이선스를 MITNC-1.1로 바꿨으므로 0.6.1 뒤의 코드는 가져오지 않습니다([A7](decisions.md#앱-전체)). picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 변경 내용은 [업그레이드 기록](development-log.md#의존성-업그레이드-기록)에 있습니다.
+역할은 위 모듈·프로토콜 설명에 연결되어 있습니다. base64는 HTTP 프록시의 로그인과 토큰의 만료 시각 읽기에, encoding_rs는 terminal의 문자 인코딩과 MobaXterm 파일 읽기에, jiff는 이 컴퓨터의 시각 표시에 씁니다. 미사용 russh-keys와 직접 async-trait 선언은 제거했습니다. ironrdp-egfx는 GFX 화면 처리에, zune-jpeg는 VNC의 JPEG 해독에, ironrdp-displaycontrol은 접속 중 크기 변경에, windows는 H.264 해독(Media Foundation)에, ironrdp-mstsgu, tokio-rustls, rustls-platform-verifier는 RD Gateway의 접속과 인증서 확인에, windows-registry는 WSL 배포판과 Git Bash 찾기에, unicode-width는 한 줄 편집에서 지울 칸 수 계산에 씁니다. ironrdp-egfx의 OpenH264 feature는 켜지 않았습니다. vnc-rs의 원본 저장소는 2026-12-24에 라이선스를 MITNC-1.1로 바꿨으므로 0.6.1 뒤의 코드는 가져오지 않습니다([A7](decisions.md#앱-전체)). picky-krb의 직접 버전 제약은 2026-12-23에 제거했습니다. 이 표는 전체 간접 의존성 고지 목록은 아니며 릴리즈마다 metadata·lockfile·license 스캔을 확인하셔야 합니다. 변경 내용은 [업그레이드 기록](development-log.md#의존성-업그레이드-기록)에 있습니다.
 
 ### MPL-2.0과 간접 의존성
 

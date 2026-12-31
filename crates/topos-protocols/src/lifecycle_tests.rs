@@ -163,7 +163,7 @@ async fn closing_while_connecting_drops_the_connection() {
     let cases: [(&str, &[u8], Request); 4] = [
         ("ssh", b"", Box::new(|port| ConnectRequest::Ssh { host: host.clone(), port, user: user.clone(), secrets: Secrets::password(password.clone()).into() })),
         ("ssh kex", b"SSH-2.0-test\r\n", Box::new(|port| ConnectRequest::Ssh { host: host.clone(), port, user: user.clone(), secrets: Secrets::password(password.clone()).into() })),
-        ("rdp", b"", Box::new(|port| ConnectRequest::Rdp { host: host.clone(), port, user: user.clone(), password: password.clone(), width: 800, height: 600 })),
+        ("rdp", b"", Box::new(|port| ConnectRequest::Rdp { host: host.clone(), port, user: user.clone(), password: password.clone(), width: 800, height: 600, gateway: None })),
         ("vnc", b"", Box::new(vnc)),
     ];
     for (name, hello, request) in cases {

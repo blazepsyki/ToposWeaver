@@ -2,7 +2,7 @@
 
 ToposWeaver의 현재 상태와 마일스톤, 남은 작업, 완료 조건, 검증·릴리즈 절차를 관리합니다.
 
-- 기준: 2026-12-31, 버전 0.2.0-beta.7, M2의 개발(K10~K14, K19)과 M3의 K15·K16·K20 개발, K17의 성능 확인까지 반영했습니다.
+- 기준: 2026-12-31, 버전 0.2.0-beta.7, M2의 개발(K10~K14, K19)과 M3의 K15·K16·K20·K30 개발, K17의 성능 확인까지 반영했습니다.
 - 목표: Windows에서 MobaXterm을 대체합니다. 범위는 MobaXterm의 공개 공통 기능과 Professional의 프로그램 기능입니다.
 - 이 문서에는 지금의 상태와 할 일만 둡니다. 날짜별 구현 내용과 시험 결과는 [개발 기록](development-log.md)에 있습니다.
 - 구조와 확인된 문제는 [구조와 구현 현황](architecture.md), 동작을 정한 이유와 다른 선택지는 [결정 사항](decisions.md), 사용 방법은 [README](../README.md)에 있습니다.
@@ -13,13 +13,13 @@ GPUI로 만든 새 앱 `topos-weaver-gpui`에서 [확정한 화면 구성](ui-an
 
 | 영역 | 지금 할 수 있는 것 | 아직 할 수 없는 것 |
 |---|---|---|
-| 접속 | SSH, RDP, VNC, Telnet, Serial, 로컬 셸 접속과 서버 지문 확인, SSH 개인키·agent·MFA 로그인, 비밀번호 보관, SSH 세션이나 프록시 경유, Telnet 협상, Serial의 Break·신호 제어, WSL 배포판 선택, RDP의 도메인·H.264·소리·자동 재접속, RDP와 VNC의 클립보드와 접속 중 크기 변경 | Windows RDP 서버는 접속만 확인, Serial 장비에서 확인하지 않음, 여러 모니터, RD Gateway |
+| 접속 | SSH, RDP, VNC, Telnet, Serial, 로컬 셸 접속과 서버 지문 확인, SSH 개인키·agent·MFA 로그인, 비밀번호 보관, SSH 세션이나 프록시 경유, Telnet 협상, Serial의 Break·신호 제어, WSL 배포판 선택, RDP의 도메인·H.264·소리·자동 재접속·RD Gateway(웹 로그인, 비밀번호), RDP와 VNC의 클립보드와 접속 중 크기 변경 | Windows RDP 서버는 접속만 확인, Windows의 RD Gateway와 Serial 장비에서 확인하지 않음, 여러 모니터 |
 | 화면 | 탭, 분할, 별도 창, 바둑판 배치, 배치 저장과 복원, 동시 입력, 두 테마, 출력 찾기와 기록, 글꼴과 인코딩 선택 | 단축키 설정, 강조 규칙 |
 | 세션 | 저장, 폴더, 태그, 검색, MobaXterm 세션 가져오기, 내보내기 | 공유, 명령줄로 열기 |
 | 서버 작업 | SFTP·SCP 파일 전송, SFTP 이어받기, 권한 변경, 원격 파일 편집, 스스로 다시 연결하는 SSH 터널, Linux 서버 상태 | FTP, 앱 안의 편집기 |
 | 확장 | 없음 | X11, Unix 도구, 매크로, 추가 프로토콜, 기업 배포 |
 
-최종 목표까지의 진척도는 **약 49%**, 매일 쓰는 기능(M1~M3)의 진척도는 **약 89%**입니다. 작업별 완성도를 추정해 [계산한 값](#진척도-계산)이며 남은 기간을 뜻하지 않습니다. 2026-12-31에 K30(RD Gateway)을 작업에 더해 전보다 낮아졌습니다.
+최종 목표까지의 진척도는 **약 53%**, 매일 쓰는 기능(M1~M3)의 진척도는 **약 96%**입니다. 작업별 완성도를 추정해 [계산한 값](#진척도-계산)이며 남은 기간을 뜻하지 않습니다.
 
 [MobaXterm 기능 비교](#mobaxterm-기능-비교) 44개 항목으로는 **기본 구현 19개, 부분 구현 11개, 미구현 14개**입니다. 항목마다 크기가 다르므로 이 개수는 진척도로 쓰지 않습니다.
 
@@ -78,8 +78,8 @@ K18(X server·Unix 환경의 배포 방식 조사)은 다른 작업과 관계가
 | 개발 완료 | [K16](#서버-관리) Telnet·Serial·로컬 셸 보완 | 2026-12-25에 개발을 마쳤습니다. 실제 Serial 장비와 네트워크 장비에서 확인하는 일이 남았습니다. |
 | 개발 완료 | [K20](#통합-작업-환경과-unix) 원격 파일 편집·SCP | 2026-12-28에 개발을 마쳤습니다. 실제 편집기로 확인하는 일이 남았습니다. |
 | 완료 | [K17](#기본-신뢰안정성) 중 성능 확인 | 2026-12-30에 끝냈습니다. 릴리즈 전환은 M1에 남아 있습니다. |
-| 1 | [K30](#서버-관리) RD Gateway | [계획](rd-gateway-plan.md)을 세웠습니다. |
-| 2 | [K18](#통합-작업-환경과-unix) X server·Unix 환경 조사 | |
+| 개발 완료 | [K30](#서버-관리) RD Gateway | 2026-12-31에 개발을 마쳤습니다. 실제로 쓸 OIDC 서버와 게이트웨이에서 확인하는 일이 남았습니다. |
+| 1 | [K18](#통합-작업-환경과-unix) X server·Unix 환경 조사 | |
 
 ### 진척도 계산
 
@@ -88,9 +88,9 @@ K18(X server·Unix 환경의 배포 방식 조사)은 다른 작업과 관계가
 | 마일스톤 | 작업별 완성도 | 지금 | 끝났을 때 전체 | 끝났을 때 M1~M3 |
 |---|---|---:|---:|---:|
 | 완료한 작업 | K01~K04, K06~K14 100% | 100% | - | - |
-| M1 | K05 90%, K06 100%, K07 100%, K09 100%, K17 65% | 90% | 49% | 90% |
-| M2 | K10 100%, K11 100%, K12 100%, K13 100%, K14 100%, K19 95% | 99% | 50% | 90% |
-| M3 | K15 95%, K16 95%, K18 0%, K20 95%, K30 0% | 57% | 57% | 100% |
+| M1 | K05 90%, K06 100%, K07 100%, K09 100%, K17 65% | 90% | 53% | 96% |
+| M2 | K10 100%, K11 100%, K12 100%, K13 100%, K14 100%, K19 95% | 99% | 53% | 96% |
+| M3 | K15 95%, K16 95%, K18 0%, K20 95%, K30 90% | 78% | 57% | 100% |
 | M4 | K23 30%, K24 0% | 18% | 61% | - |
 | M5 | K21 0%, K22 0%, K26 0% | 0% | 78% | - |
 | M6 | K25 0%, K27 0%, K28 0%, K29 0% | 0% | 100% | - |
@@ -134,7 +134,7 @@ ID는 다른 문서에서도 쓰므로 바꾸지 않습니다. 규모 S·M·L·X
 | K14 | 완료 | terminal 검색·저장·글꼴 | 이전 출력 찾기, 주소 열기, 세션별 출력 기록, 글꼴과 인코딩 선택, 여러 줄 붙여넣기 확인, 탭 제목·벨·OSC 52 처리. [구현 기록](development-log.md#2026-12-25-k14-터미널-기능) | 없습니다. | - | M~L |
 | K15 | 마무리 | RDP·VNC 보완 | RDP의 도메인 입력, 접속 중 크기 변경, H.264, 소리, 자동 재접속. VNC의 클립보드와 크기 변경. Windows 키와 Alt+Tab을 원격에 보내는 설정. [구현 기록](development-log.md#2026-12-25-k15-rdp와-vnc-보완) | Windows RDP 서버에서 [직접 확인할 항목](#직접-확인할-항목)을 확인합니다. | K04·K06 | L |
 | K16 | 마무리 | Telnet·Serial·로컬 셸 보완 | Telnet 협상·줄 끝·echo·줄 편집·Break. Serial의 Break, DTR·RTS 제어와 신호 표시, 흐름 제어, 장치 분리와 다시 연결. WSL 배포판과 Git Bash 선택. [구현 기록](development-log.md#2026-12-25-k16-telnetserial로컬-셸-보완) | Serial 장비와 Telnet을 쓰는 네트워크 장비에서 [직접 확인할 항목](#직접-확인할-항목)을 확인합니다. | K04 | M~L |
-| K30 | 시작 전 | RD Gateway | 없음. [계획](rd-gateway-plan.md)을 세웠습니다. | RDP 세션이 RD Gateway를 거쳐 접속합니다. OIDC 웹 로그인과 비밀번호 로그인, 인증서 확인, 안내문, 다시 연결을 시험 게이트웨이와 실제로 쓸 게이트웨이에서 확인합니다. | K12·K15 | L |
+| K30 | 마무리 | RD Gateway | OIDC 웹 로그인과 비밀번호 로그인, `.rdp` 파일 열기, 인증서 확인, 안내문 동의, 다시 연결, SSH 세션이나 프록시와 함께 쓰기. [구현 기록](development-log.md#2026-12-31-k30-rd-gateway) | 실제로 쓸 OIDC 서버와 게이트웨이에서 [직접 확인할 항목](#직접-확인할-항목)을 확인합니다. | K12·K15 | L |
 
 ### 통합 작업 환경과 Unix
 
@@ -201,11 +201,11 @@ SSH, Telnet, RDP, VNC, 로컬 셸을 바꾸면 [실서버 시험](../prototypes/
 
 | 검사 | 최근 결과 |
 |---|---|
-| `cargo test --locked` | 2026-12-28, 151 passed·0 failed·39 ignored입니다. ignored는 실서버 시험입니다. |
-| 실서버 시험 | 2026-12-28, 39건 모두 통과했습니다. OpenSSH(경유 포함), SFTP를 끈 OpenSSH(일반 도구와 BusyBox), Telnet 서버 두 종류(GNU inetutils, netkit), 이 컴퓨터에서 바로 닿지 않는 SSH 서버, 프록시(tinyproxy, microsocks), xrdp(GFX를 켠 경우와 끈 경우), FreeRDP(H.264), TigerVNC, NLA 시험 서버, 로컬 셸(WSL 포함)이 대상입니다. |
-| clippy·UI 의존성·license·릴리즈 빌드 | 2026-12-28에 통과했습니다. clippy 경고는 없습니다. |
-| `cargo deny check advisories` | 2026-12-28에 통과했습니다. 관리되지 않는다는 권고 4건은 이유를 적고 제외했습니다([A6](decisions.md#앱-전체)). |
-| GitHub CI | 2026-12-31, `master`의 `57ca59d`에서 Windows CI와 License Check가 성공했습니다. |
+| `cargo test --locked` | 2026-12-31, 167 passed·0 failed·44 ignored입니다. ignored는 실서버 시험입니다. |
+| 실서버 시험 | 2026-12-31, 44건 모두 통과했습니다. OpenSSH(경유 포함), SFTP를 끈 OpenSSH(일반 도구와 BusyBox), Telnet 서버 두 종류(GNU inetutils, netkit), 이 컴퓨터에서 바로 닿지 않는 SSH 서버, 프록시(tinyproxy, microsocks), xrdp(GFX를 켠 경우와 끈 경우), FreeRDP(H.264), rdpgw(RD Gateway), TigerVNC, NLA 시험 서버, 로컬 셸(WSL 포함)이 대상입니다. |
+| clippy·UI 의존성·license·릴리즈 빌드 | 2026-12-31에 통과했습니다. clippy 경고는 없습니다. |
+| `cargo deny check advisories` | 2026-12-31에 통과했습니다. 관리되지 않는다는 권고 4건은 이유를 적고 제외했습니다([A6](decisions.md#앱-전체)). |
+| GitHub CI | 2026-12-31, `master`의 `3a7ab1e`에서 Windows CI와 License Check가 성공했습니다. |
 | `cargo fmt --check` | 통과하지 못합니다. 코드 전체의 서식을 맞춘 적이 없으며 CI에도 넣지 않았습니다. |
 
 연결의 시작과 끝은 [lifecycle_tests.rs](../crates/topos-protocols/src/lifecycle_tests.rs)가 127.0.0.1의 가짜 서버로 확인하며 `cargo test`에 포함됩니다. SSH 로그인은 [ssh_auth_tests.rs](../crates/topos-protocols/src/ssh_auth_tests.rs)가 시험 안에서 만든 서버와 agent로 확인합니다. Serial은 없는 포트를 여는 경우와, 가짜 포트로 송수신·신호·Break·장치 분리를 시험합니다. 이 PC에 포트가 없어 실제 장비로는 시험하지 않았습니다.
@@ -252,6 +252,8 @@ M3:
 - [ ] 메모장과 자주 쓰는 편집기(VS Code 등)로 원격 파일을 열고 저장하기
 - [ ] 설정의 "프로그램 선택"으로 편집기 바꾸기
 - [ ] 전에 끊기던 SSH 서버에 연결해 두고 쓰지 않아도 유지되는지
+- [ ] 실제로 쓸 OIDC 서버와 rdpgw로 웹 로그인, 브라우저에서 받은 `.rdp` 파일을 끌어다 놓거나 "연결 프로그램"으로 열기, 5분 뒤에 다시 로그인
+- [ ] Windows Server의 RD Gateway에 비밀번호로 로그인(Kerberos, 접속 정책, 휴대폰 승인, 재인증)
 - [ ] 실제 서버에 연결한 여러 세션을 하루 이상 열어 둔 상태의 메모리와 반응(시험 서버로 20분은 확인)
 
 ### 서버별 결과
@@ -270,6 +272,8 @@ M3:
 | TigerVNC(Ubuntu, WSL) | 확인했습니다. 한/영 전환도 됩니다. | 클립보드(한글·이모지, 양방향)와 크기 변경을 확인했습니다. |
 | x11vnc 0.9.17(Ubuntu, WSL) | 확인했습니다. | 이 PC에서 복사한 한글을 붙여넣을 수 있습니다. 서버에서 복사한 한글은 서버가 기호로 바꿔 보냅니다. 크기 변경은 서버가 지원하지 않습니다. |
 | Windows RDP(Windows 11) | NLA 로그인과 접속을 확인했습니다. 한/영 전환과 한자 변환, 화면이 비거나 깨지는지는 확인하지 않았습니다. | 확인하지 않았습니다. |
+| rdpgw 3.2.1(RD Gateway, WSL) | 웹 로그인 토큰과 NTLM 로그인으로 뒤의 xrdp에 접속하는 것을 확인했습니다. 로그인은 시험용 OIDC 서버로 했습니다. | 해당 없음 |
+| Windows Server의 RD Gateway | 확인하지 않았습니다. | 해당 없음 |
 | Windows의 OpenSSH | 확인하지 않았습니다. | 해당 없음 |
 | TightVNC·UltraVNC·RealVNC | 확인하지 않았습니다. | 확인하지 않았습니다. |
 
@@ -281,7 +285,7 @@ M3:
 |---|---|
 | SSH 인증 | 암호화된 키, agent, MFA, 잘못된 입력, 인증 중 취소 |
 | 파일 전송 | 큰 파일, 많은 파일, 한글 경로, 링크, 권한 오류, 전송 중 끊김. 보낸 파일과 받은 파일의 내용이 같아야 합니다. |
-| gateway·터널 | gateway 뒤의 SSH·SFTP·RDP·VNC, 포트 충돌, gateway 끊김 |
+| gateway·터널 | gateway 뒤의 SSH·SFTP·RDP·VNC, 포트 충돌, gateway 끊김. RD Gateway는 만료된 토큰, 틀린 비밀번호, 권한 없음, 안내문 거절 |
 | RDP·VNC | 화면 압축 방식별 표시, 크기 변경, 잠금 키, clipboard, 소리 |
 | Telnet·Serial | 협상, echo, parity, 흐름 제어, break, 장치 분리 |
 | 종료 | 접속·인증·재시도 중 닫기, 서버가 먼저 끊기, 연결 100회 반복. 연결과 프로세스가 남지 않아야 합니다. |
@@ -354,7 +358,7 @@ installer/build.ps1
 | 16 | SSH 개인키·passphrase·MFA | 기본 구현 | OpenSSH, PEM, PuTTY 형식을 씁니다. OpenSSH 인증서는 지원하지 않습니다. | K09 |
 | 17 | SSH agent·forwarding | 부분 구현 | 시험용 agent로 로그인과 전달을, Bitwarden으로 로그인을 확인했습니다. 실제 agent의 전달은 확인하지 않았습니다. | K09 |
 | 18 | 서버 키 확인·비밀번호 보관 | 기본 구현 | 비밀번호는 Windows 자격 증명 관리자에 보관합니다. | K10 |
-| 19 | SSH gateway·proxy | 기본 구현 | 모든 원격 프로토콜이 SSH 서버와 SOCKS5·HTTP 프록시를 거칩니다. | K12 |
+| 19 | SSH gateway·proxy | 기본 구현 | 모든 원격 프로토콜이 SSH 서버와 SOCKS5·HTTP 프록시를 거칩니다. RDP는 RD Gateway도 거칩니다. | K12·K30 |
 | 20 | SSH 터널 | 기본 구현 | 로컬, 원격, SOCKS5가 됩니다. 자동으로 켜고 다시 연결합니다. | K13 |
 | 21 | SFTP·SCP 파일 전송 | 기본 구현 | SFTP가 없으면 SCP를 씁니다. 권한도 바꿉니다. 이어받기는 SFTP에서만 됩니다. | K11·K20 |
 | 22 | 원격 파일 편집 | 부분 구현 | 이 PC의 편집기로 열고, 저장하면 올립니다. 20 MB까지입니다. 시험용 편집기로만 확인했습니다. | K20 |

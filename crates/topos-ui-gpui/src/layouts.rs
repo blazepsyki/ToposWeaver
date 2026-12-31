@@ -151,7 +151,7 @@ fn revive(tab: &Tab, viewport: (u16, u16), cx: &mut App) -> Result<Entity<Live>,
     let entry = live::entry(&target, &route).filter(|_| target.protocol() != Protocol::Ssh);
     let password = entry.and_then(|entry| store(cx).vault.get(&entry)).unwrap_or_default();
     let secrets = Secrets::password(password);
-    Ok(live::open(Open { name, target, profile, options, via, route, secrets, keep: None, quiet: true }, viewport, cx))
+    Ok(live::open(Open { name, target, profile, options, via, route, secrets, gate: String::new(), keep: None, quiet: true }, viewport, cx))
 }
 
 struct Builder<'a> {

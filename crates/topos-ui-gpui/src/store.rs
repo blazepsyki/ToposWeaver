@@ -21,6 +21,7 @@ use crate::live::Live;
 use crate::theme;
 use crate::transfer::Transfers;
 use crate::tunnels::Tunnels;
+use crate::web_login::WebLogin;
 use crate::workspace::Workspace;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,8 +107,10 @@ pub struct Store {
     /// 비밀번호를 보관하지 못한 이유입니다. 주 창이 가져가 보여 줍니다.
     pub vault_failures: Option<UnboundedReceiver<String>>,
     pub prompts: Prompts,
-    /// SSH 로그인 값을 묻는 요청입니다. 주 창이 가져가 처리합니다.
+    /// SSH와 게이트웨이의 로그인 값을 묻는 요청입니다. 주 창이 가져가 처리합니다.
     pub asked: Option<UnboundedReceiver<Prompt>>,
+    /// 브라우저에서 받은 파일을 기다리는 창입니다.
+    pub web_login: Option<(WeakEntity<WebLogin>, AnyWindowHandle)>,
     /// 열린 세션을 연 순서대로 둡니다.
     pub lives: Vec<(u64, Entity<Live>)>,
     pub next_id: u64,
@@ -166,6 +169,7 @@ impl Store {
             vault,
             vault_failures: Some(vault_failures),
             asked: Some(asked),
+            web_login: None,
             lives: Vec::new(),
             next_id: 1,
             active: None,
