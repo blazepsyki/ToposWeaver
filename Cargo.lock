@@ -8633,7 +8633,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "topos-core"
-version = "0.2.0-beta.7"
+version = "0.2.0-beta.8"
 dependencies = [
  "base64 0.23.1",
  "encoding_rs",
@@ -8651,7 +8651,7 @@ dependencies = [
 
 [[package]]
 name = "topos-protocols"
-version = "0.2.0-beta.7"
+version = "0.2.0-beta.8"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -8691,14 +8691,14 @@ dependencies = [
 
 [[package]]
 name = "topos-terminal"
-version = "0.2.0-beta.7"
+version = "0.2.0-beta.8"
 dependencies = [
  "alacritty_terminal",
 ]
 
 [[package]]
 name = "topos-ui-gpui"
-version = "0.2.0-beta.7"
+version = "0.2.0-beta.8"
 dependencies = [
  "anyhow",
  "embed-resource",

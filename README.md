@@ -4,7 +4,7 @@
 
 ToposWeaver는 Windows에서 MobaXterm을 대체하는 것을 목표로 하는 Rust 데스크톱 클라이언트입니다. SSH·Telnet·Serial·로컬 셸의 terminal과 RDP·VNC의 원격 화면을 하나의 앱에서 다룹니다. 이전 프로젝트 이름은 kterm입니다. 화면은 GPUI로 만들며 실행 파일은 `topos-weaver-gpui`입니다. 이전 `iced` 앱은 2026-12-24에 지웠고, 소스는 git 이력과 `v0.1.1` 태그에 있습니다.
 
-현재 버전은 **0.2.0-beta.7**(시험판)입니다. 연결, 저장 세션, 파일 전송, 원격 파일 편집, SSH 터널, 서버 상태 화면이 있습니다. SSH는 비밀번호, 개인키, agent, 추가 질문(MFA)으로 로그인하고, 모든 원격 접속은 SSH 서버나 프록시를 거칠 수 있습니다. RDP는 RD Gateway도 거칠 수 있습니다. X11과 Unix 도구 등은 없으며, 실제 키보드와 Serial 장비, Windows RDP 서버의 세부 기능은 아직 [확인하지 않았습니다](docs/development-plan.md#직접-확인할-항목).
+현재 버전은 **0.2.0-beta.8**(시험판)입니다. 연결, 저장 세션, 파일 전송, 원격 파일 편집, SSH 터널, 서버 상태 화면이 있습니다. SSH는 비밀번호, 개인키, agent, 추가 질문(MFA)으로 로그인하고, 모든 원격 접속은 SSH 서버나 프록시를 거칠 수 있습니다. RDP는 RD Gateway도 거칠 수 있습니다. X11과 Unix 도구 등은 없으며, 실제 키보드와 Serial 장비, Windows RDP 서버의 세부 기능은 아직 [확인하지 않았습니다](docs/development-plan.md#직접-확인할-항목).
 
 ## 문서 안내
 

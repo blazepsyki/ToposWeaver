@@ -8,7 +8,7 @@
 
 ## 2026-12-31 K30 RD Gateway
 
-RDP 세션이 RD Gateway를 거쳐 접속하게 했습니다. OIDC 웹 로그인과 비밀번호 로그인을 모두 지원합니다. 조사 결과와 조건은 [RD Gateway 지원](rd-gateway-plan.md), 결정은 [G7~G16](decisions.md#연결-경로)과 [A13](decisions.md#앱-전체)에 있습니다. 아직 릴리즈에 들어 있지 않습니다.
+RDP 세션이 RD Gateway를 거쳐 접속하게 했습니다. OIDC 웹 로그인과 비밀번호 로그인을 모두 지원합니다. 조사 결과와 조건은 [RD Gateway 지원](rd-gateway-plan.md), 결정은 [G7~G16](decisions.md#연결-경로)과 [A13](decisions.md#앱-전체)에 있습니다. v0.2.0-beta.8부터 들어 있습니다.
 
 - **접속:** IronRDP의 `ironrdp-mstsgu` 0.1.2를 저장소에 넣어 [고쳤습니다](../vendor/ironrdp-mstsgu/TOPOS-CHANGES.md). SSH 세션이나 프록시를 거친 뒤 게이트웨이에 접속하는 것도 됩니다. 서버의 이름은 게이트웨이가 찾습니다.
 - **웹 로그인:** 세션을 열면 브라우저에서 로그인하고, 내려받은 `.rdp` 파일을 기다리는 창에 끌어다 놓습니다. 다른 서버나 게이트웨이의 파일과 만료된 파일은 이유를 알리고 받지 않습니다.
