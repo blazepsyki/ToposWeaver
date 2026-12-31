@@ -17,6 +17,7 @@ ToposWeaver는 Windows에서 MobaXterm을 대체하는 것을 목표로 하는 R
 | [개발·검증 계획](docs/development-plan.md) | 현재 상태와 진척도, 마일스톤, 작업 목록과 완료 조건, 검증, 릴리즈 체크리스트, MobaXterm 기능 비교입니다. |
 | [개발 기록](docs/development-log.md) | 날짜별 구현 내용과 시험 결과, 의존성 변경 기록입니다. |
 | [결정 사항](docs/decisions.md) | 새 앱을 만들면서 정한 동작과 이유, 다른 선택지, 바꿀 위치입니다. |
+| [RD Gateway 지원 계획](docs/rd-gateway-plan.md) | RDP 세션이 RD Gateway를 거쳐 접속하게 만드는 작업의 조사 결과, 동작, 작업 순서, 확인 방법입니다. |
 | [Alacritty 구성요소 재사용 검토](docs/alacritty-integration-review.md) | Rust terminal 후보, 재사용 가능한 API·주변 crate, 교체 경계와 도입 검증 조건입니다. 2026-12-23에 적용했습니다. |
 | [오픈소스 재사용과 UI 구조 검토](docs/ui-and-oss-review.md) | 재사용 후보·라이선스, UI 라이브러리 비교, 프론트엔드·백엔드 분리, 스킨·배치 설계안과 GPUI 시제품 결과입니다. 확정한 화면 구성과 참고한 프로젝트도 있습니다. |
 
