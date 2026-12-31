@@ -164,6 +164,17 @@ async fn ssh_shell_resize_and_bulk_output() {
 
     c.send(ConnectionInput::Data(b"exit\n".to_vec()));
     assert!(c.run_until(WAIT, |c| c.ended.is_some()).await, "종료되지 않음");
+    assert_eq!(c.ended.as_deref(), Some("disconnected"), "정상 종료를 오류로 알림");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "실제 SSH 서버가 필요합니다"]
+async fn ssh_tells_when_the_server_dies() {
+    let mut c = ssh(&env("TOPOS_TEST_USER", "tester"), &std::env::var("TOPOS_TEST_PASSWORD").unwrap());
+    assert!(c.run_until(WAIT, |c| c.input.is_some()).await, "연결 실패: {:?}", c.ended);
+    c.send(ConnectionInput::Data(b"kill -9 $PPID\n".to_vec()));
+    assert!(c.run_until(WAIT, |c| c.ended.is_some()).await, "종료되지 않음");
+    assert_eq!(c.ended.as_deref(), Some(super::ssh::LOST));
 }
 
 #[tokio::test(flavor = "multi_thread")]

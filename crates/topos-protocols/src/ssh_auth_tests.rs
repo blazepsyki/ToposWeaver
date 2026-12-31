@@ -27,7 +27,7 @@ use topos_core::vault::{Entry, Vault};
 
 use crate::Hooks;
 use crate::route::{Hop, Proxy, Route};
-use crate::ssh::{Client, Login, connect_and_subscribe};
+use crate::ssh::{Client, LOST, Login, SILENT, connect_and_subscribe};
 use crate::ssh_auth::{Agent, Answer, Prompts};
 use crate::trust::{Kind, Question, Trust};
 
@@ -559,6 +559,57 @@ async fn agent_is_forwarded_only_when_allowed() {
         assert!(tokio::time::timeout(LIMIT, done).await.is_ok(), "{:?}", seen.lock().unwrap());
         assert_eq!(seen.lock().unwrap()[1..], *expected);
     }
+}
+
+/// 터미널을 연 뒤 서버와의 길을 막거나 끊고, 알려 주는 이유를 반환합니다.
+async fn reason_after(cut: bool) -> String {
+    let server = Server { any: vec![Password], ..Server::default() }.start().await;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let mut login = login(listener.local_addr().unwrap().port());
+    login.secrets = topos_core::connection::Secrets::password(PASSWORD.into()).into();
+    login.keepalive = 1;
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let (mut near, _) = listener.accept().await.unwrap();
+        let mut far = TcpStream::connect(("127.0.0.1", server)).await.unwrap();
+        tokio::select! {
+            _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {}
+            _ = stopped => {}
+        }
+        if !cut {
+            // 연결은 그대로 두고 아무것도 전달하지 않습니다.
+            tokio::time::sleep(LIMIT * 2).await;
+        }
+    });
+    let hooks = Hooks { route: Route::default(), trust: trust(), prompts: Prompts::default(), ssh: None };
+    let mut events = connect_and_subscribe(login, "xterm".into(), hooks);
+    let mut stop = Some(stop);
+    // 버리면 터미널을 닫은 것으로 봅니다.
+    let mut input = None;
+    let work = async {
+        while let Some(event) = events.next().await {
+            match event {
+                ConnectionEvent::Connected(sender) => {
+                    input = Some(sender);
+                    let _ = stop.take().unwrap().send(());
+                }
+                ConnectionEvent::Error(reason) => return reason,
+                ConnectionEvent::Disconnected => return "이유 없음".into(),
+                _ => {}
+            }
+        }
+        "끝".into()
+    };
+    let reason = tokio::time::timeout(LIMIT, work).await.expect("끊긴 것을 알지 못함");
+    drop(input);
+    reason
+}
+
+#[tokio::test]
+async fn a_lost_connection_tells_why() {
+    let (silent, lost) = tokio::join!(reason_after(false), reason_after(true));
+    assert_eq!(silent, SILENT);
+    assert_eq!(lost, LOST);
 }
 
 // ── 경유 ────────────────────────────────────────────────────────────────

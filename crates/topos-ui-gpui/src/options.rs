@@ -56,7 +56,7 @@ pub const FIELDS: &[Field] = &[
     field(SSH, Kind::File(Text::SshKeyFile), "개인키 파일", "OpenSSH, PEM, PuTTY(.ppk) 형식을 씁니다. 지정하면 이 키만 씁니다."),
     field(SSH, Kind::Toggle(Toggle::SshUseAgent), "SSH agent 사용", "Windows OpenSSH, Bitwarden, 1Password, Pageant의 키로 로그인합니다."),
     field(SSH, Kind::Toggle(Toggle::UseAgentForwarding), "SSH agent 전달", "접속한 서버에서 이 컴퓨터의 키를 쓸 수 있게 합니다. 믿을 수 있는 서버에서만 켜십시오."),
-    field(SSH, Kind::Number(Text::SshKeepAliveInterval, 0, 3600), "연결 유지 신호 간격(초)", "0이면 보내지 않습니다."),
+    field(SSH, Kind::Number(Text::SshKeepAliveInterval, 0, 3600), "끊기지 않게 연결 유지 신호 보내기(초)", "쓰지 않는 동안 서버나 공유기가 연결을 끊는 것을 막습니다. 이 간격마다 보내며, 세 번 이어서 답이 없으면 연결을 끊고 알립니다. 0이면 보내지 않습니다."),
     field(&[Protocol::Ssh, Protocol::Telnet], Kind::Free(Text::SshTerminalType), "터미널 종류", "서버의 TERM 값입니다."),
     field(RDP, Kind::Toggle(Toggle::RdpNla), "네트워크 수준 인증(NLA)", "로그인을 확인한 뒤 화면을 엽니다."),
     field(RDP, Kind::Choice(Text::RdpColorDepth, &["16", "24", "32"]), "색 품질(비트)", ""),

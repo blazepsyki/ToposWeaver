@@ -6,21 +6,21 @@
 use std::rc::Rc;
 
 use gpui::{prelude::*, *};
-use gpui_component::{ActiveTheme as _, Icon};
+use gpui_component::{ActiveTheme as _, Icon, Placement};
 use gpui_kit_assets::IconName;
 use topos_core::files::data_dir;
 use topos_core::local_shell::detect_local_shells;
-use topos_core::profile::Target;
+use topos_core::profile::{Protocol, Target};
 use topos_core::record;
 
-use crate::live::{self, Live};
+use crate::live::{self, Live, Place};
 use crate::session_panel::{Copy, FindText, Paste};
 use crate::store::{LeftPanel, RightPanel, store};
 use crate::workspace::{
-    self, Arrange, CloseTab, NewSession, NextTab, PreviousTab, QuickOpen, SplitDown, SplitRight, ToggleBroadcast,
+    self, Arrange, CloseTab, Near, NewSession, NextTab, PreviousTab, QuickOpen, SplitDown, SplitRight, ToggleBroadcast,
     ToggleOverview, Workspace,
 };
-use crate::{dialogs, editor, layouts, quick_open, theme};
+use crate::{dialogs, editor, files_tab, layouts, quick_open, theme};
 
 pub type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -177,49 +177,85 @@ fn edit(cx: &App) -> Vec<Entry> {
     ]
 }
 
+/// 세션 하나에 쓰는 명령입니다. 메뉴의 "세션"과 탭의 메뉴가 함께 씁니다.
+fn one(entity: &Entity<Live>, cx: &App) -> Vec<Entry> {
+    let (store, live) = (store(cx), entity.read(cx));
+    let (id, protocol) = (live.id, live.protocol());
+    let saved = live.profile.filter(|id| store.profiles.get(*id).is_some());
+    let (target, via) = (live.target.clone(), live.via.clone());
+    let one = entity.clone();
+    let mut entries: Vec<Entry> = vec![if live.is_open() {
+        Command::new("연결 끊기", move |_, cx| one.update(cx, |live, cx| live.disconnect(cx))).into()
+    } else {
+        Command::new("다시 연결", move |window, cx| live::reconnect(&one, window, cx)).into()
+    }];
+    // 시리얼 포트는 한 번에 하나만 열 수 있습니다.
+    if protocol != Protocol::Serial {
+        entries.push(Command::new("탭 복제", move |window, cx| workspace::duplicate(id, window, cx)).into());
+    }
+    if protocol == Protocol::Ssh {
+        let files = move |window: &mut Window, cx: &mut App| files_tab::open(Place::Live(id), window, cx);
+        entries.push(Command::new("파일 전송 탭 열기", files).into());
+    }
+    entries.push(match saved {
+        Some(profile) => Command::new("세션 편집...", move |window, cx| editor::open(Some(profile), window, cx)).into(),
+        None => Command::new("세션으로 저장...", move |window, cx| {
+            editor::save_as(target.clone(), via.clone(), window, cx);
+        })
+        .into(),
+    });
+    entries.push(Entry::Separator);
+    let detached = store.detached.contains_key(&id);
+    let detach = Command::new("별도 창으로 분리", move |_, cx| cx.defer(move |cx| workspace::detach(id, cx)));
+    entries.push(detach.enabled(!detached).into());
+    let full = move |_: &mut Window, cx: &mut App| cx.defer(move |cx| workspace::toggle_full(id, cx));
+    entries.push(Command::new("전체 화면 (Ctrl+Alt+Break)", full).into());
+    if live.is_terminal() {
+        let one = entity.clone();
+        let record = move |_: &mut Window, cx: &mut App| one.update(cx, |live, cx| live.toggle_recording(cx));
+        entries.push(Entry::Separator);
+        entries.push(Command::new("출력을 파일로 기록", record).checked(live.session.recorder().is_some()).into());
+    }
+    if live.can_break() {
+        let one = entity.clone();
+        entries.push(Command::new("Break 보내기", move |_, cx| one.read(cx).session.send_break()).into());
+    }
+    entries
+}
+
+/// 탭을 오른쪽 단추로 눌렀을 때의 메뉴입니다. 마지막으로 쓴 세션이 아니라 누른 탭에 적용합니다.
+pub fn tab(id: u64, cx: &App) -> Vec<Entry> {
+    let store = store(cx);
+    let Some(live) = store.live(id) else { return Vec::new() };
+    let workspace = store.workspace.as_ref().and_then(|(w, _)| w.upgrade());
+    let any = |near| workspace.as_ref().is_some_and(|w| !w.read(cx).near(id, near, cx).is_empty());
+    let split = |label: &'static str, to: Placement| {
+        let split = Command::on_workspace(label, move |w, window, cx| w.split_tab(id, to, window, cx));
+        split.enabled(any(Near::Others)).into()
+    };
+    let close = |label: &'static str, near: Near| {
+        Command::new(label, move |window, cx| workspace::close_near(id, near, window, cx)).enabled(any(near)).into()
+    };
+    let mut entries = one(live, cx);
+    entries.extend([
+        Entry::Separator,
+        split("오른쪽에 나란히", Placement::Right),
+        split("아래에 나란히", Placement::Bottom),
+        Entry::Separator,
+        Command::new("닫기", move |window, cx| workspace::request_close(id, window, cx)).into(),
+        close("다른 탭 닫기", Near::Others),
+        close("오른쪽 탭 닫기", Near::Right),
+        close("모든 탭 닫기", Near::All),
+    ]);
+    entries
+}
+
 fn session(cx: &App) -> Vec<Entry> {
     let store = store(cx);
-    let mut entries: Vec<Entry> = Vec::new();
-    match active(cx) {
-        None => entries.push(Command::new("다시 연결", |_, _| ()).enabled(false).into()),
-        Some(entity) => {
-            let live = entity.read(cx);
-            let (id, saved) = (live.id, live.profile.filter(|id| store.profiles.get(*id).is_some()));
-            let (target, via) = (live.target.clone(), live.via.clone());
-            let one = entity.clone();
-            entries.push(if live.is_open() {
-                Command::new("연결 끊기", move |_, cx| one.update(cx, |live, cx| live.disconnect(cx))).into()
-            } else {
-                Command::new("다시 연결", move |window, cx| live::reconnect(&one, window, cx)).into()
-            });
-            entries.push(match saved {
-                Some(profile) => {
-                    Command::new("세션 편집...", move |window, cx| editor::open(Some(profile), window, cx)).into()
-                }
-                None => Command::new("세션으로 저장...", move |window, cx| {
-                    editor::save_as(target.clone(), via.clone(), window, cx);
-                })
-                .into(),
-            });
-            let detached = store.detached.contains_key(&id);
-            let detach = Command::new("별도 창으로 분리", move |_, cx| cx.defer(move |cx| workspace::detach(id, cx)));
-            entries.push(detach.enabled(!detached).into());
-            let full = move |_: &mut Window, cx: &mut App| cx.defer(move |cx| workspace::toggle_full(id, cx));
-            entries.push(Command::new("전체 화면 (Ctrl+Alt+Break)", full).into());
-            if live.is_terminal() {
-                let one = entity.clone();
-                let record = move |_: &mut Window, cx: &mut App| one.update(cx, |live, cx| live.toggle_recording(cx));
-                entries.push(Entry::Separator);
-                entries.push(
-                    Command::new("출력을 파일로 기록", record).checked(live.session.recorder().is_some()).into(),
-                );
-            }
-            if live.can_break() {
-                let one = entity.clone();
-                entries.push(Command::new("Break 보내기", move |_, cx| one.read(cx).session.send_break()).into());
-            }
-        }
-    }
+    let mut entries = match active(cx) {
+        None => vec![Command::new("다시 연결", |_, _| ()).enabled(false).into()],
+        Some(live) => one(&live, cx),
+    };
     if record::folder().is_dir() {
         entries.push(Command::new("기록 폴더 열기", |_, cx| cx.open_with_system(&record::folder())).into());
     }

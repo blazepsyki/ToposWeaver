@@ -182,7 +182,7 @@ impl Render for MenuBar {
 
 // ── 항목 ────────────────────────────────────────────────────────────────
 
-fn fill(menu: PopupMenu, entries: Vec<Entry>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+pub fn fill(menu: PopupMenu, entries: Vec<Entry>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     entries.into_iter().fold(menu, |menu, entry| match entry {
         Entry::Command(command) => menu.item(item(&command)),
         Entry::Separator => menu.separator(),

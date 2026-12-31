@@ -347,6 +347,21 @@ pub fn reconnect(live: &Entity<Live>, window: &mut Window, cx: &mut App) {
 }
 
 impl Live {
+    /// 같은 곳에 하나 더 연결할 값입니다.
+    pub fn again(&self) -> Open {
+        Open {
+            name: self.name.clone(),
+            target: self.target.clone(),
+            profile: self.profile,
+            options: self.options.clone(),
+            via: self.via.clone(),
+            route: self.route.clone(),
+            secrets: self.secrets.get(),
+            keep: None,
+            quiet: false,
+        }
+    }
+
     pub fn protocol(&self) -> Protocol {
         self.target.protocol()
     }

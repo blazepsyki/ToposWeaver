@@ -19,6 +19,7 @@ use topos_core::profile::{Profile, Protocol, Target};
 use topos_core::settings::SettingsData;
 
 use crate::files::Files;
+use crate::files_tab::FilesTab;
 use crate::home::Home;
 use crate::info::Info;
 use crate::live::{self, Live, Open};
@@ -152,6 +153,21 @@ fn start(mut open: Open, window: &mut Window, cx: &mut App) {
 }
 
 pub fn launch(open: Open, cx: &mut App) {
+    launch_beside(open, store(cx).active, false, cx);
+}
+
+/// `id` 탭과 같은 곳에 하나 더 연결해 그 탭 바로 뒤에 넣습니다.
+pub fn duplicate(id: u64, window: &mut Window, cx: &mut App) {
+    let Some(live) = store(cx).live(id).cloned() else { return };
+    let open = live.read(cx).again();
+    if live.read(cx).needs_login {
+        return start(open, window, cx);
+    }
+    cx.defer(move |cx| launch_beside(open, Some(id), true, cx));
+}
+
+/// `beside` 세션의 묶음에서 바로 뒤나(`next`) 맨 뒤에 탭을 엽니다.
+fn launch_beside(open: Open, beside: Option<u64>, next: bool, cx: &mut App) {
     if let Some(id) = open.profile {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         if let Err(e) = cx.global_mut::<Store>().profiles.update(id, |p| p.last_used = Some(now)) {
@@ -161,9 +177,9 @@ pub fn launch(open: Open, cx: &mut App) {
     with_workspace(cx, |workspace, window, cx| {
         workspace.set_overview(false, window, cx);
         let viewport = workspace.remote_viewport(window, cx);
-        let beside = store(cx).active;
         let live = live::open(open, viewport, cx);
-        workspace.add_session(live, beside, window, cx);
+        let ix = beside.filter(|_| next).and_then(|id| workspace.tab_index(id, cx)).map(|at| at + 1);
+        workspace.add_session(live, beside, ix, window, cx);
     });
 }
 
@@ -200,6 +216,61 @@ pub fn close_now(id: u64, cx: &mut App) {
         live::close(id, cx);
         workspace.keep_home(window, cx);
     });
+}
+
+/// 누른 탭과 같은 묶음에서 닫을 탭들입니다.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Near {
+    Others,
+    Right,
+    All,
+}
+
+/// `id` 세션의 탭 묶음에서 여러 탭을 닫습니다. 끊기는 연결이 있으면 한 번만 확인합니다.
+pub fn close_near(id: u64, near: Near, window: &mut Window, cx: &mut App) {
+    let Some(workspace) = store(cx).workspace.as_ref().and_then(|(w, _)| w.upgrade()) else { return };
+    let (mut sessions, mut views, mut sending) = (Vec::new(), Vec::new(), false);
+    for panel in workspace.read(cx).near(id, near, cx) {
+        match panel.view().downcast::<SessionPanel>() {
+            Ok(session) => sessions.push(session.read(cx).id),
+            Err(view) => {
+                sending |= view.clone().downcast::<FilesTab>().is_ok();
+                views.push(view);
+            }
+        }
+    }
+    let connected = sessions.iter().filter(|id| store(cx).live(**id).is_some_and(|live| live.read(cx).is_open())).count();
+    let running = if sending { store(cx).transfers.read(cx).running() } else { 0 };
+    let close = move |cx: &mut App| {
+        let (sessions, views) = (sessions.clone(), views.clone());
+        cx.defer(move |cx| {
+            let hidden = near == Near::Others || store(cx).active.is_some_and(|active| sessions.contains(&active));
+            with_workspace(cx, |workspace, window, cx| {
+                for view in views {
+                    workspace.remove_view(view, window, cx);
+                }
+            });
+            for id in sessions {
+                close_now(id, cx);
+            }
+            with_workspace(cx, |workspace, window, cx| workspace.keep_home(window, cx));
+            if hidden && near != Near::All {
+                reveal(id, cx);
+            }
+        });
+    };
+    let open = open_text(&[("연결", connected), ("파일 전송", running)]);
+    if open.is_empty() || !store(cx).prefs.confirm_close {
+        return close(cx);
+    }
+    let detail = "실행 중인 프로그램이 종료될 수 있습니다. 설정에서 이 확인을 끌 수 있습니다.";
+    dialogs::confirm(format!("{open}를 끊고 닫겠습니까?"), detail, "끊고 닫기", false, window, cx, move |_, cx| close(cx));
+}
+
+/// `연결 2개, 터널 1개`처럼 적습니다. 없는 것은 뺍니다.
+fn open_text(counts: &[(&str, usize)]) -> String {
+    let open: Vec<_> = counts.iter().filter(|(_, n)| *n > 0).map(|(name, n)| format!("{name} {n}개")).collect();
+    open.join(", ")
 }
 
 /// 열린 세션을 앞으로 가져옵니다.
@@ -326,7 +397,7 @@ pub fn attach(id: u64, cx: &mut App) {
     cx.global_mut::<Store>().full_from_tab.remove(&id);
     let _ = old.update(cx, |_, window, _| window.remove_window());
     let Some(live) = store(cx).live(id).cloned() else { return };
-    with_workspace(cx, |workspace, window, cx| workspace.add_session(live, None, window, cx));
+    with_workspace(cx, |workspace, window, cx| workspace.add_session(live, None, None, window, cx));
 }
 
 // ── 작업 공간 ───────────────────────────────────────────────────────────
@@ -473,8 +544,15 @@ impl Workspace {
         (device(f32::from(area.width) - BORDERS), device(f32::from(area.height) - TAB_AND_BAR))
     }
 
-    /// `beside` 세션이 있는 탭 묶음에 넣고, 없으면 첫 묶음에 넣습니다.
-    fn add_session(&mut self, live: Entity<Live>, beside: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `beside` 세션이 있는 탭 묶음에 넣고, 없으면 첫 묶음에 넣습니다. `ix`가 없으면 맨 뒤에 둡니다.
+    fn add_session(
+        &mut self,
+        live: Entity<Live>,
+        beside: Option<u64>,
+        ix: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let node = beside.and_then(|id| self.session(id, cx)).and_then(|p| self.node_of(p.entity_id(), cx));
         let panel = cx.new(|cx| SessionPanel::new(live, false, window, cx));
         let focus = panel.read(cx).focus_handle(cx);
@@ -482,7 +560,7 @@ impl Workspace {
             let id: PanelId = panel.entity_id().into();
             dock.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx);
             if let Some(node) = node {
-                dock.move_panel(id, InsertTarget::Tabs { node, ix: None, activate: true }, window, cx);
+                dock.move_panel(id, InsertTarget::Tabs { node, ix, activate: true }, window, cx);
             }
             dock.select_panel(id, window, cx);
         });
@@ -541,23 +619,64 @@ impl Workspace {
         self.keep_home(window, cx);
     }
 
+    /// 세션이 아닌 탭을 뺍니다.
+    fn remove_view(&self, view: AnyView, window: &mut Window, cx: &mut Context<Self>) {
+        self.dock.update(cx, |dock, cx| {
+            let view = match view.downcast::<Home>() {
+                Ok(home) => return dock.remove_panel(home, window, cx),
+                Err(view) => view,
+            };
+            match view.downcast::<SettingsView>() {
+                Ok(settings) => dock.remove_panel(settings, window, cx),
+                Err(view) => {
+                    if let Ok(files) = view.downcast::<FilesTab>() {
+                        dock.remove_panel(files, window, cx);
+                    }
+                }
+            }
+        });
+    }
+
+    /// 마지막으로 쓴 탭을 옆으로 나눕니다.
     fn split(&mut self, placement: Placement, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(panel) = self.active(cx) else { return };
+        if let Some(id) = store(cx).active {
+            self.split_tab(id, placement, window, cx);
+        }
+    }
+
+    pub fn split_tab(&mut self, id: u64, placement: Placement, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.session(id, cx) else { return };
         let Some(node) = self.node_of(panel.entity_id(), cx) else { return };
         self.dock.update(cx, |dock, cx| dock.split_at(node, panel.entity_id().into(), placement, window, cx));
     }
 
     /// 활성 탭을 옆으로 나눌 수 있는지입니다. 묶음에 탭이 둘 이상 있어야 합니다.
     pub fn can_split(&self, cx: &App) -> bool {
-        let count = || {
-            let node = self.node_of(self.active(cx)?.entity_id(), cx)?;
-            let tree = self.dock.read(cx).layout(DockPlacement::Center)?;
-            match tree.find_node(node)?.kind() {
-                PaneRef::Tabs { panels, .. } => Some(panels.len()),
-                PaneRef::Split { .. } => None,
-            }
-        };
-        count().is_some_and(|n| n > 1)
+        store(cx).active.is_some_and(|id| !self.near(id, Near::Others, cx).is_empty())
+    }
+
+    /// `id` 세션과 같은 묶음에 있는 탭들입니다.
+    pub fn near(&self, id: u64, near: Near, cx: &App) -> Vec<Arc<dyn gpui_component::dock::BasePanelView>> {
+        let Some((panels, at)) = self.group(id, cx) else { return Vec::new() };
+        let wanted = panels.into_iter().enumerate().filter(|(i, _)| match near {
+            Near::Others => *i != at,
+            Near::Right => *i > at,
+            Near::All => true,
+        });
+        wanted.filter_map(|(_, id)| self.dock.read(cx).panel(id).cloned()).collect()
+    }
+
+    fn tab_index(&self, id: u64, cx: &App) -> Option<usize> {
+        self.group(id, cx).map(|(_, at)| at)
+    }
+
+    /// `id` 세션이 있는 묶음의 탭들과 그 안의 자리입니다.
+    fn group(&self, id: u64, cx: &App) -> Option<(Vec<PanelId>, usize)> {
+        let panel = self.session(id, cx)?.entity_id();
+        let tree = self.dock.read(cx).layout(DockPlacement::Center)?;
+        let PaneRef::Tabs { panels, .. } = tree.find_node(self.node_of(panel, cx)?)?.kind() else { return None };
+        let at = panels.iter().position(|p| *p == PanelId::from(panel))?;
+        Some((panels.to_vec(), at))
     }
 
     /// 열린 세션을 한 번에 배치합니다. 시작 화면과 설정은 첫 묶음에 함께 둡니다.
@@ -872,13 +991,11 @@ pub fn confirm_quit(window: &mut Window, cx: &mut App) -> bool {
     if let Some(workspace) = store(cx).workspace.as_ref().and_then(|(workspace, _)| workspace.upgrade()) {
         workspace.update(cx, |workspace, cx| layouts::remember(workspace, window, cx));
     }
-    let counts = [
+    let open = open_text(&[
         ("연결", store(cx).lives.iter().filter(|(_, live)| live.read(cx).is_open()).count()),
         ("터널", store(cx).tunnels.read(cx).open_count()),
         ("파일 전송", store(cx).transfers.read(cx).running()),
-    ];
-    let open: Vec<_> = counts.iter().filter(|(_, n)| *n > 0).map(|(name, n)| format!("{name} {n}개")).collect();
-    let open = open.join(", ");
+    ]);
     // 저장하지 않은 편집은 확인을 꺼 두었어도 알립니다.
     let unsent = store(cx).edits.read(cx).unsent();
     if unsent == 0 && (open.is_empty() || !store(cx).prefs.confirm_close) {

@@ -25,7 +25,7 @@ use crate::live::{self, Link, Live};
 use crate::paint::{self, Metrics};
 use crate::remote::Fit;
 use crate::store::{Store, store};
-use crate::{dialogs, files_tab, keyhook, theme, workspace};
+use crate::{commands, dialogs, files_tab, keyhook, menu_bar, theme, workspace};
 
 actions!(terminal, [Copy, Paste, FindText, Tab, BackTab, Interrupt]);
 
@@ -57,6 +57,8 @@ pub struct SessionPanel {
     hovering: bool,
     pointing: bool,
     find: Option<(Entity<Find>, Subscription)>,
+    /// 탭의 메뉴가 열려 있습니다.
+    menu_open: bool,
     hwnd: isize,
     _subs: Vec<Subscription>,
 }
@@ -173,6 +175,7 @@ impl SessionPanel {
             hovering: false,
             pointing: false,
             find: None,
+            menu_open: false,
             hwnd: 0,
             _subs: subs,
         }
@@ -1039,6 +1042,7 @@ impl Panel for SessionPanel {
         let live = self.live.read(cx);
         let protocol = live.protocol();
         let id = self.id;
+        let panel = cx.weak_entity();
         let bell = live.bell.then(|| Icon::new(IconName::Bell).xsmall().text_color(cx.theme().warning));
         let recording = live.session.recorder().map(|_| Icon::new(IconName::Disc).xsmall().text_color(cx.theme().danger));
         let mut tip = vec![format!("{}  {}", live.name, live.target.address())];
@@ -1048,8 +1052,13 @@ impl Panel for SessionPanel {
         let tip = tip.join("\n");
         h_flex()
             .id(("tab", id))
+            // 탭의 가장자리를 눌러도 메뉴가 열리게 라이브러리가 둔 여백까지 넓힙니다.
+            .px_3()
+            .mx(-rems(0.75))
+            .h(rems(1.875))
             .gap_2()
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            // 설명이 메뉴를 가리지 않게 합니다.
+            .when(!self.menu_open, |tab| tab.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
             .child(paint::status_dot(live, cx))
             .child(Icon::new(theme::protocol_icon(protocol)).xsmall().text_color(theme::protocol_color(protocol, cx)))
             .child(div().max_w_48().truncate().child(live.name.clone()))
@@ -1057,6 +1066,19 @@ impl Panel for SessionPanel {
             .children(bell)
             .child(workspace::tab_close(id, move |window, cx| workspace::request_close(id, window, cx), cx))
             .on_mouse_down(MouseButton::Middle, move |_, window, cx| workspace::request_close(id, window, cx))
+            .context_menu(move |menu, window, cx| {
+                let set = |open: bool, panel: &WeakEntity<Self>, cx: &mut App| {
+                    let _ = panel.update(cx, |panel, cx| {
+                        panel.menu_open = open;
+                        cx.notify();
+                    });
+                };
+                set(true, &panel, cx);
+                let closed = panel.clone();
+                cx.subscribe(&cx.entity(), move |_, _, _: &DismissEvent, cx| set(false, &closed, cx)).detach();
+                let entries = commands::tab(id, cx);
+                menu_bar::fill(menu.min_w(px(200.)), entries, window, cx)
+            })
     }
 
     fn inner_padding(&self, _: &App) -> bool {

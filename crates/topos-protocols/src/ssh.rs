@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -83,9 +83,17 @@ impl From<String> for Failure {
 
 impl From<russh::Error> for Failure {
     fn from(e: russh::Error) -> Self {
-        e.to_string().into()
+        match e {
+            russh::Error::KeepaliveTimeout => SILENT.to_owned().into(),
+            e => e.to_string().into(),
+        }
     }
 }
+
+/// 연결 유지 신호에 답이 없어 끊은 이유입니다.
+pub(crate) const SILENT: &str = "서버가 연결 유지 신호에 답하지 않아 연결을 끊었습니다. 네트워크와 서버의 상태를 확인하십시오.";
+/// 끝낸다는 말 없이 연결이 끊긴 이유입니다.
+pub(crate) const LOST: &str = "서버와의 연결이 끊겼습니다. 네트워크 문제이거나, 오래 쓰지 않아 서버나 공유기가 끊었을 수 있습니다.";
 
 impl From<Failure> for String {
     fn from(e: Failure) -> Self {
@@ -107,6 +115,8 @@ struct Handler {
     forwards: RemoteForwards,
     /// 서버에 전달하기로 한 agent입니다.
     agent: Option<Agent>,
+    /// 연결이 끝난 이유입니다.
+    ended: Arc<OnceLock<String>>,
 }
 
 impl client::Handler for Handler {
@@ -182,6 +192,23 @@ impl client::Handler for Handler {
         });
         Ok(())
     }
+
+    /// 이 함수가 끝난 뒤에 채널이 닫히므로, 터미널은 끝날 때 여기서 남긴 이유를 볼 수 있습니다.
+    async fn disconnected(&mut self, reason: client::DisconnectReason<Failure>) -> Result<(), Failure> {
+        let (text, result) = match reason {
+            client::DisconnectReason::ReceivedDisconnect(info) => {
+                let said: String = info.message.chars().filter(|c| !c.is_control()).take(200).collect();
+                let said = if said.is_empty() { ".".to_owned() } else { format!(": {said}") };
+                (format!("서버가 연결을 끊었습니다{said}"), Ok(()))
+            }
+            client::DisconnectReason::Error(e) => {
+                log::info!("[SSH] {}:{} 연결이 끊겼습니다: {}", self.host, self.port, e.text);
+                (if e.text == SILENT { SILENT } else { LOST }.to_owned(), Err(e))
+            }
+        };
+        let _ = self.ended.set(text);
+        result
+    }
 }
 
 /// `given_up`이 취소되면 서버가 끊은 것처럼 읽기를 끝내는 연결입니다. russh는 키를 교환하는 작업을 따로
@@ -220,6 +247,7 @@ pub struct Client {
     handle: Arc<client::Handle<Handler>>,
     forwards: RemoteForwards,
     origin: Arc<str>,
+    ended: Arc<OnceLock<String>>,
 }
 
 impl Client {
@@ -259,6 +287,7 @@ impl Client {
         };
         let forwards = RemoteForwards::default();
         let given_up = CancellationToken::new();
+        let ended = Arc::new(OnceLock::new());
         let handler = Handler {
             host: login.host.clone(),
             port: login.port,
@@ -267,6 +296,7 @@ impl Client {
             given_up: given_up.clone(),
             forwards: forwards.clone(),
             agent: login.forward_agent.then(|| login.agent.clone()),
+            ended: ended.clone(),
         };
         // 이 함수가 끝나기 전에 그만두면 취소합니다.
         let guard = given_up.clone().drop_guard();
@@ -277,12 +307,17 @@ impl Client {
         session.log_in().await.map_err(hung_up)?;
         guard.disarm();
         let origin = format!("{}@{}:{} {via}", login.user, login.host, login.port).into();
-        Ok(Self { handle: Arc::new(handle), forwards, origin })
+        Ok(Self { handle: Arc::new(handle), forwards, origin, ended })
     }
 
     /// 접속한 계정, 서버, 거쳐 온 길입니다.
     pub(crate) fn origin(&self) -> Arc<str> {
         self.origin.clone()
+    }
+
+    /// 끊긴 연결이 끝난 이유입니다.
+    fn why_ended(&self) -> String {
+        self.ended.get().cloned().unwrap_or_else(|| LOST.to_owned())
     }
 
     pub fn is_closed(&self) -> bool {
@@ -356,7 +391,13 @@ impl Drop for CloseOnDrop {
 enum State {
     Init,
     Authenticated(CloseOnDrop),
-    Connected { client: CloseOnDrop, output: russh::ChannelReadHalf, writer: JoinHandle<Result<(), String>> },
+    Connected {
+        client: CloseOnDrop,
+        output: russh::ChannelReadHalf,
+        writer: JoinHandle<Result<(), String>>,
+        /// 서버가 터미널을 끝냈습니다. 그 전에 연결이 끊기면 이유를 알립니다.
+        finished: bool,
+    },
     Finished,
 }
 
@@ -398,20 +439,28 @@ pub fn connect_and_subscribe(
                     }
                     let (tx, rx) = mpsc::unbounded_channel::<ConnectionInput>();
                     let writer = tokio::spawn(write_input(input, rx));
-                    Some((ConnectionEvent::Connected(tx), State::Connected { client, output, writer }))
+                    Some((ConnectionEvent::Connected(tx), State::Connected { client, output, writer, finished: false }))
                 }
-                State::Connected { client, mut output, mut writer } => {
+                State::Connected { client, mut output, mut writer, mut finished } => {
                     tokio::select! {
                         // Output must be read from the channel: russh stops the whole session
                         // once the channel's bounded buffer fills up.
                         msg = output.wait() => {
                             let data = match msg {
                                 Some(ChannelMsg::Data { data }) => data.to_vec(),
-                                Some(ChannelMsg::Close) => b"\r\nConnection closed by foreign host.\r\n".to_vec(),
+                                Some(ChannelMsg::Close) => {
+                                    finished = true;
+                                    b"\r\nConnection closed by foreign host.\r\n".to_vec()
+                                }
+                                Some(ChannelMsg::Eof | ChannelMsg::ExitStatus { .. } | ChannelMsg::ExitSignal { .. }) => {
+                                    finished = true;
+                                    vec![]
+                                }
                                 Some(_) => vec![],
-                                None => return Some((ConnectionEvent::Disconnected, State::Finished)),
+                                None if finished => return Some((ConnectionEvent::Disconnected, State::Finished)),
+                                None => return failed(client.0.why_ended()),
                             };
-                            Some((ConnectionEvent::Data(data), State::Connected { client, output, writer }))
+                            Some((ConnectionEvent::Data(data), State::Connected { client, output, writer, finished }))
                         }
                         res = &mut writer => {
                             let event = match res {

@@ -123,7 +123,8 @@ pub struct SettingsData {
     #[serde(skip_serializing_if = "is_default_utf8")]
     pub terminal_encoding: String,
 
-    #[serde(skip_serializing_if = "is_default_0")]
+    /// 연결 유지 신호를 보내는 간격(초)입니다. 0이면 보내지 않습니다.
+    #[serde(skip_serializing_if = "is_default_60")]
     pub ssh_keepalive: String,
 
     #[serde(skip_serializing_if = "is_default_xterm256color")]
@@ -198,7 +199,7 @@ fn is_false(v: &bool) -> bool { !v }
 fn is_true(v: &bool) -> bool { *v }
 
 fn is_default_utf8(v: &str) -> bool { v == "UTF-8" }
-fn is_default_0(v: &str) -> bool { v == "0" }
+fn is_default_60(v: &str) -> bool { v == "60" }
 fn is_default_xterm256color(v: &str) -> bool { v == "xterm-256color" }
 fn is_default_8(v: &str) -> bool { v == "8" }
 fn is_default_1(v: &str) -> bool { v == "1" }
@@ -249,7 +250,7 @@ impl Default for SettingsData {
             terminal_record: false,
             terminal_copy: false,
             terminal_encoding: "UTF-8".to_string(),
-            ssh_keepalive: "0".to_string(),
+            ssh_keepalive: "60".to_string(),
             ssh_terminal_type: "xterm-256color".to_string(),
             ssh_key_file: String::new(),
             serial_data_bits: "8".to_string(),
@@ -460,6 +461,16 @@ mod tests {
         assert!(json.contains("ssh_terminal_type"));
         assert!(!json.contains("auto_reconnect"));
         assert!(!json.contains("vnc_timeout"));
+    }
+
+    /// 전에는 기본값이 0이라 저장하지 않았습니다. 그때 만든 세션도 새 기본값을 씁니다.
+    #[test]
+    fn keepalive_is_on_unless_turned_off() {
+        let old: SettingsData = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.ssh_keepalive, "60");
+        let off = SettingsData { ssh_keepalive: "0".into(), ..Default::default() };
+        let loaded: SettingsData = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert_eq!(loaded.ssh_keepalive, "0");
     }
 
     #[test]
